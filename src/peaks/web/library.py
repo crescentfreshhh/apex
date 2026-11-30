@@ -752,6 +752,26 @@ class LibraryMixin:
             st.map_set("vr_rejects", r["fingerprint"], {**example(r, rec, "reject"), "at": time.time()})
         return len(todo)
 
+    def _remember_vanished_vr(self, rows: list[dict]) -> int:
+        """VR scenes that disappeared from Stash without Peaks deleting them — a
+        delete in the headset (stash-vr removes the file at once) — and weren't
+        keepers count as VR rejects, from what Peaks already knew of them."""
+        from ..vr_model import example
+
+        mine = self.__dict__.get("_peaks_deleted") or set()
+        st = self.store()
+        have = set(st.map_all("vr_rejects"))
+        n = 0
+        for r in rows:
+            if not r.get("vr") or r["scene_id"] in mine or r.get("tier") not in ("unreviewed", "rejected", "anomaly"):
+                continue
+            if not r.get("fingerprint") or r["fingerprint"] in have or r.get("no_learn"):
+                continue
+            st.map_set("vr_rejects", r["fingerprint"], {**example(r, self._pic_rec(r), "reject"), "at": time.time(),
+                                                        "via": "deleted outside Peaks"})
+            n += 1
+        return n
+
     def delete_preview(self, scene_ids: list[str] | None = None) -> dict:
         """The rejected (1★) scenes a delete would remove — all of them, or the
         selected ones — with their total size. Nothing is changed."""
@@ -772,6 +792,8 @@ class LibraryMixin:
 
         cache = EmbeddingCache(self.cfg.embedding.cache_dir)
         models = cache.models()
+        mine = self.__dict__.setdefault("_peaks_deleted", set())
+        mine.update(r["scene_id"] for r in rows)             # deleted by Peaks: not a headset delete
         for r in rows:
             key = r.get("fingerprint") or path_key(r.get("path") or r["scene_id"])
             for m in models:

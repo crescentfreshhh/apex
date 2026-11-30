@@ -41,7 +41,7 @@ def test_top_three_picks_become_markers_under_their_own_tag(svc, stash):
     out = svc.run_pick_markers()
     made = [c for c in stash.calls if c[0] == "marker_create"]
     assert [(c[1], c[2], c[3]) for c in made if c[1] == "1"] == [
-        ("1", 300.0, "Peaks pick 1"), ("1", 500.0, "Peaks pick 2"), ("1", 100.0, "Peaks pick 3")]
+        ("1", 300.0, "#1"), ("1", 500.0, "#2"), ("1", 100.0, "#3")]
     assert out["written"] == 2
     picks = [m for m in stash.markers if m.get("tag") == "Peaks pick"]
     assert len(picks) == 4 and all(m["end_seconds"] == m["seconds"] + 20 for m in picks)

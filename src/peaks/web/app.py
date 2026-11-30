@@ -2368,6 +2368,24 @@ def create_app(cfg=None):
     def performer_uncredited(pid: str):
         return service.face_uncredited(pid)
 
+    @app.get("/api/headset")
+    def headset_get():
+        return service.headset_settings()
+
+    @app.post("/api/headset")
+    def headset_set(body: dict = Body(...)):
+        import threading
+
+        out = service.save_headset(on=body.get("on"), verdicts=body.get("verdicts"))
+
+        def _sync():
+            try:
+                service.sync_headset(force=True)
+            except Exception:  # noqa: BLE001 — the next check tries again
+                pass
+        threading.Thread(target=_sync, daemon=True, name="peaks-headset").start()   # now, not at the next check
+        return out
+
     @app.get("/api/teach-tag")
     def teach_tag_get():
         return service.teach_tag_settings()
@@ -4033,7 +4051,7 @@ def _scheduler_steps(service: Service, jobs: JobManager, state: dict, _embed_the
             return None
         return d.get("_text_models_at", 0.0) + 600
 
-    def library_check():                          # Stash's scene list, every 30 minutes while idle
+    def library_check():                          # Stash's changes, every 5 minutes: one light query when idle
         service._catalogue_all()
 
     health_state: dict = {}                       # the last health sample's time and disk counters
@@ -4063,7 +4081,7 @@ def _scheduler_steps(service: Service, jobs: JobManager, state: dict, _embed_the
         Step("upgrades", upgrades, lambda now: service.upgrade_next()),
         Step("rewarm", lambda: _rewarm(service, jobs)),
         Step("text-models", lambda: service.unload_idle_text_models(), text_next),
-        Step("library", library_check, every=1800, on_event=False),
+        Step("library", library_check, every=300, on_event=False),   # headset grades arrive within 5 minutes
         Step("daily-grades", daily_grades, lambda now: _next_local(now, 0, 5), on_event=False),
         Step("health-sample", lambda: _health_sample(service, jobs, health_state), every=300, on_event=False),
         Step("health-report", lambda: _health_report(service), lambda now: _next_local(now, 3, 40), on_event=False),

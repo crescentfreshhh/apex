@@ -155,6 +155,22 @@ query ScenesUpdatedSince($f: SceneFilterType) {
 }
 """
 
+_FIND_SAVED_SCENE_FILTERS = """
+query FindSavedSceneFilters { findSavedFilters(mode: SCENES) { id name } }
+"""
+
+_SAVE_FILTER = """
+mutation SaveFilter($input: SaveFilterInput!) { saveFilter(input: $input) { id name } }
+"""
+
+_DESTROY_SAVED_FILTER = """
+mutation DestroySavedFilter($input: DestroyFilterInput!) { destroySavedFilter(input: $input) }
+"""
+
+_TAG_UPDATE = """
+mutation TagUpdate($input: TagUpdateInput!) { tagUpdate(input: $input) { id } }
+"""
+
 _SCENES_EXIST_QUERY = """
 query ScenesExist($ids: [ID!]) {
   findScenes(ids: $ids, filter: {per_page: -1}) {
@@ -810,6 +826,73 @@ class StashClient:
             if not markers or seen >= result["count"]:
                 break
             page += 1
+
+    def markers_created_since(self, tag_name: str, when: float, page_size: int = 200) -> list[dict]:
+        """Markers under `tag_name` created after `when` (epoch seconds), same
+        shape as iter_markers_by_tag — one light query, not every marker."""
+        from datetime import datetime, timezone
+
+        tag = self.find_tag_by_name(tag_name)
+        if tag is None:
+            return []
+        iso = datetime.fromtimestamp(float(when), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        data = self.execute(_FIND_SCENE_MARKERS_QUERY, {
+            "filter": {"per_page": page_size, "page": 1, "sort": "created_at", "direction": "DESC"},
+            "marker_filter": {"tags": {"value": [tag.id], "modifier": "INCLUDES", "depth": 0},
+                              "created_at": {"value": iso, "modifier": "GREATER_THAN"}}})
+        out = []
+        for m in data["findSceneMarkers"]["scene_markers"]:
+            scene, pt = m.get("scene") or {}, m.get("primary_tag") or {}
+            out.append({"marker_id": str(m["id"]),
+                        "scene_id": str(scene.get("id")) if scene.get("id") else None,
+                        "seconds": float(m.get("seconds") or 0.0),
+                        "end_seconds": float(m["end_seconds"]) if m.get("end_seconds") else None,
+                        "title": m.get("title", ""), "primary_tag": pt.get("name", "")})
+        return out
+
+    # --- saved filters and tags for players that read Stash (stash-vr → HereSphere) ---------
+
+    def saved_scene_filters(self) -> list[dict]:
+        data = self.execute(_FIND_SAVED_SCENE_FILTERS)
+        return [{"id": str(f["id"]), "name": f.get("name") or ""} for f in data.get("findSavedFilters") or []]
+
+    def save_tag_filter(self, name: str, tag_id: str, tag_label: str, filter_id: str | None = None,
+                        sort: str = "date", direction: str = "DESC") -> dict:
+        """A saved scene filter "every scene carrying this tag", in the shape Stash's
+        own UI saves (and stash-vr reads): object_filter.tags.value.items[{id, label}]."""
+        if not self.input_has("SaveFilterInput", "object_filter"):
+            raise StashError("this Stash's saved filters predate object filters — update Stash to use this")
+        inp = {"mode": "SCENES", "name": name,
+               "find_filter": {"sort": sort, "direction": direction, "per_page": 40},
+               "object_filter": {"tags": {"modifier": "INCLUDES", "value": {
+                   "items": [{"id": str(tag_id), "label": tag_label}], "excluded": [], "depth": 0}}},
+               "ui_options": {}}
+        if filter_id:
+            inp["id"] = str(filter_id)
+        data = self.execute(_SAVE_FILTER, {"input": self.fit_input(inp, "SaveFilterInput")})
+        f = data["saveFilter"]
+        return {"id": str(f["id"]), "name": f.get("name") or name}
+
+    def destroy_saved_filter(self, filter_id: str) -> None:
+        self.execute(_DESTROY_SAVED_FILTER, {"input": {"id": str(filter_id)}})
+
+    def set_tag_sort_name(self, tag_id: str, sort_name: str) -> bool:
+        """A tag's sort name (stash-vr hides tags sorted as "hidden"). False when
+        this Stash's tags have no sort name."""
+        if not self.input_has("TagUpdateInput", "sort_name"):
+            return False
+        self.execute(_TAG_UPDATE, {"input": {"id": str(tag_id), "sort_name": sort_name}})
+        return True
+
+    def remove_scene_tags(self, scene_ids: list[str], tag_ids: list[str]) -> int:
+        """Take tags off scenes, leaving every other tag (bulkSceneUpdate REMOVE mode)."""
+        scene_ids = [str(s) for s in scene_ids if s]
+        tag_ids = [str(t) for t in tag_ids if t]
+        if not scene_ids or not tag_ids:
+            return 0
+        self.execute(_BULK_SCENE_UPDATE,
+                     {"input": {"ids": scene_ids, "tag_ids": {"ids": tag_ids, "mode": "REMOVE"}}})
+        return len(scene_ids)
 
     def markers_for_scene(self, scene_id: str) -> list[dict]:
         """All scene markers on one scene, as

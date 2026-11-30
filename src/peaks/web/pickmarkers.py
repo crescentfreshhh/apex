@@ -21,6 +21,7 @@ PICKS = 3
 MOVE = 10.0                 # seconds a pick may drift before its marker is rewritten
 SPAN = 20.0                 # a marker's length when the pick has no span of its own
 CHUNK = 200                 # scenes per look at the index
+VERSION = 2                 # titles "#1/#2/#3" (HereSphere shows "Peaks pick:#1"); older markers are rewritten
 
 
 class PickMarkersMixin:
@@ -69,7 +70,10 @@ class PickMarkersMixin:
         drop = [sid for sid in state if sid not in live or live[sid]["tier"] == "rejected"]
         removed = written = moved = 0
         if drop:
-            client.destroy_scene_markers([m for sid in drop for m in state[sid].get("ids") or []])
+            try:
+                client.destroy_scene_markers([m for sid in drop for m in state[sid].get("ids") or []])
+            except Exception:  # noqa: BLE001 — some were deleted already
+                pass
             for sid in drop:
                 st.map_delete("pick_markers", sid)
             removed = len(drop)
@@ -89,19 +93,22 @@ class PickMarkersMixin:
                 picks = sorted(picks, key=lambda p: -p["score"])[:PICKS]
                 ts = [round(float(p["t"]), 2) for p in picks]
                 old = state.get(sid)
-                if old and len(old.get("ts") or []) == len(ts) and all(
+                if old and old.get("v") == VERSION and len(old.get("ts") or []) == len(ts) and all(
                         abs(a - b) <= MOVE for a, b in zip(old["ts"], ts)):
                     continue
                 if old and old.get("ids"):
-                    client.destroy_scene_markers(old["ids"])
+                    try:
+                        client.destroy_scene_markers(old["ids"])
+                    except Exception:  # noqa: BLE001 — deleted already (in the headset): nothing to remove
+                        pass
                     moved += 1
                 ids = []
                 for k, (p, t) in enumerate(zip(picks, ts), 1):
                     end = float(p.get("end") or t + SPAN)
                     mk = client.create_scene_marker(scene_id=sid, seconds=t, primary_tag_id=tag_id,
-                                                    title=f"Peaks pick {k}", end_seconds=end)
+                                                    title=f"#{k}", end_seconds=end)
                     ids.append(str((mk or {}).get("id", "")))
-                st.map_set("pick_markers", sid, {"ts": ts, "ids": ids, "at": time.time()})
+                st.map_set("pick_markers", sid, {"ts": ts, "ids": ids, "at": time.time(), "v": VERSION})
                 written += 0 if old else 1
             if job is not None:
                 job.progress = {"total": len(todo), "done": min(len(todo), i + CHUNK)}

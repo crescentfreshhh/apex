@@ -38,9 +38,43 @@ class FakeStash:
         mid = str(5000 + len(self.markers) + len([c for c in self.calls if c[0] == "marker_create"]))
         tag = self.tags.get(str(primary_tag_id))
         self.markers.append({"marker_id": mid, "scene_id": str(scene_id), "seconds": seconds,
-                             "end_seconds": end_seconds, "title": title, "tag": tag})
+                             "end_seconds": end_seconds, "title": title, "tag": tag,
+                             "created": __import__("time").time()})
         self.calls.append(("marker_create", str(scene_id), round(float(seconds), 2), title))
         return {"id": mid}
+
+    # saved filters, tag sort names, bulk tag removal, recent markers (Peaks → stash-vr → HereSphere)
+    def saved_scene_filters(self):
+        return [{"id": fid, "name": f["name"]} for fid, f in getattr(self, "filters", {}).items()]
+
+    def save_tag_filter(self, name, tag_id, tag_label, filter_id=None, sort="date", direction="DESC"):
+        self.filters = getattr(self, "filters", {})
+        fid = filter_id or str(700 + len(self.filters))
+        self.filters[fid] = {"name": name, "tag_id": str(tag_id),
+                             "object_filter": {"tags": {"modifier": "INCLUDES", "value": {
+                                 "items": [{"id": str(tag_id), "label": tag_label}], "excluded": [], "depth": 0}}}}
+        self.calls.append(("filter_save", name))
+        return {"id": fid, "name": name}
+
+    def destroy_saved_filter(self, filter_id):
+        getattr(self, "filters", {}).pop(str(filter_id), None)
+        self.calls.append(("filter_destroy", str(filter_id)))
+
+    def set_tag_sort_name(self, tag_id, sort_name):
+        self.sort_names = getattr(self, "sort_names", {})
+        self.sort_names[str(tag_id)] = sort_name
+        return True
+
+    def remove_scene_tags(self, scene_ids, tag_ids):
+        self.calls.append(("remove_tags", sorted(str(s) for s in scene_ids), [str(t) for t in tag_ids]))
+        for sid in scene_ids:
+            v = self.s[str(sid)]
+            v["tag_ids"] = [t for t in v["tag_ids"] if str(t) not in {str(x) for x in tag_ids}]
+        return len(scene_ids)
+
+    def markers_created_since(self, tag_name, when):
+        return [m for m in self.markers if (m.get("tag") == tag_name or m.get("tag") is None)
+                and m.get("created", 0) > when]
 
     def destroy_scene_markers(self, marker_ids, chunk=100):
         gone = {str(m) for m in marker_ids}

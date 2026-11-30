@@ -45,6 +45,7 @@ from .trend import TrendMixin
 from .concepts import ConceptsMixin
 from .zoom import ZoomMixin
 from .pickmarkers import PickMarkersMixin
+from .headset import HeadsetMixin
 from .lab import LabMixin
 from .settle import FAST_RETRAIN, SettleMixin
 from .hear import HearMixin
@@ -73,7 +74,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
               PictureMixin, UpgradesMixin, SeedJobsMixin, OrphansMixin,
               ArbiterMixin, MomentCheckMixin, TrendMixin, ConceptsMixin, ZoomMixin, LabMixin, SettleMixin,
               HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, DiscoverMixin, TimelineMixin, CriteriaMixin,
-              PickMarkersMixin):
+              PickMarkersMixin, HeadsetMixin):
     @property
     def gpu(self) -> GpuLease:
         """The GPU lease (peaks.gpu): who holds the card, batches, text-search borrows."""
@@ -2502,6 +2503,10 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             scene_id=str(scene_id), seconds=float(start), primary_tag_id=t.id,
             title=f"{tag} (saved)", end_seconds=float(end),
         )
+        try:
+            self.note_peaks_marker(str((marker or {}).get("id", "")))   # ours — not a headset save
+        except Exception:  # noqa: BLE001
+            pass
         self._note_marker(tag, {"marker_id": str((marker or {}).get("id", "")), "scene_id": str(scene_id),
                                 "seconds": float(start), "end_seconds": float(end),
                                 "title": f"{tag} (saved)"})
@@ -5321,7 +5326,11 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 self._catalogue_fetch(refresh=full)
                 self.organize_vr_keepers()                # VR rated in HereSphere: organized, as your keepers are
                 try:
-                    self.sync_teach_tag()                 # the top VR "teach" scenes, tagged for HereSphere
+                    self.sync_headset()                   # HereSphere (stash-vr): Peaks sections, verdict tags
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    self.absorb_headset_saves()           # moments saved in the headset: taste, like a save here
                 except Exception:  # noqa: BLE001
                     pass
             except Exception:  # noqa: BLE001 — Stash blip: keep serving the cache
@@ -5355,8 +5364,6 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
 
     # --- Teach Peaks (peaks.teach): the ungraded scenes that would teach the models most --------
 
-    TEACH_TAG = "Peaks · teach me"
-    TEACH_TAG_N = 20
 
     def _vr_teach(self, rows: list[dict], cands: list[dict], limit: int | None = None) -> list[dict]:
         """VR, ranked: from the VR model's guesses once it's trained, else by the
@@ -5397,48 +5404,6 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         for i in range(max(len(a), len(b))):
             out += [x for x in (a[i] if i < len(a) else None, b[i] if i < len(b) else None) if x]
         return out[:limit]
-
-    def teach_tag_settings(self) -> dict:
-        return {"on": bool((self._settings().get("teach_tag") or {}).get("on", True)), "tag": self.TEACH_TAG,
-                "n": self.TEACH_TAG_N}
-
-    @_settings_saver
-    def save_teach_tag(self, on) -> dict:
-        from .inputs import as_bool
-
-        s = dict(self._settings())
-        s["teach_tag"] = {"on": as_bool(on, "on")}
-        self._save_settings_dict(s)
-        return self.teach_tag_settings()
-
-    def sync_teach_tag(self) -> dict:
-        """The top VR "teach" scenes carry the "Peaks · teach me" tag, so HereSphere
-        can filter by it; graded ones lose it at the next check. Off: the tag comes
-        off everywhere. Background only (the catalogue refresh), never in a request."""
-        rows = self._catalogue_all()                    # (a settings save drops the cached listing)
-        client = self.client()
-        tag = client.find_tag_by_name(self.TEACH_TAG)
-        tid = str(tag.id) if tag else None
-        have = {r["scene_id"]: r for r in rows if tid and tid in [str(t) for t in r.get("tag_ids") or []]}
-        want: set[str] = set()
-        if self.teach_tag_settings()["on"]:
-            cands = [r for r in rows if r.get("vr") and r["tier"] == "unreviewed"]
-            want = {r["scene_id"] for r in self._vr_teach(rows, cands, limit=self.TEACH_TAG_N)}
-        add = sorted(want - set(have))
-        drop = sorted(set(have) - want)
-        if add:
-            if tid is None:
-                tid = str(client.find_or_create_tag(self.TEACH_TAG).id)
-            client.add_scene_tags(add, [tid])
-        for sid in drop:
-            client.update_scene(sid, tag_ids=[t for t in have[sid].get("tag_ids") or [] if str(t) != tid])
-        if add or drop:
-            try:
-                for sid, m in self._meta_client().scene_details(add + drop).items():
-                    self._cat_put_row(sid, m)
-            except Exception:  # noqa: BLE001
-                pass
-        return {"added": len(add), "removed": len(drop)}
 
     def organize_vr_keepers(self) -> int:
         """VR rated 4★/5★ outside Peaks (HereSphere sets only the rating) is marked
@@ -5484,6 +5449,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             want = ids
         else:
             ids = self._scene_ids_light()                      # the 5-minute check: ids only (one call)
+            all_ids = set(ids)                                 # every scene Stash has (before scope)
             want = [s for s in ids if s not in self._meta]
             # …and the scenes changed in Stash since the last check (a rating set in
             # HereSphere, a tag): one more light query, so outside edits arrive here too
@@ -5519,6 +5485,13 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         self._sync_hidden_from_ratings(rows)
         new_ids = [r["scene_id"] for r in rows]
         old = (self.__dict__.get("_cat_cache") or (0, None))[1]
+        if old and not refresh:                               # gone from Stash, not by Peaks: a headset delete?
+            gone = [r for r in old if r["scene_id"] not in all_ids]
+            if gone:
+                try:
+                    self._remember_vanished_vr(gone)
+                except Exception:  # noqa: BLE001 — memory is extra
+                    pass
         self._cat_cache = (_t.monotonic(), rows)
         if old is None or len(old) != len(rows) or [r["scene_id"] for r in old] != new_ids:
             self._cat_changed(tell_pages=old is not None)     # scenes came or went: the scheduler looks again

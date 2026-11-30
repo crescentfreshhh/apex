@@ -366,17 +366,28 @@ async function loadPickMarkers() {
     $("#pick-markers-status").textContent = s.on ? `on — ${s.written.toLocaleString()} scene(s) marked so far` : "off";
   } catch (e) { $("#pick-markers-status").textContent = e.message; }
 }
-async function loadTeachTag() {
-  const box = $("#chk-teach-tag"); if (!box) return;
-  try { box.checked = (await api("/api/teach-tag")).on; } catch {}
-}
-$("#chk-teach-tag")?.addEventListener("change", async (e) => {
+// Peaks in HereSphere (stash-vr): saved filters as sections, opt-in verdict tags
+async function loadHeadset() {
+  const on = $("#chk-hs-on"); if (!on) return;
   try {
-    const s = await api("/api/teach-tag", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ on: e.target.checked }) });
-    toast(s.on ? "The top VR “teach” scenes will be tagged for HereSphere" : "The “Peaks · teach me” tag comes off at the next check");
-  } catch (err) { toast(err.message, true); e.target.checked = !e.target.checked; }
-});
+    const s = await api("/api/headset");
+    on.checked = s.on; $("#chk-hs-verdicts").checked = s.verdicts; $("#chk-hs-verdicts").disabled = !s.on;
+    $("#hs-sections").textContent = s.on ? "Sections: " + s.sections.map((n) => `“${n}”`).join(", ") : "off";
+    $("#hs-save-tag").textContent = s.save_tag;
+  } catch (e) { $("#hs-sections").textContent = e.message; }
+}
+for (const [id, key] of [["#chk-hs-on", "on"], ["#chk-hs-verdicts", "verdicts"]]) {
+  $(id)?.addEventListener("change", async (e) => {
+    try {
+      const s = await api("/api/headset", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ [key]: e.target.checked }) });
+      toast(key === "on" ? (s.on ? "Peaks sections are being set up — reopen the library in the headset"
+                                 : "Peaks sections and their tags are coming off")
+                         : (s.verdicts ? "Verdict tags are being added" : "Verdict tags are coming off"));
+      loadHeadset();
+    } catch (err) { toast(err.message, true); e.target.checked = !e.target.checked; }
+  });
+}
 $("#chk-pick-markers")?.addEventListener("change", async (e) => {
   try {
     const s = await api("/api/pick-markers", { method: "POST", headers: { "Content-Type": "application/json" },
@@ -392,7 +403,7 @@ $("#btn-pick-markers-remove")?.addEventListener("click", async () => {
   loadPickMarkers();
 });
 function showSettingsSection(sec) {
-  if (sec === "playback") { loadPickMarkers(); loadTeachTag(); }
+  if (sec === "playback") { loadPickMarkers(); loadHeadset(); }
   if (sec === "backup") loadBackup();
   if (sec === "picture") loadPicSettings();
   if (sec === "upgrades") loadUpgSettings();

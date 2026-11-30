@@ -118,7 +118,7 @@ def test_an_idle_server_touches_nothing_for_ten_minutes(tmp_path, monkeypatch):
         monkeypatch.setattr(stash, n, spy("stash." + n, getattr(stash, n)))
     for _ in range(600):                                       # ten minutes, second by second
         clock.t += 1
-        assert set(sch.run_due()) <= {"health-sample"}            # the 5-minute health sample, from memory
+        assert set(sch.run_due()) <= {"health-sample", "library"}  # the 5-minute health sample; the library check
     assert touched == []
 
 
@@ -167,7 +167,7 @@ def test_clock_deadlines_are_read_from_memory(tmp_path, monkeypatch):
     assert lt.tm_wday == 6 and (lt.tm_hour, lt.tm_min) == (4, 10) and 0 < nb - now < 7 * 86400
     sch.run_due(event=True)
     assert sch.next["measure"] is not None and time.localtime(sch.next["measure"]).tm_hour == svc.cfg.modeling.taste_measure_hour
-    assert sch.next["library"] == pytest.approx(now + 1800, abs=1)     # anchored on start-up, not pushed back
+    assert sch.next["library"] == pytest.approx(now + 300, abs=1)     # anchored on start-up, not pushed back
     assert sch.next["watch"] is None and sch.next["upgrades"] is None and sch.next["seed-pull"] is None
 
 

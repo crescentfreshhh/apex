@@ -726,9 +726,16 @@
               <input type="checkbox" id="chk-pick-markers" /> write each scene's top 3 picks to Stash as markers (tag “Peaks pick”)</label>
               <div class="row"><span id="pick-markers-status" class="faint small"></span>
                 <button id="btn-pick-markers-remove" class="btn sm ghost" title="Delete every “Peaks pick” marker in Stash — your saved moments are never touched">Remove all Peaks pick markers</button></div></div></div>
-          <div class="field"><div class="l"><b>Teach Peaks in HereSphere</b><span>VR</span></div>
-            <label class="check" title="The 20 ungraded VR scenes whose grade would teach the VR model most carry the Stash tag “Peaks · teach me” — filter by it in HereSphere. Graded ones lose it at the next check.">
-              <input type="checkbox" id="chk-teach-tag" /> tag the top 20 VR “Teach Peaks” scenes “Peaks · teach me”</label></div>
+          <div class="field"><div class="l"><b>Peaks in HereSphere</b><span>through stash-vr · flat &amp; VR</span></div>
+            <div><label class="check" title="Three Stash saved filters — stash-vr shows each as a section in HereSphere. Peaks keeps them filled in the background; reopen the library in the headset to see changes.">
+              <input type="checkbox" id="chk-hs-on" /> show Peaks's lists as HereSphere sections</label>
+              <div id="hs-sections" class="faint small"></div>
+              <label class="check" title="Short tags on ungraded scenes, shown in HereSphere's tag list: “VR bar · meets”, “Peaks says · Légendaire”…">
+                <input type="checkbox" id="chk-hs-verdicts" /> also tag ungraded scenes with Peaks's verdict (visible in the headset)</label>
+              <p class="faint small" style="margin:.5em 0 0">To save a moment from the headset, add a timeline tag named
+                <b id="hs-save-tag">…</b> — Peaks picks it up within 5 minutes. Ratings made there arrive the same way.</p>
+              <p class="small" style="margin:.5em 0 0;color:var(--warn,#d98a2b)">⚠ Deleting in HereSphere removes the scene from Stash at once — no confirmation.
+                To get rid of a scene, rate it <b>1★</b> instead: it lands in Peaks's delete queue for you to confirm.</p></div></div>
         </div>
         <div class="sec" data-sec="export" hidden>
           <h2>Export</h2>
