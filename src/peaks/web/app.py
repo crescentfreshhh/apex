@@ -26,10 +26,10 @@ JOB_LABELS = {"embed": "Embedding", "ingest": "Ingest", "score": "Writing marker
               "library": "Updating Stash", "dupes": "Finding duplicates", "train": "Training taste",
               "taste-measure": "Measuring taste", "warmup": "Starting up", "backup": "Backing up",
               "restore": "Restoring", "perf-photos": "Performer photos", "hear": "Hearing", "motion": "Motion",
-              "zoom": "Moment zoom", "pickmarkers": "Pick markers", "lab": "Model trial", "faces": "Faces", "discover": "Discover", "picture": "Picture quality",
+              "zoom": "Moment zoom", "pickmarkers": "Pick markers", "lab": "Model trial", "faces": "Faces", "discover": "Discover", "perf-grab": "Her 4K scenes", "picture": "Picture quality",
               "picture-dupes": "Picture: duplicates", "upgrades": "Upgrades search", "seedbox": "Seedbox"}
 JOB_FAMILY = {"pickmarkers": "stash", "ingest": "ingest", "embed": "embed", "fix": "embed", "warmup": "embed", "hear": "hear",
-              "motion": "motion", "zoom": "zoom", "faces": "picture", "discover": "upgrades", "lab": "zoom", "library": "stash", "dupes": "stash",
+              "motion": "motion", "zoom": "zoom", "faces": "picture", "discover": "upgrades", "perf-grab": "upgrades", "lab": "zoom", "library": "stash", "dupes": "stash",
               "score": "stash", "sync": "sync", "backup": "sync", "restore": "sync", "train": "taste",
               "taste-measure": "taste", "playlist": "taste", "reel": "taste", "picture": "picture",
               "picture-dupes": "picture", "perf-photos": "picture", "upgrades": "upgrades", "seedbox": "upgrades"}
@@ -2328,6 +2328,36 @@ def create_app(cfg=None):
     def discover_dismiss(box_id: str, undo: bool = False):
         return service.discover_dismiss(box_id, undo=undo)
 
+    # --- her missing scenes in 4K (performer page): find, then grab on a confirmed click ---------
+
+    @app.get("/api/performer/{pid}/grab")
+    def perf_grab_get(pid: str):
+        d = service.perf_grab(pid)
+        j = jobs.running("perf-grab")
+        d["running"] = j.as_dict() if j is not None else None
+        return d
+
+    @app.post("/api/performer/{pid}/grab/find")
+    def perf_grab_find(pid: str):
+        try:
+            return jobs.start("perf-grab", lambda job: service.run_perf_grab(pid, job=job), args={"pid": pid}).as_dict()
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc))
+
+    @app.post("/api/performer/{pid}/grab")
+    def perf_grab_go(pid: str, body: dict = Body(...)):
+        ids = body.get("ids")
+        if not isinstance(ids, list) or not ids or body.get("confirm") is not True:
+            raise HTTPException(400, "pick the scenes to grab and confirm")
+        try:
+            return service.perf_grab_go(pid, [str(i) for i in ids])
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except Exception as exc:  # noqa: BLE001 — Prowlarr / qBittorrent unreachable
+            raise HTTPException(502, str(exc))
+
     # --- faces: who is in a scene ------------------------------------------------------
 
     @app.get("/api/faces")
@@ -3827,7 +3857,7 @@ def _start_scheduler(app, service: Service, jobs: JobManager):
 
 # --- "Pause jobs for an hour" (the top bar's ⏸) ----------------------------------------------
 HOLD_FOR = "your 1-hour pause"
-HOLD_STOPS = ("ingest", "embed", "fix", "taste-measure", "upgrades", "discover")   # stopped; the first three start again after
+HOLD_STOPS = ("ingest", "embed", "fix", "taste-measure", "upgrades", "discover", "perf-grab")   # stopped; the first three start again after
 HOLD_RESTART = ("ingest", "embed", "fix")
 
 

@@ -1375,3 +1375,10 @@ body.picks-off .pick-span { display: none !important; }
 .vrq-unmeasured b { color: var(--faint, #888); font-weight: 500; }
 
 .teach-why { font-size: 12px; color: var(--accent2); margin-top: 3px; }
+
+/* her missing scenes in 4K (performer page) */
+.pg-list { display: flex; flex-direction: column; gap: 2px; max-height: 420px; overflow-y: auto; margin: 4px 0; }
+.pg-row { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 6px; }
+.pg-row:hover { background: rgba(255,255,255,.04); }
+.pg-row .pg-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pg-pad { width: 16px; flex: none; }

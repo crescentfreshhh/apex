@@ -2185,6 +2185,7 @@ function renderPerfDetail(d, prof = {}) {
     ${studios ? `<h3 style="margin:18px 0 0">Studios</h3><div class="pf-studios">${studios}</div>` : ""}
     <div id="pd-costars"></div>
     <div id="pd-uncredited"></div>
+    <div id="pd-grab" data-pid="${esc(String(d.id))}"></div>
     ${sim ? `<h3 style="margin:18px 0 6px">If you like her, try…</h3><div class="pd-similar">${sim}</div>` : ""}
     ${items.length ? `<h3 style="margin:18px 0 6px">Her best moments</h3><div id="pd-strip" class="grid"></div>` : ""}
     ${scenes ? `<h3 style="margin:18px 0 6px">Her scenes <span class="dim small">${(prof.scenes || []).length} · best first</span></h3>${scenes}` : ""}`;
@@ -2206,6 +2207,66 @@ function renderPerfDetail(d, prof = {}) {
   loadCostars(d.id, name);
   loadPerfCrit(d.id);
   loadUncredited(d.id, name);
+  loadPerfGrab(d.id, name);
+}
+// her missing scenes in 4K: Find (StashDB → Prowlarr, in the background), then Grab all on a confirmed click
+const pgBytes = (b) => { const g = (b || 0) / 1e9; return g >= 1000 ? `${(g / 1000).toFixed(2)} TB` : `${g.toFixed(g < 10 ? 1 : 0)} GB`; };
+async function loadPerfGrab(pid, name) {
+  const box = $("#pd-grab"); if (!box || box.dataset.pid !== String(pid)) return;   // (a poll after leaving her page)
+  let d;
+  try { d = await api(`/api/performer/${encodeURIComponent(pid)}/grab`); } catch (e) { box.innerHTML = ""; return; }
+  if ($("#pd-grab") !== box) return;                                     // left her page
+  const run = d.running && d.running.args && String(d.running.args.pid) === String(pid) ? d.running : null;
+  const other = d.running && !run;
+  const head = `<h3 style="margin:18px 0 6px">Her missing scenes in 4K
+      <span class="dim small">${d.at ? "checked " + new Date(d.at * 1000).toLocaleDateString() : "StashDB scenes you don't have, live 4K copies only"}</span></h3>`;
+  let body = "";
+  if (run) {
+    const p = run.progress || {};
+    body = `<p class="dim">Searching… ${p.total ? `${p.done} of ${p.total} scenes` : "getting her scene list"} — you can leave this page.</p>`;
+    setTimeout(() => loadPerfGrab(pid, name), 3000);
+  } else if (d.unlinked) {
+    body = `<p class="dim">${esc(name)} isn't linked to StashDB in your Stash — link her there (her Stash page → Edit → Stash IDs), then Find.</p>`;
+  } else if (d.at) {
+    const ready = d.items.filter((x) => x.state === "ready"), got = d.items.filter((x) => x.state === "grabbed"),
+      no4k = d.items.filter((x) => x.state === "no4k");
+    const row = (x, tick) => `<label class="pg-row${tick ? "" : " dim"}">
+        ${tick ? `<input type="checkbox" class="pg-tick" data-id="${esc(x.id)}" data-size="${x.release.size || 0}" checked />` : "<span class=\"pg-pad\"></span>"}
+        <span class="pg-t"><b>${esc(x.title || "(untitled)")}</b> <span class="dim small">${esc(x.studio || "")} · ${esc(x.date || "")}</span></span>
+        <span class="small">${x.release ? `${pgBytes(x.release.size)} · ${x.release.seeders} seeders` : ""}${tick ? "" : " · grabbed"}</span></label>`;
+    body = (d.items.length ? "" : `<p class="dim">You have every scene of hers StashDB knows. 🎉</p>`)
+      + (ready.length ? `<div class="pg-list">${ready.map((x) => row(x, true)).join("")}</div>` : (d.items.length ? `<p class="dim">No live 4K copies to grab right now.</p>` : ""))
+      + (got.length ? `<details><summary class="small">${got.length} already grabbed</summary><div class="pg-list">${got.map((x) => row(x, false)).join("")}</div></details>` : "")
+      + (no4k.length ? `<details><summary class="small">${no4k.length} with no live 4K copy yet</summary><div class="pg-list small">${no4k.map((x) =>
+          `<div class="pg-row dim"><span class="pg-pad"></span><span class="pg-t">${esc(x.title || "(untitled)")} <span class="small">${esc(x.studio || "")} · ${esc(x.date || "")}</span></span>${x.error ? `<span class="small">search failed</span>` : ""}</div>`).join("")}</div></details>` : "")
+      + (d.partial ? `<p class="dim small">The last Find was stopped part-way — Find again for the rest.</p>` : "");
+  }
+  box.innerHTML = head + body + `<div class="row" style="margin-top:8px">
+      <button id="pg-find" class="btn sm" ${run || other ? "disabled" : ""} title="${other ? "Another performer's search is running" : ""}">${d.at ? "🔎 Find again" : "🔎 Find missing scenes"}</button>
+      ${!run && d.ready ? `<button id="pg-grab" class="btn sm pri"></button>` : ""}<span id="pg-status" class="dim small"></span></div>`;
+  const sum = () => {
+    const t = [...box.querySelectorAll(".pg-tick:checked")];
+    const b = $("#pg-grab"); if (!b) return t;
+    b.textContent = `⬇ Grab all (${t.length} · ${pgBytes(t.reduce((a, x) => a + +x.dataset.size, 0))})`;
+    b.disabled = !t.length; return t;
+  };
+  box.querySelectorAll(".pg-tick").forEach((c) => c.onchange = sum); sum();
+  $("#pg-find").onclick = async () => {
+    try { await api(`/api/performer/${encodeURIComponent(pid)}/grab/find`, { method: "POST" }); loadPerfGrab(pid, name); }
+    catch (e) { toast(e.message, true); }
+  };
+  if ($("#pg-grab")) $("#pg-grab").onclick = async () => {
+    const t = sum(); if (!t.length) return;
+    const size = pgBytes(t.reduce((a, x) => a + +x.dataset.size, 0));
+    if (!confirm(`Send ${t.length} 4K torrent(s) of ${name}'s scenes — ${size} — to your seedbox qBittorrent?`)) return;
+    $("#pg-status").textContent = "adding…";
+    try {
+      const r = await api(`/api/performer/${encodeURIComponent(pid)}/grab`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: t.map((x) => x.dataset.id), confirm: true }) });
+      toast(`Added ${r.grabbed} to qBittorrent${r.category ? ` (${r.category})` : ""}` + (r.failed.length ? ` · ${r.failed.length} failed: ${r.failed[0].error}` : ""), !!r.failed.length);
+    } catch (e) { toast(e.message, true); }
+    loadPerfGrab(pid, name);
+  };
 }
 // scene covers (performer and studio pages): a page at a time, click to play
 function wireSceneCards(box, scenes, per = 48) {

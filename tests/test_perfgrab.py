@@ -1,0 +1,77 @@
+"""Her missing scenes in 4K: StashDB scenes of hers you don't own, one live
+flat 2160p copy each from Prowlarr, grabbed into qBittorrent only on a
+confirmed click — and never twice (shared with Discover)."""
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from test_discover import FakeBox, _sb  # noqa: E402
+from test_upgrades import FakeProwlarr, FakeQbt, _rel, stash, svc  # noqa: E402,F401
+
+BOX = {"endpoint": "https://stashdb.org/graphql", "name": "StashDB"}
+
+
+def _world(svc, monkeypatch, linked=True):
+    import peaks.web.service as svc_mod
+
+    monkeypatch.setattr(svc_mod.Service, "_disc_local", lambda self, ep: {
+        "performers": {"1": "sb-jane" if linked else None}, "studios": {}, "owned": {"s-owned"}})
+    monkeypatch.setattr(svc_mod.Service, "_perf_info", lambda self, pid: {"id": "1", "name": "Jane Doe"})
+    svc.save_upgrade_settings({"url": "http://prowlarr", "api_key": "k"})
+    j = [("sb-jane", "Jane Doe")]
+    return FakeBox({"sb-jane": [
+        _sb("s-owned", "Already Mine", "Vixen", j),
+        _sb("s-a", "Sunset Dreams", "Vixen", j, "2023-05-14"),
+        _sb("s-b", "Night Swim", "Tushy", j, "2024-01-02"),
+        _sb("s-c", "Garden Party", "Blacked", j, "2022-07-08"),
+    ]})
+
+
+def test_find_keeps_one_live_flat_4k_copy_per_missing_scene(svc, monkeypatch):
+    box = _world(svc, monkeypatch)
+    fake = FakeProwlarr([
+        _rel("Vixen.23.05.14.Jane.Doe.Sunset.Dreams.2160p", guid="a4k", seeders=9),
+        _rel("Vixen.23.05.14.Jane.Doe.Sunset.Dreams.2160p.REPACK", guid="a4k2", seeders=40),
+        _rel("Vixen.23.05.14.Jane.Doe.Sunset.Dreams.1080p", guid="a1080", seeders=99),
+        _rel("Tushy.24.01.02.Jane.Doe.Night.Swim.2160p", guid="b-dead", seeders=1),          # not live
+        _rel("Tushy.24.01.02.Jane.Doe.Night.Swim.VR.2160p", guid="b-vr", seeders=50),        # VR
+        _rel("Blacked.22.07.08.Jane.Doe.Garden.Party.1080p", guid="c1080"),                 # no 4K
+    ])
+    r = svc.run_perf_grab("1", box=(box, BOX), client=fake, gap=0)
+    assert r == {"unlinked": False, "missing": 3, "found": 1, "errors": 0}
+    d = svc.perf_grab("1")
+    by = {x["id"]: x for x in d["items"]}
+    assert "s-owned" not in by
+    assert by["s-a"]["state"] == "ready" and by["s-a"]["release"]["guid"] == "a4k2"   # the best seeded 4K
+    assert by["s-b"]["state"] == by["s-c"]["state"] == "no4k"
+    assert d["ready"] == 1 and d["ready_bytes"] == int(8e9) and d["items"][0]["id"] == "s-a"
+
+
+def test_grab_adds_only_confirmed_found_copies_once(svc, monkeypatch):
+    box = _world(svc, monkeypatch)
+    fake, qbt = FakeProwlarr([_rel("Vixen.23.05.14.Jane.Doe.Sunset.Dreams.2160p", guid="a4k")]), FakeQbt()
+    svc.run_perf_grab("1", box=(box, BOX), client=fake, gap=0)
+    assert not qbt.added                                                    # finding never downloads
+    with pytest.raises(LookupError):
+        svc.perf_grab_go("1", ["s-c"], client=fake, qbt=qbt)                # no 4K copy found for it
+    r = svc.perf_grab_go("1", ["s-a"], client=fake, qbt=qbt)
+    assert r["grabbed"] == 1 and len(qbt.added) == 1
+    assert svc.perf_grab("1")["items"][0]["state"] == "grabbed"
+    assert svc._disc_load()["decided"]["s-a"]["state"] == "grabbed"        # Discover won't offer it either
+    r = svc.perf_grab_go("1", ["s-a"], client=fake, qbt=qbt)
+    assert r["grabbed"] == 0 and r["skipped"] == 1 and len(qbt.added) == 1
+
+
+def test_an_unlinked_performer_says_so(svc, monkeypatch):
+    box = _world(svc, monkeypatch, linked=False)
+    assert svc.run_perf_grab("1", box=(box, BOX), client=FakeProwlarr([]), gap=0)["unlinked"]
+    assert svc.perf_grab("1")["unlinked"] and box.calls == []
+
+
+def test_the_api_needs_a_confirmation(svc, monkeypatch):
+    from test_ingest import _api
+
+    c = _api(svc, monkeypatch)
+    assert c.post("/api/performer/1/grab", json={"ids": ["s-a"]}).status_code == 400
+    assert c.get("/api/performer/1/grab").json()["items"] == []
