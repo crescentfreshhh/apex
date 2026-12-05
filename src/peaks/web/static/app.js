@@ -1883,9 +1883,9 @@ function perfSet(d) {
   perfDir.forEach((p) => { p._names = [p.name, ...(p.aliases || [])].map(fold); });
   perfAffinities = perfDir.map((p) => p.taste && p.taste.affinity).filter((a) => a != null).sort((x, y) => y - x);
 }
-async function openPerformers(refresh) {
+async function openPerformers(refresh, quiet = false) {
   const grid = $("#perf-grid"); if (!grid) return;
-  showPerfDetail(false);   // always land on the directory
+  if (!quiet) showPerfDetail(false);   // land on the directory — but a background re-read never closes her page
   if (perfLoaded && !refresh) { renderPerformers(); return; }
   if (!perfDir.length) {
     const hit = !refresh && await swrPeek("/api/performers/directory");   // last visit's directory, at once
@@ -1899,7 +1899,7 @@ async function openPerformers(refresh) {
     renderPerformers();
     // Peaks' own figures (moments, taste) are built in the background the first time
     const again = !d.stats_ready || d.photos_missing;
-    if (again && perfDirTries++ < 12) setTimeout(() => { perfLoaded = false; if ($("#performers.active")) openPerformers(); else perfLoaded = true; }, 6000);
+    if (again && perfDirTries++ < 12) setTimeout(() => { perfLoaded = false; if ($("#performers.active")) openPerformers(false, true); else perfLoaded = true; }, 6000);
     else perfDirTries = 0;
   } catch (e) { grid.innerHTML = `<p class="dim">${esc(e.message)}</p>`; }
 }
