@@ -2211,6 +2211,7 @@ function renderPerfDetail(d, prof = {}) {
 }
 // her missing scenes in 4K: Find (StashDB → Prowlarr, in the background), then Grab all on a confirmed click
 const pgBytes = (b) => { const g = (b || 0) / 1e9; return g >= 1000 ? `${(g / 1000).toFixed(2)} TB` : `${g.toFixed(g < 10 ? 1 : 0)} GB`; };
+const pgUntick = new Set();   // scenes you unticked (kept while the list refreshes during a Find)
 async function loadPerfGrab(pid, name) {
   const box = $("#pd-grab"); if (!box || box.dataset.pid !== String(pid)) return;   // (a poll after leaving her page)
   let d;
@@ -2223,34 +2224,37 @@ async function loadPerfGrab(pid, name) {
   let body = "";
   if (run) {
     const p = run.progress || {};
-    body = `<p class="dim">Searching… ${p.total ? `${p.done} of ${p.total} scenes` : "getting her scene list"} — you can leave this page.</p>`;
-    setTimeout(() => loadPerfGrab(pid, name), 3000);
-  } else if (d.unlinked) {
+    body = `<p class="dim">Searching… ${p.total ? `${p.done} of ${p.total} searches` : "getting her scene list"} — you can leave this page; what's found so far can be grabbed now.</p>`;
+    setTimeout(() => loadPerfGrab(pid, name), 5000);
+  }
+  if (d.unlinked && !run) {
     body = `<p class="dim">${esc(name)} isn't linked to StashDB in your Stash — link her there (her Stash page → Edit → Stash IDs), then Find.</p>`;
   } else if (d.at) {
     const ready = d.items.filter((x) => x.state === "ready"), got = d.items.filter((x) => x.state === "grabbed"),
       no4k = d.items.filter((x) => x.state === "no4k");
     const row = (x, tick) => `<label class="pg-row${tick ? "" : " dim"}">
-        ${tick ? `<input type="checkbox" class="pg-tick" data-id="${esc(x.id)}" data-size="${x.release.size || 0}" checked />` : "<span class=\"pg-pad\"></span>"}
+        ${tick ? `<input type="checkbox" class="pg-tick" data-id="${esc(x.id)}" data-size="${x.release.size || 0}" ${pgUntick.has(x.id) ? "" : "checked"} />` : "<span class=\"pg-pad\"></span>"}
         <span class="pg-t"><b>${esc(x.title || "(untitled)")}</b> <span class="dim small">${esc(x.studio || "")} · ${esc(x.date || "")}</span></span>
         <span class="small">${x.release ? `${pgBytes(x.release.size)} · ${x.release.seeders} seeders` : ""}${tick ? "" : " · grabbed"}</span></label>`;
-    body = (d.items.length ? "" : `<p class="dim">You have every scene of hers StashDB knows. 🎉</p>`)
+    body += (d.items.length || run ? "" : `<p class="dim">You have every scene of hers StashDB knows. 🎉</p>`)
       + (ready.length ? `<div class="pg-list">${ready.map((x) => row(x, true)).join("")}</div>` : (d.items.length ? `<p class="dim">No live 4K copies to grab right now.</p>` : ""))
       + (got.length ? `<details><summary class="small">${got.length} already grabbed</summary><div class="pg-list">${got.map((x) => row(x, false)).join("")}</div></details>` : "")
-      + (no4k.length ? `<details><summary class="small">${no4k.length} with no live 4K copy yet</summary><div class="pg-list small">${no4k.map((x) =>
+      + (no4k.length ? `<details><summary class="small">${no4k.length} ${run ? "without a 4K copy so far" : "with no live 4K copy yet"}</summary><div class="pg-list small">${no4k.map((x) =>
           `<div class="pg-row dim"><span class="pg-pad"></span><span class="pg-t">${esc(x.title || "(untitled)")} <span class="small">${esc(x.studio || "")} · ${esc(x.date || "")}</span></span>${x.error ? `<span class="small">search failed</span>` : ""}</div>`).join("")}</div></details>` : "")
-      + (d.partial ? `<p class="dim small">The last Find was stopped part-way — Find again for the rest.</p>` : "");
+      + (d.partial && !run ? `<p class="dim small">The last Find was stopped part-way — Find again for the rest.</p>` : "");
   }
   box.innerHTML = head + body + `<div class="row" style="margin-top:8px">
       <button id="pg-find" class="btn sm" ${run || other ? "disabled" : ""} title="${other ? "Another performer's search is running" : ""}">${d.at ? "🔎 Find again" : "🔎 Find missing scenes"}</button>
-      ${!run && d.ready ? `<button id="pg-grab" class="btn sm pri"></button>` : ""}<span id="pg-status" class="dim small"></span></div>`;
+      ${d.ready ? `<button id="pg-grab" class="btn sm pri"></button>` : ""}<span id="pg-status" class="dim small"></span></div>`;
   const sum = () => {
     const t = [...box.querySelectorAll(".pg-tick:checked")];
     const b = $("#pg-grab"); if (!b) return t;
     b.textContent = `⬇ Grab all (${t.length} · ${pgBytes(t.reduce((a, x) => a + +x.dataset.size, 0))})`;
     b.disabled = !t.length; return t;
   };
-  box.querySelectorAll(".pg-tick").forEach((c) => c.onchange = sum); sum();
+  box.querySelectorAll(".pg-tick").forEach((c) => c.onchange = () => {   // remembered across the live refreshes
+    if (c.checked) pgUntick.delete(c.dataset.id); else pgUntick.add(c.dataset.id); sum();
+  }); sum();
   $("#pg-find").onclick = async () => {
     try { await api(`/api/performer/${encodeURIComponent(pid)}/grab/find`, { method: "POST" }); loadPerfGrab(pid, name); }
     catch (e) { toast(e.message, true); }
@@ -7075,7 +7079,8 @@ const JOB_LABEL = { embed: "Embedding", ingest: "Ingest", score: "Writing marker
   dupes: "Finding duplicates", train: "Training taste", "taste-measure": "Measuring taste",
   warmup: "Starting up", backup: "Backing up", restore: "Restoring", "perf-photos": "Performer photos",
   hear: "Hearing", motion: "Motion", zoom: "Moment zoom", lab: "Model trial", picture: "Picture quality",
-  "picture-dupes": "Picture: duplicates", upgrades: "Upgrades search", seedbox: "Seedbox" };
+  "picture-dupes": "Picture: duplicates", upgrades: "Upgrades search", seedbox: "Seedbox",
+  discover: "Discover", "perf-grab": "Her 4K scenes", pickmarkers: "Pick markers", faces: "Faces" };
 // one colour per task family — the tray and the Activity log share it
 const JOB_FAMILY = { ingest: "ingest", embed: "embed", fix: "embed", warmup: "embed", hear: "hear", motion: "motion",
   zoom: "zoom", lab: "zoom", library: "stash", dupes: "stash", score: "stash", sync: "sync", backup: "sync",
@@ -7115,7 +7120,7 @@ function drawJobTray(running) {
     const dec = Object.values(p.decoding || {});
     const decoding = dec.length ? ` · decoding ${dec.length} scene${dec.length > 1 ? "s" : ""}, ${dur(Math.max(0, Date.now() / 1000 - Math.min(...dec)))} in` : "";
     const detail = (p.total ? `${(p.done || 0).toLocaleString()} / ${p.total.toLocaleString()}` : (p.stage || dur(j.elapsed))) + decoding;
-    return `<div class="tray-job fam-${jobFam(j.kind)}"><div class="row between"><b>${esc(JOB_LABEL[j.kind] || j.kind)}</b><span class="muted">${pct != null ? pct + "%" : ""}</span></div>
+    return `<div class="tray-job fam-${jobFam(j.kind)}"><div class="row between"><b>${esc(JOB_LABEL[j.kind] || j.kind)}${p.who ? ` · ${esc(p.who)}` : ""}</b><span class="muted">${pct != null ? pct + "%" : ""}</span></div>
       <div class="muted small">${tm.stopping ? `⏸ ${esc(tm.stage)}…` : esc(detail) + (tm.eta_s != null ? ` · ~${dur(tm.eta_s)} left` : "")}</div><div class="bar"><i style="width:${pct ?? 100}%" class="${pct == null ? "indet" : ""}"></i></div></div>`;
   }).join("");
 }

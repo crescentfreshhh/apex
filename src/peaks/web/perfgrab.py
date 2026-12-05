@@ -52,29 +52,27 @@ class PerfGrabMixin:
             page += 1
         return out
 
-    def _best_4k(self, scene: dict, client, s: dict) -> dict | None:
-        best, seen = None, set()
-        for query in pw.queries_for(scene):
-            for rel in client.search(query, s["categories"] or None):
-                key = (rel.get("guid"), rel.get("indexerId"))
-                if key in seen or not rel.get("guid"):
-                    continue
-                seen.add(key)
-                title = rel.get("title") or ""
-                info = pw.parse_release(title)
-                if info["vr"] or info["height"] != WANT_HEIGHT or not pw.matches_scene(title, scene):
-                    continue
-                if not pw.is_healthy(rel, s["min_seeders"]):
-                    continue
-                c = {"guid": rel["guid"], "indexer": rel.get("indexer"), "title": title, "size": rel.get("size"),
-                     "seeders": rel.get("seeders"), "leechers": rel.get("leechers"), "height": info["height"],
-                     "download_url": rel.get("downloadUrl"), "magnet_url": rel.get("magnetUrl")}
-                if best is None or (c["seeders"] or 0, c["size"] or 0) > (best["seeders"] or 0, best["size"] or 0):
-                    best = c
-        return best
+    @staticmethod
+    def _as_4k(rel: dict, s: dict) -> dict | None:
+        """A live, flat 2160p release as Peaks keeps it — else None."""
+        title = rel.get("title") or ""
+        info = pw.parse_release(title)
+        if not rel.get("guid") or info["vr"] or info["height"] != WANT_HEIGHT or not pw.is_healthy(rel, s["min_seeders"]):
+            return None
+        return {"guid": rel["guid"], "indexer": rel.get("indexer"), "title": title, "size": rel.get("size"),
+                "seeders": rel.get("seeders"), "leechers": rel.get("leechers"), "height": info["height"],
+                "download_url": rel.get("downloadUrl"), "magnet_url": rel.get("magnetUrl")}
+
+    @staticmethod
+    def _keep_best(best: dict, sid: str, c: dict) -> None:
+        cur = best.get(sid)
+        if cur is None or (c["seeders"] or 0, c["size"] or 0) > (cur["seeders"] or 0, cur["size"] or 0):
+            best[sid] = c
 
     def run_perf_grab(self, pid: str, job=None, box=None, client=None, gap: float = SEARCH_GAP) -> dict:
-        """Find her StashDB scenes you don't have and a live 4K copy of each."""
+        """Find her StashDB scenes you don't have and a live 4K copy of each:
+        a few broad searches (her name; each studio + her name) matched to her
+        scenes here, then one search per scene still without a copy."""
         pid = str(pid)
         log = job.log if job else (lambda *_: None)
         name = (self._perf_info(pid) or {}).get("name") or ""
@@ -89,26 +87,78 @@ class PerfGrabMixin:
         log(f"{name}: {len(scenes)} scene(s) on {b.get('name') or 'StashDB'} you don't have")
         s = self.upgrade_settings(reveal=True)
         client = client or self._prowlarr()
-        items, errors = [], 0
-        for i, sc in enumerate(scenes):
+        best: dict[str, dict] = {}
+        errs: dict[str, str] = {}
+        stats = {"broad": 0, "per_scene": 0, "secs": 0.0}
+        last = [0.0]
+
+        def search(q: str) -> list[dict]:
+            wait = gap - (time.monotonic() - last[0])      # 3 s between search starts, not after each
+            if wait > 0 and last[0]:
+                time.sleep(wait)
+            last[0] = time.monotonic()
+            got = client.search(q, s["categories"] or None)
+            stats["secs"] += time.monotonic() - last[0]
+            return got
+
+        def absorb(rels, among) -> None:
+            for rel in rels:
+                c = self._as_4k(rel, s)
+                for sc in among if c is not None else ():
+                    if pw.matches_scene(c["title"], sc):
+                        self._keep_best(best, sc["id"], c)
+        items_of = lambda: [{**{k: sc.get(k) for k in ("id", "title", "date", "studio", "performers", "image", "url")},  # noqa: E731
+                             "release": best.get(sc["id"]), **({"error": errs[sc["id"]]} if sc["id"] in errs else {})}
+                            for sc in scenes]
+
+        def save(partial: bool) -> None:
+            items = items_of()
+            self._pg_edit(lambda d: d.__setitem__(pid, {"at": time.time(), "name": name, "items": items,
+                                                        "unlinked": False, "partial": partial}))
+        # 1 — broad: her name, then each studio with her name (4K in the query)
+        studios = sorted({sc["studio"] for sc in scenes if sc.get("studio")})
+        broad = [f"{name} 2160p"] + [f"{st} {name} 2160p" for st in studios] if name else []
+        total = len(broad) + len(scenes)
+        for i, q in enumerate(broad):
             if job is not None and job.cancelled:
                 break
-            item = {k: sc.get(k) for k in ("id", "title", "date", "studio", "performers", "image", "url")}
             try:
-                item["release"] = self._best_4k(sc, client, s)
-            except Exception as exc:  # noqa: BLE001 — one search failing doesn't stop the rest
-                item["release"], item["error"] = None, str(exc)[:200]
-                errors += 1
-            items.append(item)
+                absorb(search(q), scenes)
+            except Exception as exc:  # noqa: BLE001 — the per-scene pass still covers it
+                log(f"search '{q}' failed: {exc}")
+            stats["broad"] += 1
             if job is not None:
-                job.progress = {"done": i + 1, "total": len(scenes)}
-            if gap and i + 1 < len(scenes):
-                time.sleep(gap)
-        found = sum(1 for x in items if x.get("release"))
-        self._pg_edit(lambda d: d.__setitem__(pid, {"at": time.time(), "name": name, "items": items,
-                                                    "unlinked": False, "partial": len(items) < len(scenes)}))
-        log(f"{name}: a live 4K copy for {found} of {len(items)}" + (f" · {errors} search error(s)" if errors else ""))
-        return {"unlinked": False, "missing": len(items), "found": found, "errors": errors}
+                job.progress = {"done": i + 1, "total": total, "who": name}
+        save(True)
+        log(f"{name}: {len(best)} found by {stats['broad']} broad search(es)")
+        # 2 — per scene, only those still without a copy: the most specific query, the next only if nothing came back
+        left = [sc for sc in scenes if sc["id"] not in best]
+        done = len(broad) + (len(scenes) - len(left))
+        for j, sc in enumerate(left):
+            if job is not None and job.cancelled:
+                break
+            try:
+                for q in pw.queries_for(sc):
+                    rels = search(q)
+                    stats["per_scene"] += 1
+                    absorb(rels, [sc])
+                    if rels:
+                        break
+            except Exception as exc:  # noqa: BLE001 — one search failing doesn't stop the rest
+                errs[sc["id"]] = str(exc)[:200]
+            done += 1
+            if job is not None:
+                job.progress = {"done": done, "total": total, "who": name}
+            if (j + 1) % 10 == 0:
+                save(True)                                     # the page shows (and can grab) what's found so far
+        cancelled = job is not None and job.cancelled
+        save(cancelled)
+        n = stats["broad"] + stats["per_scene"]
+        log(f"{name}: a live 4K copy for {len(best)} of {len(scenes)} · {stats['broad']} broad + "
+            f"{stats['per_scene']} per-scene search(es), {stats['secs'] / max(1, n):.0f} s each on average"
+            + (f" · {len(errs)} search error(s)" if errs else ""))
+        return {"unlinked": False, "missing": len(scenes), "found": len(best), "errors": len(errs),
+                "broad": stats["broad"], "per_scene": stats["per_scene"]}
 
     def perf_grab(self, pid: str) -> dict:
         """What the last Find turned up for her, with what's already grabbed marked."""

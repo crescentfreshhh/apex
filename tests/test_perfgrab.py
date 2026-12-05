@@ -39,7 +39,10 @@ def test_find_keeps_one_live_flat_4k_copy_per_missing_scene(svc, monkeypatch):
         _rel("Blacked.22.07.08.Jane.Doe.Garden.Party.1080p", guid="c1080"),                 # no 4K
     ])
     r = svc.run_perf_grab("1", box=(box, BOX), client=fake, gap=0)
-    assert r == {"unlinked": False, "missing": 3, "found": 1, "errors": 0}
+    assert r == {"unlinked": False, "missing": 3, "found": 1, "errors": 0, "broad": 4, "per_scene": 2}
+    assert fake.searches[:4] == ["Jane Doe 2160p", "Blacked Jane Doe 2160p", "Tushy Jane Doe 2160p",
+                                 "Vixen Jane Doe 2160p"]                     # her name, then each studio
+    assert len(fake.searches) == 6                                           # then one each for the two left
     d = svc.perf_grab("1")
     by = {x["id"]: x for x in d["items"]}
     assert "s-owned" not in by
@@ -75,3 +78,20 @@ def test_the_api_needs_a_confirmation(svc, monkeypatch):
     c = _api(svc, monkeypatch)
     assert c.post("/api/performer/1/grab", json={"ids": ["s-a"]}).status_code == 400
     assert c.get("/api/performer/1/grab").json()["items"] == []
+
+
+def test_broad_searches_spare_the_per_scene_ones_and_results_show_mid_run(svc, monkeypatch):
+    box = _world(svc, monkeypatch)
+    seen_mid = []
+
+    class Slow(FakeProwlarr):
+        def search(self, query, categories=None):
+            if "2160p" not in query:                                         # a per-scene search: the broad finds are saved
+                seen_mid.append(svc.perf_grab("1")["ready"])
+            return super().search(query, categories)
+    fake = Slow([_rel("Vixen.23.05.14.Jane.Doe.Sunset.Dreams.2160p", guid="a"),
+                 _rel("Tushy.24.01.02.Jane.Doe.Night.Swim.2160p", guid="b")])
+    r = svc.run_perf_grab("1", box=(box, BOX), client=fake, gap=0)
+    assert r["found"] == 2 and r["per_scene"] == 1                           # only Garden Party needed its own search
+    assert seen_mid == [2]
+    assert not svc.perf_grab("1")["partial"]
