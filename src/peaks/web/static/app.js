@@ -7069,7 +7069,14 @@ $("#btn-logout").addEventListener("click", async () => {
 });
 
 // the connection dot, from one light call — Activity's own data loads when you open it
-swr("/api/capabilities", () => { $("#conn").textContent = "Stash connected"; $("#conn-dot")?.classList.remove("off"); })
+swr("/api/capabilities", (c, cached) => {
+  if (c && c.stash_migration) {               // Stash updated but its database wasn't: say what to do
+    $("#conn").textContent = "Stash needs Migrate"; $("#conn-dot")?.classList.add("off");
+    $("#conn").title = c.stash_migration; if (!cached) toast(c.stash_migration, true);
+    return;
+  }
+  $("#conn").textContent = "Stash connected"; $("#conn-dot")?.classList.remove("off");
+})
   .catch((e) => { $("#conn").textContent = "disconnected"; $("#conn-dot")?.classList.add("off"); toast("Cannot reach backend: " + e.message, true); });
 
 

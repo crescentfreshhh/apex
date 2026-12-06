@@ -306,6 +306,13 @@ def _search_payload(service: Service, hits, enrich: int = 300) -> dict:
     return {"total": len(hits), "items": items}
 
 
+def _stash_migration() -> str | None:
+    """Stash's own words when it last refused for want of a database Migrate (else None)."""
+    from ..stash_client import MIGRATION, MIGRATE_MSG
+
+    return MIGRATE_MSG if MIGRATION["at"] is not None else None
+
+
 def create_app(cfg=None):
     import secrets
     import time as _time
@@ -344,6 +351,17 @@ def create_app(cfg=None):
     @app.exception_handler(ValueError)
     async def _bad_value(request, exc):           # a bad value someone sent: say so, don't 500
         return _JSON({"detail": str(exc)}, status_code=400)
+
+    from ..stash_client import StashError as _StashError
+    from ..stash_client import StashNeedsMigration as _NeedsMigration
+
+    @app.exception_handler(_NeedsMigration)
+    async def _stash_migrate(request, exc):       # Stash updated but not migrated: say what to do, not "500"
+        return _JSON({"detail": str(exc), "stash_migration": exc.detail}, status_code=503)
+
+    @app.exception_handler(_StashError)
+    async def _stash_error(request, exc):         # Stash refused or is unreachable: its reason, not a bare 500
+        return _JSON({"detail": f"Stash: {exc}"[:600]}, status_code=503)
 
     app.add_middleware(TextGzip)                 # JSON/JS/CSS only: video and ranges untouched
     # background jobs share this interpreter; a short switch interval lets a
@@ -547,6 +565,7 @@ def create_app(cfg=None):
             "score_running": jobs.running("score") is not None,
             "auth": _auth_on,
             "stash_events": service.stash_events_status(),
+            "stash_migration": _stash_migration(),
         }
 
     # --- jobs ---------------------------------------------------------------
@@ -4082,6 +4101,13 @@ def _scheduler_steps(service: Service, jobs: JobManager, state: dict, _embed_the
         return d.get("_text_models_at", 0.0) + 600
 
     def library_check():                          # Stash's changes, every 5 minutes: one light query when idle
+        from ..stash_client import MIGRATION
+
+        if MIGRATION["at"] is not None:               # Stash needs Migrate: one light look, nothing more
+            try:
+                service.client().scene_count()
+            except Exception:  # noqa: BLE001 — still not migrated (or down): wait for the next check
+                return
         service._catalogue_all()
 
     health_state: dict = {}                       # the last health sample's time and disk counters

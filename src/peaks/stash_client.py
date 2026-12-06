@@ -23,6 +23,27 @@ class StashError(RuntimeError):
     """Raised when Stash returns a GraphQL error or an unexpected response."""
 
 
+MIGRATE_MSG = ("Stash needs its database upgraded after an update — open Stash's own website and press "
+               "Migrate (it offers a backup first). Peaks works again as soon as it's done.")
+# when Stash last refused with "schema version … does not match" (None once it answers normally again)
+MIGRATION: dict = {"at": None, "detail": None}
+
+
+class StashNeedsMigration(StashError):
+    """Stash was updated but its database wasn't: it refuses nearly everything until Migrate is pressed."""
+
+    def __init__(self, detail: str):
+        super().__init__(MIGRATE_MSG)
+        self.detail = detail
+
+
+def _schema_mismatch(errors) -> str | None:
+    import re as _re
+
+    m = _re.search(r"database schema version \d+ does not match required schema version \d+", str(errors))
+    return m.group(0) if m else None
+
+
 # --- GraphQL documents -------------------------------------------------------
 
 _VERSION_QUERY = """
@@ -347,12 +368,22 @@ class StashClient:
                 time.sleep(sleep)
 
         if resp.status_code != 200:
+            mism = _schema_mismatch(resp.text[:2000])
+            if mism:
+                MIGRATION.update(at=time.time(), detail=mism)
+                raise StashNeedsMigration(mism)
             raise StashError(
                 f"Stash returned HTTP {resp.status_code}: {resp.text[:500]}"
             )
         payload = resp.json()
         if payload.get("errors"):
+            mism = _schema_mismatch(payload["errors"])
+            if mism:
+                MIGRATION.update(at=time.time(), detail=mism)
+                raise StashNeedsMigration(mism)
             raise StashError(f"GraphQL error: {payload['errors']}")
+        if MIGRATION["at"] is not None:
+            MIGRATION.update(at=None, detail=None)         # migrated: back to normal
         return payload["data"]
 
     # --- reads ---------------------------------------------------------------
