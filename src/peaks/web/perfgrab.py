@@ -22,6 +22,7 @@ from .. import prowlarr as pw
 WANT_HEIGHT = 2160
 SEARCH_GAP = 3.0           # seconds between Prowlarr searches (your indexers aren't hammered)
 MAX_SCENES = 1000
+ALTS = 3                   # copies kept per scene, to fall back on
 
 
 class PerfGrabMixin:
@@ -65,9 +66,15 @@ class PerfGrabMixin:
 
     @staticmethod
     def _keep_best(best: dict, sid: str, c: dict) -> None:
-        cur = best.get(sid)
-        if cur is None or (c["seeders"] or 0, c["size"] or 0) > (cur["seeders"] or 0, cur["size"] or 0):
-            best[sid] = c
+        """Up to ALTS copies per scene: best seeded first, one per indexer before a
+        second from the same one (a grab falls back when an indexer is paused)."""
+        have = [x for x in best.get(sid, []) if x["guid"] != c["guid"]] + [c]
+        have.sort(key=lambda x: (-(x["seeders"] or 0), -(x["size"] or 0)))
+        seen, first, rest = set(), [], []
+        for x in have:
+            (rest if x.get("indexer") in seen else first).append(x)
+            seen.add(x.get("indexer"))
+        best[sid] = (first + rest)[:ALTS]
 
     def run_perf_grab(self, pid: str, job=None, box=None, client=None, gap: float = SEARCH_GAP) -> dict:
         """Find her StashDB scenes you don't have and a live 4K copy of each:
@@ -108,7 +115,8 @@ class PerfGrabMixin:
                     if pw.matches_scene(c["title"], sc):
                         self._keep_best(best, sc["id"], c)
         items_of = lambda: [{**{k: sc.get(k) for k in ("id", "title", "date", "studio", "performers", "image", "url")},  # noqa: E731
-                             "release": best.get(sc["id"]), **({"error": errs[sc["id"]]} if sc["id"] in errs else {})}
+                             "release": (best.get(sc["id"]) or [None])[0], "alts": (best.get(sc["id"]) or [])[1:],
+                             **({"error": errs[sc["id"]]} if sc["id"] in errs else {})}
                             for sc in scenes]
 
         def save(partial: bool) -> None:
@@ -195,14 +203,31 @@ class PerfGrabMixin:
         client = client or self._prowlarr()
         category = self._upg_category()
         grabbed, failed = [], []
+        paused: set = set()                                   # indexers Prowlarr has switched off for now
         for i in want:
-            it, rel = by[i], by[i]["release"]
+            it = by[i]
+            rel, why = None, None
+            for cand in [it["release"], *(it.get("alts") or [])]:
+                if cand.get("indexer") in paused:
+                    why = why or f"{cand.get('indexer') or 'the indexer'} is paused by Prowlarr"
+                    continue
+                try:
+                    kind, payload = client.fetch_torrent(cand.get("download_url"), cand.get("magnet_url"))
+                except Exception as exc:  # noqa: BLE001 — try the next copy
+                    if getattr(exc, "status", None) == 429:
+                        paused.add(cand.get("indexer"))
+                    why = f"{cand.get('indexer') or 'indexer'}: {exc}"[:240]
+                    continue
+                rel = cand
+                break
+            if rel is None:
+                failed.append({"id": i, "title": it.get("title"), "error": why or "no copy could be fetched"})
+                continue
             try:
-                kind, payload = client.fetch_torrent(rel.get("download_url"), rel.get("magnet_url"))
                 qbt.add_torrent(data=payload if kind == "torrent" else None,
                                 magnet=payload if kind == "magnet" else None, category=category)
             except Exception as exc:  # noqa: BLE001 — the rest still go
-                failed.append({"id": i, "title": it.get("title"), "error": str(exc)[:200]})
+                failed.append({"id": i, "title": it.get("title"), "error": f"qBittorrent: {exc}"[:240]})
                 continue
             now = time.time()
             rec = {**rel, "at": now, "category": category}

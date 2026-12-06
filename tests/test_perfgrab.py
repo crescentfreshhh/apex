@@ -95,3 +95,52 @@ def test_broad_searches_spare_the_per_scene_ones_and_results_show_mid_run(svc, m
     assert r["found"] == 2 and r["per_scene"] == 1                           # only Garden Party needed its own search
     assert seen_mid == [2]
     assert not svc.perf_grab("1")["partial"]
+
+
+class _Paused(Exception):
+    status = 429
+
+
+def test_a_paused_indexer_falls_back_to_another_copy_and_is_skipped_after(svc, monkeypatch):
+    box = _world(svc, monkeypatch)
+
+    def rel(title, guid, indexer, seeders):
+        return {**_rel(title, guid=guid, seeders=seeders), "indexer": indexer}
+
+    class Fake(FakeProwlarr):
+        def fetch_torrent(self, download_url, magnet_url=None):
+            self.grabs.append(download_url)
+            if "pA" in download_url or "pB" in download_url:
+                raise _Paused("this indexer is paused by Prowlarr until 12/05/2026 18:43:46")
+            return "torrent", b"d4:infod4:name3:abcee"
+    fake, qbt = Fake([rel("Vixen.23.05.14.Jane.Doe.Sunset.Dreams.2160p", "pA", "Busy", 90),
+                      rel("Vixen.23.05.14.Jane.Doe.Sunset.Dreams.2160p.x265", "okA", "Calm", 20),
+                      rel("Tushy.24.01.02.Jane.Doe.Night.Swim.2160p", "pB", "Busy", 50)]), FakeQbt()
+    svc.run_perf_grab("1", box=(box, BOX), client=fake, gap=0)
+    by = {x["id"]: x for x in svc.perf_grab("1")["items"]}
+    assert by["s-a"]["release"]["guid"] == "pA" and by["s-a"]["alts"][0]["guid"] == "okA"
+    fake.grabs.clear()
+    r = svc.perf_grab_go("1", ["s-a", "s-b"], client=fake, qbt=qbt)
+    assert r["grabbed"] == 1 and len(qbt.added) == 1                       # s-a from the other indexer
+    assert [f["id"] for f in r["failed"]] == ["s-b"] and "paused" in r["failed"][0]["error"]
+    assert sum("pB" in g for g in fake.grabs) == 0                          # the paused indexer isn't asked again
+    assert {x["id"]: x["state"] for x in svc.perf_grab("1")["items"]}["s-b"] == "ready"   # still there to retry
+
+
+def test_prowlarr_says_plainly_when_an_indexer_is_paused():
+    from peaks.prowlarr import ProwlarrClient, ProwlarrError
+
+    class R:
+        status_code, headers, content = 429, {}, b"<?xml"
+        text = ('<?xml version="1.0" encoding="UTF-8"?> <error code="429" description="Indexer is disabled till '
+                '12/05/2026 18:43:46 due to recent failures." />')
+
+        def json(self):
+            raise ValueError
+    c = ProwlarrClient("http://prowlarr:9696", "k")
+    c.s.get = lambda *a, **k: R()
+    with pytest.raises(ProwlarrError) as e:
+        c.fetch_torrent("http://prowlarr:9696/3/download?link=x")
+    assert e.value.status == 429
+    assert str(e.value) == ("this indexer is paused by Prowlarr until 12/05/2026 18:43:46 after recent failures "
+                            "— try again after that")

@@ -23,6 +23,16 @@ class ProwlarrError(RuntimeError):
         self.status = status
 
 
+def _paused(r) -> str | None:
+    """When Prowlarr has switched the indexer off for a while (its back-off after
+    failures): the time it's back, as Prowlarr wrote it ("" if it didn't say) — else None."""
+    text = r.text or ""
+    m = re.search(r"disabled till ([^\"<]+?) due to", text)
+    if m:
+        return m.group(1).strip()
+    return "" if r.status_code == 429 else None
+
+
 def _why(r) -> str:
     """Prowlarr's own explanation of an error answer, short."""
     try:
@@ -104,6 +114,10 @@ class ProwlarrClient:
             if r.status_code == 200 and r.content[:1] == b"d":          # a bencoded .torrent
                 return "torrent", r.content
             if r.status_code >= 400 and not magnet_url:
+                paused = _paused(r)
+                if paused is not None:
+                    raise ProwlarrError(f"this indexer is paused by Prowlarr{' until ' + paused if paused else ''} "
+                                        "after recent failures — try again after that", 429)
                 why = _why(r)
                 raise ProwlarrError(f"Prowlarr couldn't fetch the torrent (HTTP {r.status_code})"
                                     + (f": {why}" if why else ""), r.status_code)
