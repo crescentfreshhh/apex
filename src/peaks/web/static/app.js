@@ -125,6 +125,7 @@ async function swr(path, render) {
     const d = await api(path);
     const now = SWR.get(path);
     if (!hit || !now || now.text !== hit.text) render(d, false);
+    if (isUpdating(d)) swrFollow([path], ([x]) => render(x, false));
     return d;
   } catch (e) {
     if (!hit) throw e;               // shown from the copy: keep it, say nothing
@@ -132,6 +133,18 @@ async function swr(path, render) {
   } finally { swrDot(-1); }
 }
 // the same for a page built from several answers; `optional` ones may fail (null)
+// a page's figures served while fresh ones are computed ("_updating"): ask again shortly, redraw once they land
+const isUpdating = (d) => !!(d && typeof d === "object" && d._updating);
+function swrFollow(paths, render, optional = [], tries = 6) {
+  if (tries <= 0) return;
+  setTimeout(async () => {
+    try {
+      const ds = await Promise.all(paths.map((p) => (optional.includes(p) ? api(p).catch(() => null) : api(p))));
+      if (!ds.some(isUpdating)) render(ds, false);
+      else swrFollow(paths, render, optional, tries - 1);
+    } catch { /* the page keeps what it shows */ }
+  }, 4000);
+}
 async function swrAll(paths, render, optional = []) {
   const hits = await Promise.all(paths.map(swrPeek));
   const have = hits.every((h, i) => h || optional.includes(paths[i]));
@@ -142,6 +155,7 @@ async function swrAll(paths, render, optional = []) {
     const ds = await Promise.all(paths.map((p) => (optional.includes(p) ? api(p).catch(() => null) : api(p))));
     const changed = !have || paths.some((p, i) => (SWR.get(p) || {}).text !== (hits[i] || {}).text);
     if (changed) render(ds, false);
+    if (ds.some(isUpdating)) swrFollow(paths, render, optional);
     return ds;
   } catch (e) {
     if (!have) throw e;
@@ -3890,11 +3904,12 @@ document.addEventListener("click", async (e) => {
 });
 
 // --- Insights → Arbiter ----------------------------------------------------------------
-async function openArbiter() {
+async function openArbiter(again = 0) {
   const box = $("#arbiter-body"); if (!box) return;
-  box.innerHTML = '<p class="dim">Asking for honest verdicts…</p>';
+  if (!again) box.innerHTML = '<p class="dim">Asking for honest verdicts…</p>';
   let s;
   try { s = await api("/api/insights/arbiter"); } catch (e) { box.innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
+  if (isUpdating(s) && again < 6) setTimeout(() => { if ($("#arbiter-body")?.offsetParent) openArbiter(again + 1); }, 4000);
   if (!s.ok) { box.innerHTML = `<p class="dim">${esc(s.reason)}</p>`; return; }
   const nm = (c) => esc(s.names[c] || c), pc = (x) => Math.round(100 * x) + "%";
   const BEST_FIRST = ["legendaire", "exceptionnelle", "merveilleuse", "reject"];

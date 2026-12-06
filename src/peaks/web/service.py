@@ -275,7 +275,16 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         self._settings_cache = s
         self._apply_tier_state(s)
         self._tag_id_cache = {}
-        self._cat_cache = None                 # tiers and tag states are read into the rows
+        # tiers and tag states are read into the rows: rebuild them from what's in
+        # memory (no Stash, no disk) rather than dropping the list for the next page to wait on
+        old = self.__dict__.get("_cat_cache")
+        if old:
+            with self._meta_lock:
+                rows = [self._cat_row(r["scene_id"], self._meta.get(r["scene_id"], {})) for r in old[1]]
+            self._cat_cache = (old[0], rows)
+            self._cat_changed()
+        else:
+            self._cat_cache = None
         self._tier_preds = None
 
     @_settings_saver
@@ -639,7 +648,10 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         try:
             cached = getattr(self, "_scope_count_cache", None)
             now = _t.monotonic()
-            if cached and now - cached[0] < 120:
+            cat = self.__dict__.get("_cat_cache")
+            if cat:                                        # the scene list Peaks keeps current: no Stash paging
+                total = len(cat[1])
+            elif cached and now - cached[0] < 120:
                 total = cached[1]
             else:
                 total = len(self.scenes())

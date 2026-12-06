@@ -384,29 +384,46 @@ def create_app(cfg=None):
     def _bump_version():
         service._data_version = service.__dict__.get("_data_version", 0) + 1
 
-    def _snap(key: str, fn, ttl: float = 60.0):
+    def _snap(key: str, fn, ttl: float = 60.0, stale_for: float = 0.0):
+        """A page's whole-library figures, computed once and reused. Older than
+        `ttl`: served, and refreshed in the background. With `stale_for`, a write
+        since (a grade…) doesn't make you wait either: the last figures (if younger
+        than `stale_for` seconds) are served marked `_updating`, and recomputed in
+        the background — the page asks again once they land. Only for figures that
+        took a second or more: quick ones are just recomputed, exact."""
         import time as _t
 
         snaps = service.__dict__.setdefault("_snapshots", {})
         ver = service.__dict__.get("_data_version", 0)
         hit = snaps.get(key)
-        if hit is not None and hit[0] == ver:
-            if _t.monotonic() - hit[1] > ttl and key not in _refreshing:
-                _refreshing.add(key)
 
-                def _bg():
-                    try:
-                        val = fn()
-                        if service.__dict__.get("_data_version", 0) == ver:
-                            service.__dict__.setdefault("_snapshots", {})[key] = (ver, _t.monotonic(), val)
-                    except Exception:  # noqa: BLE001 — the old snapshot stays; the next read retries
-                        pass
-                    finally:
-                        _refreshing.discard(key)
-                threading.Thread(target=_bg, daemon=True, name=f"peaks-snap-{key}").start()
+        def _refresh_bg():
+            if key in _refreshing:
+                return
+            _refreshing.add(key)
+
+            def _bg():
+                try:
+                    v0, t0 = service.__dict__.get("_data_version", 0), _t.monotonic()
+                    val = fn()
+                    service.__dict__.setdefault("_snapshots", {})[key] = (v0, _t.monotonic(), val, _t.monotonic() - t0)
+                except Exception:  # noqa: BLE001 — the old snapshot stays; the next read retries
+                    pass
+                finally:
+                    _refreshing.discard(key)
+            threading.Thread(target=_bg, daemon=True, name=f"peaks-snap-{key}").start()
+
+        if hit is not None and hit[0] == ver:
+            if _t.monotonic() - hit[1] > ttl:
+                _refresh_bg()
             return hit[2]
+        slow = len(hit) > 3 and hit[3] >= 1.0 if hit is not None else False   # quick ones are simply recomputed
+        if hit is not None and stale_for and slow and _t.monotonic() - hit[1] < stale_for and isinstance(hit[2], dict):
+            _refresh_bg()                                  # changed since: the last figures now, fresh ones shortly
+            return {**hit[2], "_updating": True}
+        t0 = _t.monotonic()
         val = fn()
-        service.__dict__.setdefault("_snapshots", {})[key] = (ver, _t.monotonic(), val)
+        service.__dict__.setdefault("_snapshots", {})[key] = (ver, _t.monotonic(), val, _t.monotonic() - t0)
         return val
 
     @app.middleware("http")
@@ -540,7 +557,7 @@ def create_app(cfg=None):
     def statistics():
         """Everything the Statistics tab renders — build health, the freshness
         timeline, peak leaderboards, and standout scene."""
-        return _snap("statistics", service.statistics)
+        return _snap("statistics", service.statistics, stale_for=1800)
 
     @app.get("/api/stats/board")
     def stats_board(metric: str, id: str | None = None, count: int = 1500):
@@ -1330,7 +1347,7 @@ def create_app(cfg=None):
         """Taste-score distribution + how many moments/scenes meet your bar
         (a whole-library pass: snapshotted like the summary)."""
         if threshold is None:
-            return _snap("taste_metrics", service.taste_metrics)
+            return _snap("taste_metrics", service.taste_metrics, stale_for=1800)
         return service.taste_metrics(threshold=threshold)
 
     @app.get("/api/foryou/board")
@@ -2276,7 +2293,7 @@ def create_app(cfg=None):
 
     @app.get("/api/insights/moments")
     def insights_moments():
-        return _snap("moments", service.moment_insights)
+        return _snap("moments", service.moment_insights, stale_for=1800)
 
     @app.get("/api/scene/{scene_id}/picks")
     def scene_picks(scene_id: str):
@@ -2517,7 +2534,7 @@ def create_app(cfg=None):
 
     @app.get("/api/lab")
     def lab_get():
-        d = dict(_snap("lab", service.lab))
+        d = dict(_snap("lab", service.lab, stale_for=1800))
         j = jobs.running("lab")
         d["running"] = j.as_dict() if j is not None else None
         return d
@@ -2639,7 +2656,7 @@ def create_app(cfg=None):
     @app.get("/api/insights/arbiter")
     def insights_arbiter():
         try:
-            return _snap("arbiter", service.arbiter_summary)
+            return _snap("arbiter", service.arbiter_summary, stale_for=1800)
         except Exception as exc:  # noqa: BLE001 — Stash unreachable etc.
             raise HTTPException(503, str(exc))
 

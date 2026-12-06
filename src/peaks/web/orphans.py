@@ -78,18 +78,64 @@ class OrphansMixin:
     # --- suggestions -----------------------------------------------------------------
 
     def _scene_means(self):
-        """{scene_id: unit mean frame embedding} for every embedded scene, cached per index build."""
+        """{scene_id: unit mean frame embedding} for every embedded scene.
+
+        Averaging every moment reads the whole index (millions of rows, gigabytes
+        from disk), so the means are kept per embedding key with its row count —
+        across index rebuilds and restarts (a file beside the index) — and only
+        keys that are new or changed are averaged again."""
+        import numpy as np
+
         idx = self.index(self._model_name())
+        gen = getattr(idx, "gen", id(idx))
         cached = self.__dict__.get("_scene_means_cache")
-        if cached and cached[0] == getattr(idx, 'gen', id(idx)):
+        if cached and cached[0] == gen:
             return cached[1]
-        out = {}
-        for key, (a, b) in idx._key_rows.items():
-            sid = str((idx.key_meta.get(key) or {}).get("scene_id") or "")
-            if sid and b > a:
-                out[sid] = self._unit(idx.rows(a, b).mean(axis=0))
-        self._scene_means_cache = (getattr(idx, 'gen', id(idx)), out)
-        return out
+        with self.__dict__.setdefault("_scene_means_lock", threading.Lock()):
+            cached = self.__dict__.get("_scene_means_cache")
+            if cached and cached[0] == gen:
+                return cached[1]
+            keyed = self.__dict__.get("_scene_means_keyed")
+            if keyed is None:
+                keyed = self._scene_means_disk()
+            fresh, out, new = {}, {}, 0
+            for key, (a, b) in idx._key_rows.items():
+                sid = str((idx.key_meta.get(key) or {}).get("scene_id") or "")
+                if not sid or b <= a:
+                    continue
+                hit = keyed.get(key)
+                if hit is not None and hit[0] == b - a:
+                    v = hit[1]
+                else:
+                    v = self._unit(idx.rows(a, b).mean(axis=0))
+                    new += 1
+                fresh[key] = (b - a, v)
+                out[sid] = v
+            self._scene_means_keyed = fresh
+            self._scene_means_cache = (gen, out)
+            if new or len(fresh) != len(keyed):
+                try:
+                    keys = list(fresh)
+                    p = self._scene_means_path()
+                    tmp = p.with_name(p.name + ".tmp.npz")
+                    np.savez(tmp, keys=np.array(keys), n=np.array([fresh[k][0] for k in keys], dtype=np.int64),
+                             v=np.stack([fresh[k][1] for k in keys]).astype(np.float32) if keys else np.zeros((0, 1)))
+                    tmp.replace(p)
+                except Exception:  # noqa: BLE001 — memory still has them; disk is only for restarts
+                    pass
+            return out
+
+    def _scene_means_path(self) -> Path:
+        return self._state_dir() / f"scene_means.{self._model_name()}.npz"
+
+    def _scene_means_disk(self) -> dict:
+        import numpy as np
+
+        try:
+            with np.load(self._scene_means_path(), allow_pickle=False) as z:
+                return {str(k): (int(n), v) for k, n, v in zip(z["keys"], z["n"], z["v"])}
+        except Exception:  # noqa: BLE001 — none yet, or unreadable: built from the index
+            return {}
 
     def orphan_suggestions(self, scene_id: str, k: int = SUGGEST_K) -> dict:
         """Who this scene might be: [{id, name, score, strength, via}] best first.
