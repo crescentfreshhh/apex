@@ -273,6 +273,7 @@ def _hit_payload(service: Service, hits) -> list[dict]:
                 "rating100": m.get("rating100"),
                 "o_counter": m.get("o_counter", 0),
                 "organized": m.get("organized", False),
+                "vr": service.is_vr_meta(m) if m else None,      # players show one eye (vreye.js)
             }
         )
     return out

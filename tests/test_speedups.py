@@ -90,3 +90,16 @@ def test_a_settings_save_keeps_the_catalogue(svc, stash):
     svc.save_headset(verdicts=True)
     assert svc._cat_cache is not None and len(svc._cat_cache[1]) == len(rows)
     assert next(r for r in svc._cat_cache[1] if r["scene_id"] == sid)["tier"] == rows[0]["tier"]
+
+
+def test_feeds_say_which_scenes_are_vr(svc, stash):
+    from types import SimpleNamespace
+
+    from peaks.web.app import _hit_payload
+
+    stash.s["1"]["path"] = "/data/#VR/x.mp4"
+    svc._catalogue_all(refresh=True)
+    h = SimpleNamespace(scene_id="1", key="k", time=5.0, score=0.5)
+    svc.clip_span = lambda key, t: (t, t + 8)
+    out = _hit_payload(svc, [h])
+    assert out[0]["vr"] is True

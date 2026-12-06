@@ -1751,6 +1751,7 @@ function openViewer(hit) {
   currentHit = hit;
   const V = $("#viewer"), v = $("#viewer-v");
   V.hidden = false;
+  const vbox = $(".viewer-video"); if (vbox) vbox.dataset.vr = hit.vr ? "1" : hit.vr === false ? "0" : "";
   const startAt = +hit.time || 0;
   v.src = sceneStreamUrl(hit.stream);
   v.onloadedmetadata = () => {
@@ -4792,6 +4793,7 @@ function tdStart(i = 0) {
   $("#td-still").hidden = true;
   const v = $("#td-video");
   v.hidden = false; v.poster = td.still || "";
+  v.dataset.vr = x.vr ? "1" : x.vr === false ? "0" : "";
   $("#td-dots").innerHTML = td.moments.length > 1 ? td.moments.map((_, k) => `<i data-i="${k}" class="${k === td.mi ? "on" : ""}"></i>`).join("") : "";
   $("#td-dots").querySelectorAll("i").forEach((d) => d.onclick = () => tdJump(+d.dataset.i - td.mi));
   tdLoadMoment();
@@ -7502,7 +7504,7 @@ function renderReview() {
   $("#rv-title").textContent = r.title;
   $("#rv-sub").textContent = [r.vr ? "VR · showing the left eye" : "", r.performers.slice(0, 3).join(", "), r.studio, r.date]
     .filter(Boolean).join(" · ");
-  $(".rv-player")?.classList.toggle("vr", !!r.vr);        // the left eye, cropped flat — no re-encode
+  const rvBox = $(".rv-player"); if (rvBox) rvBox.dataset.vr = r.vr ? "1" : "0";   // one eye (vreye.js), no re-encode
   // a list's scenes: the ones here plus the ones the server still has past them
   const total = rv.source === "catalogue" ? rv.items.length + Math.max(0, (cat.total || 0) - catNextOffset()) : rv.items.length;
   $("#rv-pos").innerHTML = `<b>${esc(rv.label)}</b> · ${rv.i + 1} of ${total.toLocaleString()}`

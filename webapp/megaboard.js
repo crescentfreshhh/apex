@@ -194,6 +194,7 @@ function loadApex(tile) {
     + (apex.taste != null ? ` · ${tasteHTML(apex.taste)}` : "");
   paintBadge(tile); wantTier(apex.scene_id);
   v.loop = false;
+  const vrBox = v.parentElement; if (vrBox) vrBox.dataset.vr = apex && apex.vr ? "1" : apex && apex.vr === false ? "0" : "";   // one eye (vreye.js)
   v.src = apex.url;
   v.muted = true;
   v.load();
@@ -220,6 +221,7 @@ function extendTile(tile) {
   if (tile.mode !== "absolute") {
     // offset = short-clip stream with nothing past the moment; reload the full scene
     // so it can play forward. The loadedmetadata handler seeks back to apex.start.
+    const vrBox = v.parentElement; if (vrBox) vrBox.dataset.vr = tile.apex && tile.apex.vr ? "1" : tile.apex && tile.apex.vr === false ? "0" : "";   // one eye (vreye.js)
     v.src = sceneStreamUrl(tile.apex.url);
     tile.reqStart = 0;
     v.load();
@@ -377,6 +379,7 @@ function expand(tile) {
   const apex = tile.apex;
   v.loop = false;
   v.muted = State.muted; v.volume = State.volume;   // enlarged tile carries the global audio
+  const vrBox = v.parentElement; if (vrBox) vrBox.dataset.vr = apex && apex.vr ? "1" : apex && apex.vr === false ? "0" : "";   // one eye (vreye.js)
   v.src = sceneStreamUrl(apex.url);
   tile.reqStart = 0;
   v.load();
@@ -1003,7 +1006,7 @@ function fyHitToApex(h) {
   const { start, dur } = hitClip(h);
   return {
     scene_id: h.scene_id, start: Math.round(start), end: Math.round(start + dur),
-    duration: Math.round(dur), url: h.stream, score: h.score ?? 1, title: h.title || "",
+    duration: Math.round(dur), url: h.stream, score: h.score ?? 1, title: h.title || "", vr: h.vr,
   };
 }
 // order key = random^(1/score): higher-taste moments tend to come earlier, but
@@ -1166,7 +1169,7 @@ function apexFromHit(h) {
   const { start, dur } = hitClip(h);
   return {
     scene_id: h.scene_id, start: Math.round(start), end: Math.round(start + dur),
-    duration: Math.round(dur), url: h.stream, score: h.score ?? 1, title: h.title || "",
+    duration: Math.round(dur), url: h.stream, score: h.score ?? 1, title: h.title || "", vr: h.vr,
   };
 }
 // --- pivots, with history: every pivot remembers the board it came from ----------
