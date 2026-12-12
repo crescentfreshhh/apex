@@ -545,6 +545,47 @@ class SearchIndex:
         dur = max(min_dur, min(dur, max_dur)) if max_dur else max(min_dur, dur)
         return (round(float(time), 3), round(float(time) + dur, 3))
 
+    def clip_spans(
+        self, pairs, *, similarity: float = 0.5, min_dur: float = 3.0,
+        max_dur: float = 30.0, interval: float = 2.0,
+    ) -> list[tuple[float, float]]:
+        """`clip_span` for many (key, time) moments at once, same answers: each
+        scene's frames are widened and scored ONCE for all its moments (a pivot of
+        thousands of moments re-read every scene thousands of times)."""
+        pairs = list(pairs)
+        out: list = [None] * len(pairs)
+        fixed = min(max_dur, 20.0) if max_dur else 20.0
+        by_key: dict[str, list[int]] = {}
+        for i, (key, time) in enumerate(pairs):
+            rows = self._key_rows.get(key)
+            if similarity <= 0 or rows is None or rows[1] <= rows[0]:
+                out[i] = (round(float(time), 3), round(float(time) + fixed, 3))
+            else:
+                by_key.setdefault(key, []).append(i)
+        for key, ids in by_key.items():
+            start_i, end_i = self._key_rows[key]
+            seg_times = self.times[start_i:end_i]
+            n = int(seg_times.size)
+            step = float(np.median(np.diff(seg_times))) if n > 1 else float(interval)
+            if not step > 0:
+                step = float(interval)
+            block = self.rows(start_i, end_i)
+            ts = np.array([float(pairs[i][1]) for i in ids], dtype=np.float64)
+            anchors = np.abs(seg_times[None, :] - ts.astype(seg_times.dtype)[:, None]).argmin(axis=1)   # as clip_span does
+            sims = block[np.unique(anchors)] @ block.T if len(ids) > 1 else None
+            uniq = {int(a): r for r, a in enumerate(np.unique(anchors))} if sims is not None else None
+            ok = None
+            for i, t, ai in zip(ids, ts, anchors):
+                ai = int(ai)
+                row = sims[uniq[ai]] if sims is not None else block @ block[ai]
+                ok = row[ai + 1:] >= similarity
+                j = ai + (int(ok.argmin()) if not ok.all() else int(ok.size))
+                end = float(seg_times[j]) + step
+                dur = end - float(t)
+                dur = max(min_dur, min(dur, max_dur)) if max_dur else max(min_dur, dur)
+                out[i] = (round(float(t), 3), round(float(t) + dur, 3))
+        return out
+
     def search_by_frame(
         self, key: str, time: float, top_k: int | None = 60, *,
         per_scene: int | None = 3, min_score: float | None = None,

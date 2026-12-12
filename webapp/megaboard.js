@@ -897,7 +897,8 @@ function hitClip(h) {
   return { start, dur: FY_CLIP };
 }
 const PIVOT_PER_SCENE = 100;             // performer board: moments sampled per scene, well-spaced
-const PIVOT_COUNT = 6000;                // performer board: max moments pulled (tab "Board" + pivot)
+const PIVOT_COUNT = 2000;                // performer board: max moments pulled (tab "Board" + pivot) — 16 play at once
+const PIVOT_SEND = 2000;                 // "more like this": best this many sent (the status still counts all)
 const fyState = { exclude: new Set(), queue: [], recent: [], refetching: false };
 let fyMinScore = 0;                        // the "taste floor" tightener (0 = off → every scene's peak)
 let fyTotals = null;                       // {scenes, moments, scored_by} for the current floor
@@ -1266,15 +1267,16 @@ async function moreLikeThis(scene_id, t, rerun = false) {
   flashStatus("finding similar…");
   try {
     const qs = new URLSearchParams({ scene_id, t });
-    if (fyMinScore > 0) qs.set("min_score", fyMinScore);
+    if (fyMinScore > 0) { qs.set("min_score", fyMinScore); qs.set("limit", PIVOT_SEND); }
     else qs.set("top_k", 300);
     const d = await navApi(tok, "/api/search/similar?" + qs.toString());
     if (isStale(tok)) return;
     const items = (d.items || []).filter((h) => h.scene_id && h.stream).map(apexFromHit);
     const flr = fyMinScore > 0 ? ` · ${floorLabel()}` : "";
+    const of = d.total > items.length ? ` (best of ${d.total.toLocaleString()})` : "";
     if (pivotBoard(items, `🔎 more like that moment${flr}`,
       { seed: { scene_id, t }, spec: { kind: "similar", scene_id, t } }, rerun, tok))
-      flashStatus(`🔎 ${items.length} moments like that${flr}`);
+      flashStatus(`🔎 ${items.length.toLocaleString()} moments like that${of}${flr}`);
   } catch (e) { if (!isStale(tok)) flashStatus(e.message); }
 }
 async function saveHerBest(scene_id) {
@@ -1371,7 +1373,7 @@ async function moreFromActress(scene_id, tighten = false) {
   flashStatus("finding her scenes…");
   try {
     const useFloor = tighten && fyMinScore > 0;
-    const qs = new URLSearchParams({ scene_id, count: PIVOT_COUNT, per_scene: PIVOT_PER_SCENE });
+    const qs = new URLSearchParams({ scene_id, count: PIVOT_COUNT, per_scene: PIVOT_PER_SCENE, enrich: 300 });
     if (useFloor) qs.set("min_score", fyMinScore);
     else qs.set("spread", "true");   // broad, unfiltered span of her scenes
     const d = await navApi(tok, "/api/performer/best?" + qs.toString());
@@ -1504,7 +1506,7 @@ async function loadSource(src, opts = {}) {
       pickApex = makeQueuePicker(State.apexes);
     } else if (src === "performer") {
       State.searchMode = true;
-      const qs = new URLSearchParams({ count: PIVOT_COUNT, per_scene: PIVOT_PER_SCENE });
+      const qs = new URLSearchParams({ count: PIVOT_COUNT, per_scene: PIVOT_PER_SCENE, enrich: 300 });
       if (boardPerformer?.id) qs.set("id", boardPerformer.id);
       else if (boardPerformer?.name) qs.set("name", boardPerformer.name);
       if (boardPerformer?.query) qs.set("query", boardPerformer.query);

@@ -742,6 +742,23 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             interval=(self._active_sampling()[1] or 2.0),   # fallback only; per-scene step wins
         )
 
+    def clip_spans(self, pairs) -> list[tuple[float, float]]:
+        """`clip_span` for many (key, time) moments, each scene read once — a
+        board pivot's thousands of moments no longer re-read a scene per moment."""
+        pairs = list(pairs)
+        if "clip_span" in self.__dict__ or getattr(type(self).clip_span, "__qualname__", "") != "Service.clip_span":
+            return [self.clip_span(k, t) for k, t in pairs]   # a stand-in clip_span (tests) wins
+        sc = self.cfg.scoring
+        try:
+            idx = self.index(self._model_name())
+            many = idx.clip_spans
+        except Exception:  # noqa: BLE001 — no index (or a stand-in): one at a time
+            return [self.clip_span(k, t) for k, t in pairs]
+        return many(
+            pairs, similarity=self._clip_similarity(), min_dur=sc.min_duration,
+            max_dur=(sc.max_duration or 0.0), interval=(self._active_sampling()[1] or 2.0),
+        )
+
     def _embedder(self, model: str | None = None):
         """Build the embedder for `model`, using the *active* backbone/variant
         (a GUI-saved choice in /config/settings.json overriding config). The
@@ -4252,7 +4269,9 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             qvec = self._clip_query_vector(query)
             hits = self._ranked_moments_for_scenes(scenes, qvec, per_scene=per_scene, model=model)
         elif spread:  # diverse span of her scenes, no taste ranking (floor at 0%)
-            hits = self._moments_for_scenes(scenes, per_scene=per_scene)
+            # every scene gets its share of `count` (not the first scenes' 100 each)
+            share = max(1, min(per_scene, -(-count // max(1, len(scenes)))))
+            hits = self._moments_for_scenes(scenes, per_scene=share)
         else:      # rank by taste closeness in the DINO space
             model = self._model_name()
             qvec, _, _ = self._taste_centroid(model)

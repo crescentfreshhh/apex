@@ -248,10 +248,10 @@ def _hit_payload(service: Service, hits) -> list[dict]:
     if hidden:
         hits = [h for h in hits if str(h.scene_id) not in hidden]
     meta = service.scene_meta([h.scene_id for h in hits if h.scene_id])
+    spans = service.clip_spans([(h.key, h.time) for h in hits])   # each scene read once
     out = []
-    for h in hits:
+    for h, (start, end) in zip(hits, spans):
         m = meta.get(h.scene_id, {}) if h.scene_id else {}
-        start, end = service.clip_span(h.key, h.time)
         out.append(
             {
                 "scene_id": h.scene_id,
@@ -279,10 +279,12 @@ def _hit_payload(service: Service, hits) -> list[dict]:
     return out
 
 
-def _hit_light(service: Service, h) -> dict:
+def _hit_light(service: Service, h, span=None) -> dict:
     """A hit with just what the grid/board need — no Stash metadata lookup, so
-    an unbounded result set costs no per-scene network calls."""
-    start, end = service.clip_span(h.key, h.time)
+    an unbounded result set costs no per-scene network calls (`vr` only from
+    details already in memory)."""
+    start, end = span if span is not None else service.clip_span(h.key, h.time)
+    m = getattr(service, "_meta", {}).get(str(h.scene_id)) if h.scene_id else None
     return {
         "scene_id": h.scene_id,
         "key": h.key,
@@ -294,17 +296,24 @@ def _hit_light(service: Service, h) -> dict:
         "thumb": f"/api/frame?key={h.key}&t={h.time:g}",
         "stream": service.stream_url(h.scene_id, start=h.time) if h.scene_id else None,
         "title": "",
+        "vr": service.is_vr_meta(m) if m else None,
     }
 
 
-def _search_payload(service: Service, hits, enrich: int = 300) -> dict:
+def _search_payload(service: Service, hits, enrich: int = 300, limit: int | None = None) -> dict:
     """Return the FULL result set, but only fetch Stash metadata for the first
     `enrich` hits (the on-screen preview). The rest stay lightweight so "all
-    matches" (no cap) never means thousands of Stash lookups."""
+    matches" (no cap) never means thousands of Stash lookups. `limit` sends only
+    the best that many (a board plays 16 at once) while `total` still counts all."""
     hits = list(hits)
+    total = len(hits)
+    if limit is not None:
+        hits = hits[:limit]
     items = _hit_payload(service, hits[:enrich]) if enrich else []
-    items += [_hit_light(service, h) for h in hits[enrich:]]
-    return {"total": len(hits), "items": items}
+    tail = hits[enrich:]
+    spans = service.clip_spans([(h.key, h.time) for h in tail])
+    items += [_hit_light(service, h, sp) for h, sp in zip(tail, spans)]
+    return {"total": total, "items": items}
 
 
 def _stash_migration() -> str | None:
@@ -971,6 +980,7 @@ def create_app(cfg=None):
         key: str | None = None, t: float = 0.0, scene_id: str | None = None,
         top_k: int = Query(60, ge=1, le=5000), taste: bool = False, per_scene: int = 3,
         min_score: float = 0.0, enrich: int = Query(300, ge=0, le=5000), whole_peak: bool | None = None,
+        limit: int | None = Query(None, ge=1, le=50000),
     ):
         # the megaboard knows scene_id, not the cache key — resolve it so
         # "more like this moment" works from a board tile.
@@ -985,7 +995,7 @@ def create_app(cfg=None):
             min_score=(min_score if min_score > 0 else None),
             whole_peak=whole_peak,
         )
-        return _search_payload(service, hits, enrich=enrich)
+        return _search_payload(service, hits, enrich=enrich, limit=limit)
 
     @app.get("/api/search/text")
     def search_text(
@@ -1397,6 +1407,7 @@ def create_app(cfg=None):
         name: str | None = None, id: str | None = None, scene_id: str | None = None,
         count: int = 200, per_scene: int = 6, query: str | None = None,
         min_score: float = 0.0, spread: bool = False,
+        enrich: int | None = Query(None, ge=0, le=5000),
     ):
         """A performer's best moments (taste-ranked, or by a focus `query`) — the
         preview you save as a collection. `spread` gives a diverse span of her
@@ -1406,7 +1417,12 @@ def create_app(cfg=None):
             count=count, per_scene=per_scene, query=query or None,
             min_score=min_score, spread=spread,
         )
-        return {"performer": r["performer"], "items": _hit_payload(service, r["hits"])}
+        if enrich is None:
+            return {"performer": r["performer"], "items": _hit_payload(service, r["hits"])}
+        # a board pivot: full details for the first `enrich`, the rest light
+        hidden = service.hidden_scene_ids()
+        hits = [h for h in r["hits"] if str(h.scene_id) not in hidden] if hidden else r["hits"]
+        return {"performer": r["performer"], "items": _search_payload(service, hits, enrich=enrich)["items"]}
 
     @app.get("/api/performers")
     def performers(sort: str = "moments", refresh: bool = False):
