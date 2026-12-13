@@ -935,22 +935,45 @@ class LibraryMixin:
                                 if frozenset(s["scene_id"] for s in g["scenes"]) != ids]
         return len(groups)
 
+    DUPE_SAME_MBPS = 0.03     # bitrates this close (and…
+    DUPE_SAME_SIZE = 0.02     # …sizes this close) at the same resolution are the same file
+    DUPE_GRADE_RANK = {"legendaire": 4, "exceptionnelle": 3, "merveilleuse": 2, "anomaly": 1}
+
     @staticmethod
     def dupe_keeper(rows: list[dict]) -> str:
-        """The copy to keep: most pixels (8K VR beats 4K), then resolution class
-        when dimensions are unknown, then bitrate, then file size; an existing
-        keeper grade breaks remaining ties."""
+        return LibraryMixin.dupe_keeper_graded(rows)[0]
+
+    @staticmethod
+    def dupe_keeper_graded(rows: list[dict]) -> tuple[str, str | None]:
+        """(the copy to keep, the grade that decided it or None). Most pixels (8K VR
+        beats 4K), then resolution class when dimensions are unknown, then bitrate,
+        then file size — but copies that are the same file (same resolution,
+        bitrate and size within a few percent) are decided by the grade you already
+        gave one: a graded copy is kept over an unreviewed twin."""
         from ..tiers import RES_CLASSES
 
         rank = {c: i for i, c in enumerate(RES_CLASSES)}
-        grade = {"legendaire": 4, "exceptionnelle": 3, "merveilleuse": 2}
+        grade = LibraryMixin.DUPE_GRADE_RANK
 
         def key(r):
             q = r["quality"]
             pixels = (q.get("w") or 0) * (q.get("h") or 0)
             return (pixels, rank.get(q.get("res") or "", -1), q.get("mbps") or 0,
-                    int(r.get("size") or 0), grade.get(r["tier"], 0))
-        return max(rows, key=key)["scene_id"]
+                    int(r.get("size") or 0), grade.get(r.get("tier"), 0))
+
+        def close(a, b, tol):
+            a, b = float(a or 0), float(b or 0)
+            return a == b or abs(a - b) <= tol * max(a, b)
+
+        best = max(rows, key=key)
+        bk = key(best)
+        twins = [r for r in rows if key(r)[:2] == bk[:2]
+                 and close(key(r)[2], bk[2], LibraryMixin.DUPE_SAME_MBPS)
+                 and close(key(r)[3], bk[3], LibraryMixin.DUPE_SAME_SIZE)]
+        pick = max(twins, key=lambda r: (grade.get(r.get("tier"), 0), key(r)))
+        decided = pick.get("tier") if (pick is not best and grade.get(pick.get("tier"), 0)
+                                       > grade.get(best.get("tier"), 0)) else None
+        return pick["scene_id"], decided
 
     def _dupe_keeper(self, rows: list[dict]) -> str:
         return self._dupe_keeper_by(rows)[0]
@@ -967,6 +990,13 @@ class LibraryMixin:
         — unless the best two are within DUPE_PIC_TIE points, a difference you
         wouldn't see; then (and otherwise) by `dupe_keeper`'s file facts."""
         file_why = "most pixels, then bitrate, then file size"
+        keep_file, graded = self.dupe_keeper_graded(rows)
+        if graded:
+            try:
+                name = self.tier_display_names().get(graded, graded)
+            except Exception:  # noqa: BLE001
+                name = graded
+            file_why = f"same file — kept the copy you graded ({name})"
         try:
             if self.picture_trusted():
                 pics = self.picture_scores()
@@ -976,14 +1006,15 @@ class LibraryMixin:
                                     reverse=True)
                     (best, bp), (_, nxt) = ranked[0], ranked[1]
                     if bp["score"] - nxt["score"] < self.DUPE_PIC_TIE:
-                        return (self.dupe_keeper(rows), "tie",
-                                f"pictures are a tie ({bp['score']} vs {nxt['score']}) — kept by {file_why}")
+                        return (keep_file, "tie",
+                                f"pictures are a tie ({bp['score']} vs {nxt['score']}) — "
+                                + (file_why if graded else f"kept by {file_why}"))
                     why = f"best picture: {bp['score']} vs {nxt['score']}"
                     lead = [x for x in (bp.get("reasons") or [])[:1] if isinstance(x, str)]
                     return best["scene_id"], "picture", why + (f" — {lead[0]}" if lead else "")
         except Exception:  # noqa: BLE001 — fall back to the file facts
             pass
-        return self.dupe_keeper(rows), "file", file_why
+        return keep_file, "file", file_why
 
     def _dupe_group(self, rows: list[dict], pics: dict) -> dict:
         """One duplicate group as the page shows it: the copies (each with a

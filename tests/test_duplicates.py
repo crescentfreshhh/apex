@@ -399,3 +399,32 @@ def test_the_page_falls_back_when_stash_is_down(svc, stash, monkeypatch):
     monkeypatch.setattr(stash, "scene_details", down)
     d = client.get("/api/duplicates").json()
     assert d["stale"] is True and len(d["groups"]) == 2
+
+
+def _copy(sid, tier, w, h, mbps, size):
+    from peaks.tiers import quality_of
+    return {"scene_id": sid, "tier": tier, "size": size,
+            "quality": quality_of({"width": w, "height": h, "bit_rate": mbps * 1e6})}
+
+
+def test_same_file_keeps_the_copy_you_graded(svc):
+    rows = [_copy("new", "unreviewed", 3840, 2160, 40.2, 5.05e9),       # a hair bigger, never graded
+            _copy("old", "exceptionnelle", 3840, 2160, 40.0, 5.0e9)]
+    assert svc.dupe_keeper(rows) == "old"
+    keep, by, why = svc._dupe_keeper_why(rows)
+    assert keep == "old" and "kept the copy you graded" in why and "Exceptionnelle" in why
+
+
+def test_a_clearly_better_file_still_beats_the_grade(svc):
+    sharper = [_copy("new", "unreviewed", 3840, 2160, 40, 5e9), _copy("old", "legendaire", 1920, 1080, 40, 5e9)]
+    assert svc.dupe_keeper(sharper) == "new"
+    richer = [_copy("new", "unreviewed", 3840, 2160, 44, 5.5e9), _copy("old", "legendaire", 3840, 2160, 40, 5e9)]
+    assert svc.dupe_keeper(richer) == "new"
+    assert "graded" not in svc._dupe_keeper_why(richer)[2]
+
+
+def test_on_a_tie_the_higher_grade_wins(svc):
+    assert svc.dupe_keeper([_copy("a", "unreviewed", 3840, 2160, 40, 5e9),
+                            _copy("b", "anomaly", 3840, 2160, 40, 4.95e9)]) == "b"
+    assert svc.dupe_keeper([_copy("a", "merveilleuse", 3840, 2160, 40, 5e9),
+                            _copy("b", "legendaire", 3840, 2160, 40, 4.95e9)]) == "b"
