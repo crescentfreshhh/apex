@@ -7053,6 +7053,28 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             self._signals_cache = (key, out)
             return out
 
+    def _scene_signals_soon(self, rows: list[dict]) -> dict:
+        """The library's signals without waiting: while an ingest keeps changing the
+        catalogue, the last answer stands and a fresh one is worked out behind
+        (one at a time). Cold (never computed) it is computed here, as before."""
+        cached = getattr(self, "_cat_cache", None)
+        hit = self.__dict__.get("_signals_cache")
+        if hit is None or not cached or rows is not cached[1]:
+            return self._scene_signals(rows)
+        if hit[0] == self._lib_key(rows):
+            return hit[1]
+        lk = self.__dict__.setdefault("_signals_bg", threading.Lock())
+        if lk.acquire(blocking=False):
+            def run():
+                try:
+                    self._scene_signals(rows)
+                except Exception:  # noqa: BLE001 — the last signals keep serving
+                    pass
+                finally:
+                    lk.release()
+            threading.Thread(target=run, name="peaks-signals", daemon=True).start()
+        return hit[1]
+
     def _derived(self, rows: list[dict], preds: dict) -> dict:
         """Everything a page derives from the whole library — the per-scene signals,
         the quality floor, every smart view's list and count, storage per tier —

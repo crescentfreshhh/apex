@@ -7916,7 +7916,7 @@ $("#btn-ingest-scan-save")?.addEventListener("click", async () => {
 loadScanOptions();
 
 // --- Performer review: pick her, read her repertoire, then her scenes best first --------
-const pr = { active: null, brief: null };      // active: {pid, name, total, changes: {sid: {from, to, size}}}
+const pr = { active: null, brief: null, next: null };      // active: {pid, name, total, changes: {sid: {from, to, size}}}
 const PR_TIERS = ["legendaire", "exceptionnelle", "merveilleuse", "anomaly", "unreviewed"];
 const PR_COLOR = { legendaire: "var(--leg)", exceptionnelle: "var(--exc)", merveilleuse: "var(--mer)",
   anomaly: "var(--ano)", unreviewed: "var(--unr)", rejected: "var(--rej)" };
@@ -7953,16 +7953,35 @@ async function prSearch() {
 }
 $("#pr-q")?.addEventListener("input", () => { clearTimeout(prSearch.t); prSearch.t = setTimeout(prSearch, 180); });
 $("#pr-list")?.addEventListener("click", (e) => { const row = e.target.closest("[data-pid]"); if (row) prBrief(row.dataset.pid); });
+// the next random pick is fetched while you read this one, so 🎲 shows it at once
+// (two GETs; a pick older than two minutes is fetched afresh instead)
+function prPrefetch() {
+  if (document.hidden) { pr.next = null; return; }
+  const cur = pr.brief && pr.brief.id;
+  const p = api("/api/perf-review/random" + (cur ? "?exclude=" + encodeURIComponent(cur) : ""))
+    .then((x) => api("/api/perf-review/" + encodeURIComponent(x.id)));
+  p.catch(() => {});
+  pr.next = { p, at: Date.now() };
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) pr.next = null; });
 async function prRandom() {
+  const n = pr.next; pr.next = null;
+  if (n && Date.now() - n.at < 120000) {
+    try {
+      const b = await n.p;
+      if (!pr.brief || b.id !== pr.brief.id) { await prBrief(b.id, b); prPrefetch(); return; }
+    } catch { /* fetch it now instead */ }
+  }
   try {
     const p = await api("/api/perf-review/random" + (pr.brief ? "?exclude=" + encodeURIComponent(pr.brief.id) : ""));
-    prBrief(p.id);
+    await prBrief(p.id);
+    prPrefetch();
   } catch (e) { toast(e.message, true); }
 }
 $("#pr-random")?.addEventListener("click", prRandom);
-async function prBrief(pid) {
-  let b;
-  try { b = await api("/api/perf-review/" + encodeURIComponent(pid)); } catch (e) { return toast(e.message, true); }
+async function prBrief(pid, pre = null) {
+  let b = pre;
+  if (!b) try { b = await api("/api/perf-review/" + encodeURIComponent(pid)); } catch (e) { return toast(e.message, true); }
   pr.brief = b;
   if (!$("#perfreview").classList.contains("active")) showView("perfreview");
   $("#pr-pick").hidden = true; $("#pr-resume").hidden = true;

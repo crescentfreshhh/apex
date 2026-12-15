@@ -128,3 +128,57 @@ def test_routes(svc, monkeypatch):
     assert api.post("/api/perf-review/p1/done", json={"seen": 4, "kept": 3}).json()["times"] == 1
     ids = [x["scene_id"] for x in api.get("/api/catalogue", params={"performer_id": "p1", "sort": "tier"}).json()["items"]]
     assert ids[0] == "1"
+
+
+def test_a_click_doesnt_walk_every_performer(svc, monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("whole-directory work inside a click")
+    monkeypatch.setattr(type(svc), "performer_directory", boom)
+    monkeypatch.setattr(type(svc), "perf_review_list", boom)
+    p = svc.perf_review_random(rng=random.Random(1), now=NOW)
+    assert p["id"] in ("p1", "p2") and p["name"] in ("Ánna", "Bella") and "photo" in p
+    assert svc.perf_review_brief("p1", now=NOW)["name"] == "Ánna"
+
+
+def test_her_rows_are_kept_until_the_catalogue_changes(svc, stash):
+    first = svc._pr_rows()
+    assert svc._pr_rows() is first
+    stash.s["10"] = dict(stash.s["1"])
+    svc._catalogue_all(refresh=True)
+    assert svc._pr_rows() is not first and len(svc._pr_rows()["p1"]) == len(first["p1"]) + 1
+
+
+def test_photo_version_follows_a_new_picture(svc):
+    assert svc.performer_photo_version("p1") == 0                 # listed: none yet
+    p = svc._photo_path("p1")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"x")
+    svc._photo_changed("p1")                                      # what writing one does
+    assert svc.performer_photo_version("p1") > 0
+
+
+def test_brief_uses_the_last_signals_while_the_library_moves(svc, stash, monkeypatch):
+    import threading
+    import time as _t
+
+    rows = svc._catalogue_all()
+    svc._scene_signals(rows)                                      # computed once
+    stash.s["10"] = dict(stash.s["1"])
+    rows = svc._catalogue_all(refresh=True)                       # an ingest adds a scene
+    started = threading.Event()
+    real = type(svc)._scene_signals_raw
+
+    def slow(self, rs):
+        started.set()
+        _t.sleep(0.3)
+        return real(self, rs)
+    monkeypatch.setattr(type(svc), "_scene_signals_raw", slow)
+    t0 = _t.monotonic()
+    svc.perf_review_brief("p1", now=NOW)
+    assert _t.monotonic() - t0 < 0.3                              # didn't wait for the recount…
+    assert started.wait(2)                                        # …which runs behind
+    for _ in range(100):
+        if "10" in (svc.__dict__.get("_signals_cache") or (None, {}))[1]:
+            break
+        _t.sleep(0.02)
+    assert "10" in svc._signals_cache[1]

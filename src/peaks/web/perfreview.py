@@ -49,14 +49,26 @@ class PerfReviewMixin:
     # --- who's in the library ------------------------------------------------------
 
     def _pr_rows(self) -> dict[str, list[dict]]:
-        """Performer id → her catalogue rows (all tiers)."""
+        """Performer id → her catalogue rows (all tiers) — built once per catalogue
+        state, not per click (a whole-library walk, slow while an ingest runs)."""
         from ..tier_model import who_of
 
+        rows = self._catalogue_all()
+        key = (id(rows), len(rows), self.__dict__.get("_cat_edit_seq", 0))
+        hit = self.__dict__.get("_pr_rows_cache")
+        if hit is not None and hit[0] == key:
+            return hit[1]
         out: dict[str, list[dict]] = {}
-        for r in self._catalogue_all():
+        for r in rows:
             for pid in who_of(r)["performers"]:
                 out.setdefault(pid, []).append(r)
+        self._pr_rows_cache = (key, out)
         return out
+
+    def _pr_name(self, pid: str, rs: list[dict], info: dict | None = None) -> str:
+        p = info if info is not None else (self._perf_info(pid) or {})
+        return (p.get("name") or next((n for r in rs for i, n in zip(r.get("performer_ids") or [], r.get("performers") or [])
+                                       if str(i) == pid), "") or f"Performer {pid}")
 
     def perf_review_list(self, q: str | None = None, limit: int = 60, now: float | None = None) -> dict:
         now = time.time() if now is None else now
@@ -91,18 +103,34 @@ class PerfReviewMixin:
         review × log(1 + scenes)."""
         now = time.time() if now is None else now
         rng = rng or random.Random()
-        cands = [p for p in self.perf_review_list(limit=100_000, now=now)["performers"]
-                 if p["scenes"] >= MIN_SCENES and p["id"] != str(exclude or "")]
+        past = self._pr_state()
+        cands = []
+        for pid, rs in self._pr_rows().items():         # counts only: names/photos for the one picked
+            n = sum(1 for r in rs if r["tier"] != "rejected")
+            if n >= MIN_SCENES and pid != str(exclude or ""):
+                cands.append((pid, n, self._pr_days((past.get(pid) or {}).get("last_at"), now)))
         if not cands:
             return None
-        due = [p for p in cands if p["reviewed_days"] is None or p["reviewed_days"] >= RECENT_DAYS]
+        due = [c for c in cands if c[2] is None or c[2] >= RECENT_DAYS]
         pool = due or cands
 
-        def weight(p):
-            days = NEVER_DAYS if p["reviewed_days"] is None else min(NEVER_DAYS, max(1, p["reviewed_days"]))
-            return days * math.log1p(p["scenes"])
+        def weight(c):
+            days = NEVER_DAYS if c[2] is None else min(NEVER_DAYS, max(1, c[2]))
+            return days * math.log1p(c[1])
 
-        return rng.choices(pool, weights=[weight(p) for p in pool], k=1)[0]
+        pid, _, days = rng.choices(pool, weights=[weight(c) for c in pool], k=1)[0]
+        rs = self._pr_rows()[pid]
+        try:
+            info = self._perf_info(pid) or {}
+        except Exception:  # noqa: BLE001 — Stash down: the name from her scenes
+            info = {}
+        tiers: dict[str, int] = {}
+        for r in rs:
+            tiers[r["tier"]] = tiers.get(r["tier"], 0) + 1
+        return {"id": pid, "name": self._pr_name(pid, rs, info), "aliases": info.get("aliases") or [],
+                "scenes": sum(v for k, v in tiers.items() if k != "rejected"),
+                "rejected": tiers.get("rejected", 0), "tiers": tiers,
+                "reviewed_days": days, "photo": self.performer_photo_version(pid)}
 
     # --- the lead-in --------------------------------------------------------------------
 
@@ -147,17 +175,15 @@ class PerfReviewMixin:
         # taste: saves and the best moment, from the scene signals
         signals = {}
         try:   # over the whole library: it also sets the library-wide percentiles suggestions use
-            signals = self._scene_signals(all_rows)
+            signals = self._scene_signals_soon(all_rows)
         except Exception:  # noqa: BLE001 — no index / Stash down: skip the taste half
             signals = {}
         saves = sum((signals.get(r["scene_id"]) or {}).get("saves", 0) for r in live)
         rank = {t: i for i, t in enumerate(TIER_ORDER)}
         best = min(live, key=lambda r: (rank.get(r["tier"], 9), -(signals.get(r["scene_id"]) or {}).get("saves", 0),
                                         r.get("date") or ""), default=None)
-        taste = None
         try:
-            entry = next((p for p in self.performer_directory()["performers"] if p["id"] == pid), None)
-            taste = (entry or {}).get("taste")
+            taste = self._perf_taste_rank(pid)
         except Exception:  # noqa: BLE001
             taste = None
 
@@ -181,8 +207,7 @@ class PerfReviewMixin:
         studios = (prof.get("studios") or [])[:3]
         last = self._pr_state().get(pid)
         return {
-            "id": pid, "name": prof.get("name") or next((p["name"] for p in self.perf_review_list(limit=100_000)["performers"]
-                                                          if p["id"] == pid), ""),
+            "id": pid, "name": prof.get("name") or self._pr_name(pid, mine, {}),
             "aliases": prof.get("aliases") or [], "fav": prof.get("fav", False), "photo": prof.get("photo"),
             "repertoire": {"scenes": len(live), "rejected": len(mine) - len(live),
                            "first": dates[0] if dates else None, "latest": dates[-1] if dates else None,

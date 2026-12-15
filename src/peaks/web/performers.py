@@ -231,6 +231,27 @@ class PerformersMixin:
         return {"performers": out, "stats_ready": stats is not None, "photos_missing": missing,
                 "base_grade": round(base, 2)}
 
+    def _perf_taste_rank(self, pid: str) -> dict | None:
+        """Her taste rank as the directory shows it ({key, word, affinity}), without
+        building the whole directory."""
+        from ..words import rank
+
+        stats = self._perf_stats_nowait()
+        if not stats:
+            return None
+        hit = self.__dict__.get("_perf_affs")
+        if hit is None or hit[0] is not stats:
+            hit = (stats, sorted((s["affinity"] for s in stats if s.get("affinity") is not None), reverse=True),
+                   {s["id"]: s.get("affinity") for s in stats})
+            self._perf_affs = hit
+        _, affs, by = hit
+        aff = by.get(str(pid))
+        if aff is None or not affs:
+            return None
+        at = next((i for i, a in enumerate(affs) if a <= aff), len(affs))
+        k, w = rank(at / len(affs))
+        return {"key": k, "word": w, "affinity": round(aff, 4)}
+
     def performer_profile(self, pid: str) -> dict:
         """Her page's library facts: track record in words, tier breakdown, the
         studios she works with, and her scenes (best first)."""
@@ -238,7 +259,10 @@ class PerformersMixin:
         from ..words import share, verdict
 
         pid = str(pid)
-        rows = [r for r in self._catalogue_all() if pid in who_of(r)["performers"]]
+        try:
+            rows = list(self._pr_rows().get(pid) or [])       # cached per catalogue state
+        except Exception:  # noqa: BLE001
+            rows = [r for r in self._catalogue_all() if pid in who_of(r)["performers"]]
         enc = self._who_records(self._catalogue_all())
         t = enc.perf.get(pid)
         rec = None
@@ -285,12 +309,44 @@ class PerformersMixin:
         except (OSError, ValueError):
             return {}
 
+    PHOTO_LIST_TTL = 60.0
+
+    def _photo_versions(self) -> dict[str, int]:
+        """Every cached picture's version, from ONE listing of the folder (re-read
+        each minute) — a page of 4,000 performers did 4,000 file checks, slow on a
+        disk an ingest keeps busy. Pictures written here update it at once."""
+        import os
+
+        hit = self.__dict__.get("_photo_ver")
+        if hit is not None and time.monotonic() - hit[0] < self.PHOTO_LIST_TTL:
+            return hit[1]
+        m: dict[str, int] = {}
+        try:
+            with os.scandir(self._photo_dir()) as it:
+                for e in it:
+                    if e.name.endswith(".jpg"):
+                        try:
+                            m[e.name[:-4]] = int(e.stat().st_mtime)
+                        except OSError:
+                            pass
+        except OSError:
+            pass
+        self._photo_ver = (time.monotonic(), m)
+        return m
+
+    def _photo_changed(self, pid: str) -> None:
+        hit = self.__dict__.get("_photo_ver")
+        if hit is None:
+            return
+        safe = self._photo_path(pid).stem
+        try:
+            hit[1][safe] = int(self._photo_path(pid).stat().st_mtime)
+        except OSError:
+            hit[1].pop(safe, None)
+
     def performer_photo_version(self, pid: str) -> int:
         """Changes whenever her cached picture does (0 = not cached yet)."""
-        try:
-            return int(self._photo_path(pid).stat().st_mtime)
-        except OSError:
-            return 0
+        return self._photo_versions().get(self._photo_path(pid).stem, 0)
 
     def performer_photo(self, pid: str) -> bytes | None:
         """Her cached picture, built once on a miss (None: nothing to show)."""
@@ -502,6 +558,7 @@ class PerformersMixin:
 
                 with atomic.temp_for(out) as tmp:
                     img.save(tmp, format="JPEG", quality=85)
+                self._photo_changed(pid)
                 self._note_photo_src(pid, "chosen" if chosen and src.get("kind") == chosen.get("kind")
                                      and src.get("scene_id") == chosen.get("scene_id") else src.get("kind"))
                 return True
@@ -561,6 +618,7 @@ class PerformersMixin:
         p.parent.mkdir(parents=True, exist_ok=True)
         atomic.write_text(p, json.dumps(choices, indent=1))
         self._photo_path(pid).unlink(missing_ok=True)
+        self._photo_changed(pid)
         self._build_performer_photo(pid)
         return {"photo": self.performer_photo_version(pid)}
 
