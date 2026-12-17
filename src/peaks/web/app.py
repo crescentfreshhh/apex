@@ -2021,6 +2021,14 @@ def create_app(cfg=None):
     def seedjobs_status():
         return service.seedjob_status()
 
+    @app.get("/api/whisparr/stuck")
+    def whisparr_stuck(refresh: bool = False):
+        """Why Whisparr says it "needs help importing" — read from its queue, never changed."""
+        try:
+            return service.whisparr_stuck(refresh=refresh)
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc))
+
     @app.post("/api/seedjobs/settings")
     def seedjobs_save(body: dict = Body(...)):
         try:

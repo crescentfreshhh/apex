@@ -316,6 +316,7 @@ class UpgradesMixin:
             kind, payload = client.fetch_torrent(cand.get("download_url"), cand.get("magnet_url"))
         qbt.add_torrent(data=payload if kind == "torrent" else None,
                         magnet=payload if kind == "magnet" else None, category=category)
+        self._note_grab_safe(kind, payload, "upgrade", category)
         row = next((r for r in self._catalogue_all() if r["scene_id"] == sid), None)
         with self._upg_lock():
             d = self._upg_load()

@@ -229,6 +229,7 @@ class PerfGrabMixin:
             except Exception as exc:  # noqa: BLE001 — the rest still go
                 failed.append({"id": i, "title": it.get("title"), "error": f"qBittorrent: {exc}"[:240]})
                 continue
+            self._note_grab_safe(kind, payload, "performer", category)
             now = time.time()
             rec = {**rel, "at": now, "category": category}
 

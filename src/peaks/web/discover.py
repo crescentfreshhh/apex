@@ -246,6 +246,7 @@ class DiscoverMixin:
         category = self._upg_category()
         qbt.add_torrent(data=payload if kind == "torrent" else None,
                         magnet=payload if kind == "magnet" else None, category=category)
+        self._note_grab_safe(kind, payload, "discover", category)
         grabbed = {**cand, "at": time.time(), "category": category}
         self._disc_edit(lambda d: d["decided"].__setitem__(box_id, {"state": "grabbed", "at": time.time(), "grabbed": grabbed}))
         self._log_scene("discover-grab", {"title": e.get("title")},

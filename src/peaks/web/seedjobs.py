@@ -535,15 +535,102 @@ class SeedJobsMixin:
 
     # --- purge -----------------------------------------------------------------------
 
-    def _whisparr(self, s: dict) -> dict:
-        import requests
-
+    @staticmethod
+    def _whisparr_key(s: dict) -> str:
+        """Whisparr's API key, read from its config.xml (mounted read-only) — never logged."""
         try:
             xml = Path(s["whisparr_config"]).read_text(encoding="utf-8", errors="replace")
         except OSError:
-            return {"ok": False}
+            return ""
         m = re.search(r"<ApiKey>(.*?)</ApiKey>", xml)
-        key = m.group(1) if m else ""
+        return m.group(1) if m else ""
+
+    # --- what Peaks added to qBittorrent (so its downloads can be recognised) ---------
+
+    def _grabs_path(self) -> Path:
+        return self._state_dir() / "peaks_grabs.json"
+
+    def note_grab(self, kind: str, payload, via: str, category: str) -> None:
+        """Remember the info-hash of a torrent Peaks just added (best effort)."""
+        from .. import atomic
+        from ..whisparr import info_hash
+
+        h = info_hash(kind, payload)
+        if not h:
+            return
+        lk = self.__dict__.setdefault("_grabs_lock", threading.Lock())
+        with lk:
+            try:
+                d = json.loads(self._grabs_path().read_text())
+            except (OSError, ValueError):
+                d = {}
+            d[h] = {"at": time.time(), "via": via, "category": category}
+            if len(d) > 20000:                                  # keep the newest
+                d = dict(sorted(d.items(), key=lambda kv: kv[1].get("at", 0))[-20000:])
+            atomic.write_json(self._grabs_path(), d)
+
+    def _note_grab_safe(self, kind: str, payload, via: str, category: str) -> None:
+        try:
+            self.note_grab(kind, payload, via, category)
+        except Exception:  # noqa: BLE001 — the grab itself already worked
+            pass
+
+    def peaks_grab_hashes(self) -> set[str]:
+        try:
+            return set(json.loads(self._grabs_path().read_text()))
+        except (OSError, ValueError):
+            return set()
+
+    # --- Whisparr's stuck imports, in plain words (read-only) -------------------------
+
+    WHISPARR_STUCK_TTL = 300.0
+
+    def whisparr_stuck(self, refresh: bool = False) -> dict:
+        """Why Whisparr keeps saying it "needs help importing": its queue's stuck
+        downloads grouped by reason, which of them Peaks added, and whether Peaks'
+        grabs land in a category Whisparr watches. Only reads Whisparr. Raises
+        RuntimeError with a plain message when Whisparr can't be asked."""
+        import requests
+
+        from .. import whisparr as wh
+
+        hit = self.__dict__.get("_wh_stuck")
+        if hit and not refresh and time.monotonic() - hit[0] < self.WHISPARR_STUCK_TTL:
+            return hit[1]
+        s = self.seedjob_settings()
+        key = self._whisparr_key(s)
+        if not key:
+            raise RuntimeError("Peaks can't read Whisparr's API key — check the Whisparr config file "
+                               "setting on the Seedbox page")
+        base = s["whisparr_url"].rstrip("/")
+        hdr = {"X-Api-Key": key}
+        try:
+            q = requests.get(f"{base}/api/v3/queue", headers=hdr, timeout=30,
+                             params={"page": 1, "pageSize": 1000, "includeUnknownSeriesItems": "true"})
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"Whisparr isn't answering at {base} ({type(exc).__name__})") from exc
+        if q.status_code != 200:
+            raise RuntimeError(f"Whisparr refused the request (HTTP {q.status_code})")
+        recs = (q.json() or {}).get("records") or []
+        clash = None
+        try:
+            c = requests.get(f"{base}/api/v3/downloadclient", headers=hdr, timeout=30)
+            cats = wh.client_categories(c.json()) if c.status_code == 200 else set()
+        except Exception:  # noqa: BLE001 — the reasons still stand without this check
+            cats = set()
+        mine = self._upg_category()
+        if mine and mine in cats:
+            clash = mine
+        out = {**wh.stuck_items(recs, ours=self.peaks_grab_hashes()),
+               "grab_category": mine, "whisparr_categories": sorted(cats), "clash": clash,
+               "checked_at": time.time()}
+        self._wh_stuck = (time.monotonic(), out)
+        return out
+
+    def _whisparr(self, s: dict) -> dict:
+        import requests
+
+        key = self._whisparr_key(s)
         if not key:
             return {"ok": False}
         base = s["whisparr_url"].rstrip("/")

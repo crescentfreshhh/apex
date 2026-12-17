@@ -8152,6 +8152,7 @@ async function openSeedbox(refresh) {
     renderSeedbox(d);
   } catch (e) { $("#sb-verdict").className = "panel sb-verdict red"; $("#sb-verdict").textContent = "Couldn't load: " + e.message; }
   loadSeedJobs();
+  loadWhisparrStuck();
   clearInterval(sbTimer);
   sbTimer = setInterval(() => {
     if (document.hidden || !$("#seedbox")?.classList.contains("active")) return;
@@ -8705,6 +8706,27 @@ async function loadSeedJobs() {
     ["pull", "purge", "report"].map(row).join("") +
     `<h4>Latest report</h4>${sjReportHTML(d.report)}` + (alerts ? `<h4>Recent</h4>${alerts}` : "");
 }
+// Whisparr's stuck imports — why it sends "needs help importing" (read-only)
+async function loadWhisparrStuck(refresh = false) {
+  const box = $("#sb-whisparr .sb-body"); if (!box) return;
+  let d;
+  try { d = await api("/api/whisparr/stuck" + (refresh ? "?refresh=true" : "")); }
+  catch (e) { box.innerHTML = sbNA(e.message); return; }
+  const gb = (b) => (b / 1e9).toFixed(1) + " GB";
+  const clash = d.clash ? `<div class="sj-alert alert">⚠ Peaks' grabs go into qBittorrent category <b>${esc(d.clash)}</b>, which Whisparr also watches —
+      so Whisparr finds downloads it never asked for and asks you about them.
+      Pick a different category in <a href="#" data-go="dashboard" data-sec="upgrades">Settings → Upgrades</a>.</div>` : "";
+  if (!d.total) { box.innerHTML = clash + '<div class="sj-alert ok">Nothing stuck in Whisparr right now.</div>'; return; }
+  const peaks = d.peaks ? ` · <b>${d.peaks}</b> of them added by Peaks` : "";
+  box.innerHTML = clash + `<p><b>${plural(d.total, "download")}</b> waiting${peaks}.</p>` + d.groups.map((g) => `
+    <details class="wh-group"><summary><b>${g.n}</b> · ${esc(g.words)}${g.peaks ? ` <span class="faint small">(${g.peaks} from Peaks)</span>` : ""}</summary>
+      <div class="small">${esc(g.todo)}</div>
+      <ul class="small dim">${g.items.slice(0, 50).map((it) => `<li>${it.peaks ? "◆ " : ""}${esc(it.title)}${it.size ? ` · ${gb(it.size)}` : ""}
+        ${it.message ? `<div class="faint">Whisparr: ${esc(it.message)}</div>` : ""}</li>`).join("")}
+        ${g.items.length > 50 ? `<li class="faint">…and ${g.items.length - 50} more</li>` : ""}</ul></details>`).join("")
+    + (d.peaks ? '<p class="faint small">◆ = a download Peaks added to qBittorrent.</p>' : "");
+}
+$("#wh-refresh")?.addEventListener("click", () => loadWhisparrStuck(true));
 let sjLast = null;
 $("#sb-jobs")?.addEventListener("click", async (e) => {
   const b = e.target.closest(".sj-run"); if (!b) return;
