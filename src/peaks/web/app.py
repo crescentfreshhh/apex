@@ -349,6 +349,11 @@ def create_app(cfg=None):
         _job_io(service, jobs, job)                  # the weekly health report: hours and disk per job
         if job.kind in ("embed", "ingest", "fix", "train") and job.status == "done":
             service.mark_pick_markers_dirty()        # new embeds or a new taste: the picks may have moved
+        if job.kind in ("embed", "ingest", "fix") and job.status == "done":
+            try:
+                service.apply_pending_labels()        # 👍/👎 given before these scenes had frames
+            except Exception:  # noqa: BLE001 — next time
+                pass
         sched = getattr(app.state, "scheduler", None)
         if sched is not None:
             sched.wake("job finished")               # what was waiting for it can start
@@ -1208,6 +1213,25 @@ def create_app(cfg=None):
     def taste_labels(profile: str | None = None, limit: int | None = None, offset: int = 0):
         """Your taste labels as editable frames (paginated), for the For You editor."""
         return service.list_labels(profile, limit=limit, offset=offset)
+
+    @app.get("/api/scene/{scene_id}/clock")
+    def scene_clock(scene_id: str, clock: float = 0.0, start: float | None = None, vdur: float | None = None):
+        """Any player's right-click: where its clock is on the scene's own timeline."""
+        return service.scene_clock(scene_id, clock, start=start, vdur=vdur)
+
+    @app.post("/api/label/pending")
+    def add_pending_label(scene_id: str, t: float, label: int, profile: str | None = None):
+        """A 👍/👎 on a scene Peaks hasn't processed yet — counted once it has."""
+        if label not in (0, 1):
+            raise HTTPException(400, "label is 1 (👍) or 0 (👎)")
+        if service._key_for_scene(scene_id, service._model_name()):
+            return {"pending": 0, **service.add_label(service._key_for_scene(scene_id, service._model_name()),
+                                                      t, label, profile=profile, scene_id=scene_id)}
+        return service.add_pending_label(scene_id, t, label, profile=profile)
+
+    @app.delete("/api/label/pending")
+    def remove_pending_label(scene_id: str, t: float, profile: str | None = None):
+        return service.remove_pending_label(scene_id, t, profile=profile)
 
     @app.delete("/api/label")
     def remove_label(t: float, key: str | None = None,

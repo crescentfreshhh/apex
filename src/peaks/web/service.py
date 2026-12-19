@@ -4861,6 +4861,109 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         return {"labels": items, "total": len(labs), "positive": pos,
                 "negative": len(labs) - pos, "has_model": self.has_taste(profile)}
 
+    # --- any player's right-click: the moment on the scene's own timeline ---------------
+
+    def scene_clock(self, scene_id: str, clock: float, start: float | None = None,
+                    vdur: float | None = None) -> dict:
+        """Where a player's clock is on the scene: Stash plays a file the browser
+        can handle directly (the clock IS the scene clock; `start=` is ignored) and
+        transcodes the rest from `start=` (the clock reads 0 there). The scene's
+        length comes from its frames in the index — no Stash call. `{t, embedded}`."""
+        clock = max(0.0, float(clock or 0.0))
+        try:
+            idx = self.index(self._model_name())
+            key = idx.sid_key.get(str(scene_id))
+            rows = idx._key_rows.get(key) if key else None
+        except Exception:  # noqa: BLE001 — no index yet
+            rows = None
+        length = None
+        try:                                            # the file's own length, as Stash reports it
+            m = self._meta.get(str(scene_id)) or self.scene_meta([str(scene_id)]).get(str(scene_id)) or {}
+            length = float(m["duration"]) if m.get("duration") else None
+        except Exception:  # noqa: BLE001
+            length = None
+        if not length and rows and rows[1] > rows[0]:
+            length = float(idx.times[rows[1] - 1])       # else: its last frame in the index
+        s = float(start or 0.0)
+        if s <= 1.0:
+            t = clock
+        elif vdur and length and float(vdur) >= 0.9 * length:
+            t = clock                                   # the whole file: played directly
+        elif not vdur or not length:
+            t = clock if clock >= s - 1 else s + clock  # can't tell: a clock already past start is the scene's
+        else:
+            t = s + clock                               # a transcode starting at `start`
+        return {"t": round(t, 2), "embedded": bool(rows)}
+
+    def _pending_path(self):
+        return self._state_dir() / "pending_labels.json"
+
+    PENDING_DAYS = 30
+
+    def add_pending_label(self, scene_id: str, t: float, label: int, profile: str | None = None) -> dict:
+        """A 👍/👎 on a scene Peaks hasn't processed yet: kept, and applied once it is."""
+        import json
+        import time as _t
+
+        from .. import atomic
+
+        with self.__dict__.setdefault("_pending_lk", threading.Lock()):
+            try:
+                d = json.loads(self._pending_path().read_text())
+            except (OSError, ValueError):
+                d = []
+            d = [x for x in d if not (x["scene_id"] == str(scene_id) and abs(x["t"] - float(t)) < 0.5
+                                      and x.get("profile") == profile)]
+            d.append({"scene_id": str(scene_id), "t": float(t), "label": int(label), "profile": profile, "at": _t.time()})
+            atomic.write_json(self._pending_path(), d)
+            return {"pending": len(d)}
+
+    def remove_pending_label(self, scene_id: str, t: float, profile: str | None = None) -> dict:
+        import json
+
+        from .. import atomic
+
+        with self.__dict__.setdefault("_pending_lk", threading.Lock()):
+            try:
+                d = json.loads(self._pending_path().read_text())
+            except (OSError, ValueError):
+                d = []
+            d = [x for x in d if not (x["scene_id"] == str(scene_id) and abs(x["t"] - float(t)) < 0.5
+                                      and x.get("profile") == profile)]
+            atomic.write_json(self._pending_path(), d)
+            return {"pending": len(d)}
+
+    def apply_pending_labels(self) -> dict:
+        """Labels waiting for their scene's frames: the ones that have them now become
+        real 👍/👎; ones still waiting after PENDING_DAYS are dropped."""
+        import json
+        import time as _t
+
+        from .. import atomic
+
+        with self.__dict__.setdefault("_pending_lk", threading.Lock()):
+            try:
+                d = json.loads(self._pending_path().read_text())
+            except (OSError, ValueError):
+                return {"applied": 0, "waiting": 0}
+            if not d:
+                return {"applied": 0, "waiting": 0}
+            model = self._model_name()
+            keep, applied = [], 0
+            for x in d:
+                key = self._key_for_scene(x["scene_id"], model)
+                if key:
+                    try:
+                        self.add_label(key, x["t"], x["label"], profile=x.get("profile"), scene_id=x["scene_id"])
+                        applied += 1
+                        continue
+                    except Exception:  # noqa: BLE001 — try again next time
+                        pass
+                if _t.time() - float(x.get("at") or 0) < self.PENDING_DAYS * 86400:
+                    keep.append(x)
+            atomic.write_json(self._pending_path(), keep)
+            return {"applied": applied, "waiting": len(keep)}
+
     def remove_label(self, key: str, time: float, profile: str | None = None) -> dict:
         """Delete one taste label (the editor's ×). Invalidates the taste caches
         so the centroid/visual refresh; the model updates on the next retrain."""

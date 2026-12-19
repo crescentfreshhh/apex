@@ -1389,3 +1389,14 @@ body.picks-off .pick-span { display: none !important; }
 .pg-row:hover { background: rgba(255,255,255,.04); }
 .pg-row .pg-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pg-pad { width: 16px; flex: none; }
+
+/* any player's right-click menu: 👍 more like this / 👎 less / ★ save */
+.vmenu { position: fixed; z-index: 9999; min-width: 210px; max-width: 280px; padding: 6px; border-radius: 10px;
+  background: var(--panel, #1c1c22); border: 1px solid var(--line, rgba(255,255,255,.12)); box-shadow: 0 10px 30px rgba(0,0,0,.45); }
+.vmenu button { display: block; width: 100%; text-align: left; padding: 8px 10px; border: 0; border-radius: 6px;
+  background: none; color: inherit; font: inherit; cursor: pointer; }
+.vmenu button:hover, .vmenu button:focus-visible { background: rgba(255,255,255,.08); }
+.vmenu .vm-h { padding: 4px 10px 6px; }
+.vmenu .vm-note:empty { display: none; }
+.vmenu .vm-note { padding: 6px 10px 2px; }
+#toast .btn { margin-left: 8px; }

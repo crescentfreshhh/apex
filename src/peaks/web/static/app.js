@@ -7165,6 +7165,80 @@ function drawJobTray(running) {
       <div class="muted small">${tm.stopping ? `⏸ ${esc(tm.stage)}…` : esc(detail) + (tm.eta_s != null ? ` · ~${dur(tm.eta_s)} left` : "")}</div><div class="bar"><i style="width:${pct ?? 100}%" class="${pct == null ? "indet" : ""}"></i></div></div>`;
   }).join("");
 }
+// --- any player: right-click (or long-press) the video → 👍 more like this / 👎 less / ★ save ---
+// The moment is read on the SCENE's timeline: the server knows whether Stash played
+// the file directly (its clock is the scene's) or transcoded it from start= (its
+// clock reads 0 there). Scenes Peaks hasn't processed yet keep the 👍/👎 until they are.
+const VMENU_SRC = /\/scene\/(\d+)\/stream(?:\?([^#]*))?/;
+function vmenuTarget(e) {
+  const v = e.target.closest?.("video") || document.elementsFromPoint(e.clientX, e.clientY).find((el) => el.tagName === "VIDEO");
+  if (!v) return null;
+  const m = VMENU_SRC.exec(v.currentSrc || v.src || "");
+  if (!m) return null;
+  const start = +(new URLSearchParams(m[2] || "").get("start") || 0);
+  return { v, sid: m[1], start };
+}
+function vmenuClose() { $("#vmenu")?.remove(); }
+async function vmenuOpen(tg, x, y) {
+  vmenuClose();
+  const { v, sid, start } = tg;
+  const clock = v.currentTime || 0;
+  const menu = document.createElement("div");
+  menu.id = "vmenu"; menu.className = "vmenu";
+  menu.innerHTML = `<div class="vm-h faint small">this moment…</div>
+    <button data-a="up">👍 More like this</button><button data-a="down">👎 Less like this</button>
+    <button data-a="save">★ Save this moment</button><div class="vm-note faint small"></div>`;
+  document.body.append(menu);
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.min(x, innerWidth - r.width - 8) + "px";
+  menu.style.top = Math.min(y, innerHeight - r.height - 8) + "px";
+  let at = null;
+  try {
+    at = await api(`/api/scene/${encodeURIComponent(sid)}/clock?` + new URLSearchParams({ clock: clock.toFixed(2), start: String(start),
+      ...(isFinite(v.duration) ? { vdur: v.duration.toFixed(1) } : {}) }));
+  } catch { at = { t: start > 1 && clock < start - 1 ? start + clock : clock, embedded: true }; }
+  if (!menu.isConnected) return;
+  menu.querySelector(".vm-h").textContent = `this moment · ${fmt(at.t)}`;
+  if (!at.embedded) menu.querySelector(".vm-note").textContent = "Peaks hasn't processed this scene yet — a 👍/👎 counts once it has.";
+  menu.onclick = async (ev) => {
+    const b = ev.target.closest("[data-a]"); if (!b) return;
+    vmenuClose();
+    if (b.dataset.a === "save") return saveMoment(sid, at.t);
+    const label = b.dataset.a === "up" ? 1 : 0;
+    const q = pparam({ scene_id: sid, t: at.t.toFixed(2), label });
+    try {
+      await api((at.embedded ? "/api/label?" : "/api/label/pending?") + new URLSearchParams(q), { method: "POST" });
+      vmenuUndo(`${label ? "👍 More like this" : "👎 Less like this"} @ ${fmt(at.t)}${at.embedded ? "" : " — counts once Peaks processes the scene"}`,
+        () => api((at.embedded ? "/api/label?" : "/api/label/pending?") + new URLSearchParams(pparam({ scene_id: sid, t: at.t.toFixed(2) })), { method: "DELETE" }));
+    } catch (err) { toast(err.message, true); }
+  };
+}
+function vmenuUndo(msg, undo) {
+  const t = $("#toast");
+  t.className = ""; t.hidden = false; t.textContent = msg + " ";
+  const b = document.createElement("button");
+  b.className = "btn sm ghost"; b.textContent = "Undo";
+  b.onclick = async () => { try { await undo(); toast("Undone"); } catch (err) { toast(err.message, true); } };
+  t.append(b);
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 6000);
+}
+document.addEventListener("contextmenu", (e) => {
+  if (e.shiftKey) return;                              // Shift+right-click: the browser's own menu
+  const tg = vmenuTarget(e); if (!tg) return;
+  e.preventDefault(); vmenuOpen(tg, e.clientX, e.clientY);
+});
+let vmenuPress = 0;                                    // touch: a long-press (iOS sends no contextmenu)
+document.addEventListener("touchstart", (e) => {
+  const p = e.touches[0]; if (!p || e.touches.length > 1) return;
+  const tg = vmenuTarget({ target: e.target, clientX: p.clientX, clientY: p.clientY }); if (!tg) return;
+  clearTimeout(vmenuPress);
+  vmenuPress = setTimeout(() => vmenuOpen(tg, p.clientX, p.clientY), 600);
+}, { passive: true });
+["touchend", "touchmove", "touchcancel"].forEach((k) => document.addEventListener(k, () => clearTimeout(vmenuPress), { passive: true }));
+document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#vmenu")) vmenuClose(); }, true);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") vmenuClose(); });
+window.addEventListener("scroll", vmenuClose, true);
+
 // --- Activity → finished searches: a note per performer search, stacked, with a link to her page ---
 async function loadNotes() {
   let d;
