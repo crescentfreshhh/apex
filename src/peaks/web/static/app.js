@@ -248,7 +248,7 @@ function showView(name) {
 // open a page and load what it shows
 function go(name) {
   showView(name);
-  if (name === "activity") { pollActlog(); refreshDashboard(); loadRenamerMoves(); loadCleanup(); loadCopies(); loadWatch(); }
+  if (name === "activity") { loadNotes(); pollActlog(); refreshDashboard(); loadRenamerMoves(); loadCleanup(); loadCopies(); loadWatch(); }
   if (name === "foryou") openForYou();
   if (name === "performers") openPerformers();
   if (name === "studios") openStudios();
@@ -2233,16 +2233,23 @@ async function loadPerfGrab(pid, name) {
   try { d = await api(`/api/performer/${encodeURIComponent(pid)}/grab`); } catch (e) { box.innerHTML = ""; return; }
   if ($("#pd-grab") !== box) return;                                     // left her page
   const run = d.running && d.running.args && String(d.running.args.pid) === String(pid) ? d.running : null;
-  const other = d.running && !run;
+  const inLine = (d.queue || []).indexOf(String(pid));          // waiting behind other performers' searches
   const head = `<h3 style="margin:18px 0 6px">Her missing scenes in 4K
       <span class="dim small">${d.at ? "checked " + new Date(d.at * 1000).toLocaleDateString() : "StashDB scenes you don't have, live 4K copies only"}</span></h3>`;
   let body = "";
   if (run) {
     const p = run.progress || {};
-    body = `<p class="dim">Searching… ${p.total ? `${p.done} of ${p.total} searches` : "getting her scene list"} — you can leave this page; what's found so far can be grabbed now.</p>`;
-    setTimeout(() => loadPerfGrab(pid, name), 5000);
+    body = `<p class="dim">Searching… ${p.total ? `${p.done} of ${p.total} searches` : "getting her scene list"} — you can leave this page; what's found so far can be grabbed now.
+      You'll get a note in <a href="#" data-go="activity">Activity</a> when it's done.</p>`;
+    setTimeout(() => { if (!document.hidden) loadPerfGrab(pid, name); }, 5000);
+  } else if (inLine >= 0) {
+    const who = d.running && d.running.progress && d.running.progress.who;
+    body = `<p class="dim">In line for a search — ${inLine ? `${inLine} performer${inLine > 1 ? "s" : ""} ahead of her` : "next"}${who ? ` (searching ${esc(who)} now)` : ""}.
+      You can leave this page; you'll get a note in <a href="#" data-go="activity">Activity</a> when hers is done.
+      <button class="btn sm ghost" id="pg-unqueue">Take her out of line</button></p>`;
+    setTimeout(() => { if (!document.hidden) loadPerfGrab(pid, name); }, 15000);
   }
-  if (d.unlinked && !run) {
+  if (inLine >= 0 && !run) { /* the line note above says it all */ } else if (d.unlinked && !run) {
     body = `<p class="dim">${esc(name)} isn't linked to StashDB in your Stash — link her there (her Stash page → Edit → Stash IDs), then Find.</p>`;
   } else if (d.at) {
     const ready = d.items.filter((x) => x.state === "ready"), got = d.items.filter((x) => x.state === "grabbed"),
@@ -2259,7 +2266,7 @@ async function loadPerfGrab(pid, name) {
       + (d.partial && !run ? `<p class="dim small">The last Find was stopped part-way — Find again for the rest.</p>` : "");
   }
   box.innerHTML = head + body + `<div class="row" style="margin-top:8px">
-      <button id="pg-find" class="btn sm" ${run || other ? "disabled" : ""} title="${other ? "Another performer's search is running" : ""}">${d.at ? "🔎 Find again" : "🔎 Find missing scenes"}</button>
+      <button id="pg-find" class="btn sm" ${run || inLine >= 0 ? "disabled" : ""} title="${d.running && !run ? "Another performer's search is running — she'll be put in line after it" : ""}">${d.at ? "🔎 Find again" : "🔎 Find missing scenes"}</button>
       ${d.ready ? `<button id="pg-grab" class="btn sm pri"></button>` : ""}<span id="pg-status" class="dim small"></span></div>`;
   const sum = () => {
     const t = [...box.querySelectorAll(".pg-tick:checked")];
@@ -2271,8 +2278,15 @@ async function loadPerfGrab(pid, name) {
     if (c.checked) pgUntick.delete(c.dataset.id); else pgUntick.add(c.dataset.id); sum();
   }); sum();
   $("#pg-find").onclick = async () => {
-    try { await api(`/api/performer/${encodeURIComponent(pid)}/grab/find`, { method: "POST" }); loadPerfGrab(pid, name); }
-    catch (e) { toast(e.message, true); }
+    try {
+      const r = await api(`/api/performer/${encodeURIComponent(pid)}/grab/find`, { method: "POST" });
+      if (r.position > 1) toast(`${name} is in line — ${r.position - 1} search${r.position > 2 ? "es" : ""} ahead. You'll get a note in Activity when hers is done.`);
+      loadPerfGrab(pid, name);
+    } catch (e) { toast(e.message, true); }
+  };
+  if ($("#pg-unqueue")) $("#pg-unqueue").onclick = async () => {
+    try { await api(`/api/performer/${encodeURIComponent(pid)}/grab/find`, { method: "DELETE" }); } catch (e) { toast(e.message, true); }
+    loadPerfGrab(pid, name);
   };
   if ($("#pg-grab")) $("#pg-grab").onclick = async () => {
     const t = sum(); if (!t.length) return;
@@ -7133,6 +7147,9 @@ function drawJobTray(running) {
   if ((pollJobTray.prev || []).includes("sync") && !kinds.has("sync") && $("#activity")?.classList.contains("active")) {
     loadCleanup(); loadCopies(); loadRenamerMoves();     // a Sync just finished: show what it tidied
   }
+  const pgWho = (running.find((j) => j.kind === "perf-grab") || {}).progress?.who || null;
+  if (pollJobTray.pgWho !== undefined && pollJobTray.pgWho !== pgWho && pollJobTray.pgWho) loadNotes();   // one finished
+  pollJobTray.pgWho = pgWho;
   pollJobTray.prev = [...kinds];
   const badge = $("#nav-ct-jobs");
   if (badge) { badge.hidden = !running.length; badge.textContent = running.length || ""; }
@@ -7148,6 +7165,43 @@ function drawJobTray(running) {
       <div class="muted small">${tm.stopping ? `⏸ ${esc(tm.stage)}…` : esc(detail) + (tm.eta_s != null ? ` · ~${dur(tm.eta_s)} left` : "")}</div><div class="bar"><i style="width:${pct ?? 100}%" class="${pct == null ? "indet" : ""}"></i></div></div>`;
   }).join("");
 }
+// --- Activity → finished searches: a note per performer search, stacked, with a link to her page ---
+async function loadNotes() {
+  let d;
+  try { d = await api("/api/notes"); } catch { return; }
+  const badge = $("#nav-ct-notes");
+  if (badge) { badge.hidden = !d.unseen; badge.textContent = d.unseen ? `✓${d.unseen}` : ""; }
+  const panel = $("#notes-panel"); if (!panel) return;
+  panel.hidden = !d.notes.length;
+  const ago = (t) => { const m = Math.round((Date.now() / 1000 - t) / 60); return m < 60 ? `${Math.max(1, m)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(t * 1000).toLocaleDateString(); };
+  const what = (n) => n.error ? `the search failed — ${esc(n.error)}`
+    : n.unlinked ? "she isn't linked to StashDB in your Stash, so there was nothing to search"
+    : !n.missing ? "you already have every scene of hers StashDB knows 🎉"
+    : (n.ready ? `<b>${n.ready}</b> ready to grab in 4K (${pgBytes(n.ready_bytes)})` : "no live 4K copies yet")
+      + ` · ${n.missing} scene${n.missing > 1 ? "s" : ""} you don't have`;
+  $("#notes-list").innerHTML = d.notes.map((n) => `<div class="note-row${n.seen ? " seen" : ""}" data-note="${esc(n.id)}" data-pid="${esc(n.pid)}">
+      <span class="note-ic">${n.error ? "⚠" : "✓"}</span>
+      <span class="grow"><b>Her 4K scenes · ${esc(n.name)}</b> <span class="faint small">${ago(n.at)}</span><br><span class="small">${what(n)}</span></span>
+      <button class="btn sm${n.seen ? "" : " pri"} note-open">Open her page</button>
+      <button class="btn sm ghost note-x" title="Dismiss">✕</button></div>`).join("");
+}
+$("#notes-list")?.addEventListener("click", async (e) => {
+  const row = e.target.closest("[data-note]"); if (!row) return;
+  if (e.target.closest(".note-x")) {
+    try { await api(`/api/notes/${encodeURIComponent(row.dataset.note)}`, { method: "DELETE" }); } catch (err) { toast(err.message, true); }
+    return loadNotes();
+  }
+  if (e.target.closest(".note-open")) {
+    api(`/api/notes/${encodeURIComponent(row.dataset.note)}/seen`, { method: "POST" }).then(loadNotes).catch(() => {});
+    await openPerformerDetail(row.dataset.pid);
+    for (let i = 0; i < 20 && !$("#pd-grab"); i++) await new Promise((r) => setTimeout(r, 150));
+    $("#pd-grab")?.scrollIntoView({ block: "start", behavior: "smooth" });
+  }
+});
+$("#notes-clear")?.addEventListener("click", async () => {
+  try { await api("/api/notes", { method: "DELETE" }); } catch (err) { toast(err.message, true); }
+  loadNotes();
+});
 $("#job-tray")?.addEventListener("click", () => { go("activity"); setTimeout(() => $("#actlog")?.scrollIntoView({ block: "start", behavior: "smooth" }), 50); });
 
 // --- Activity → the central log: everything running, how far, how fast, how long left ---
@@ -7245,6 +7299,7 @@ document.addEventListener("click", async (e) => {
 });
 pollActlog();
 pollJobTray();
+loadNotes();
 setInterval(() => { if (!live.ok) pollJobTray(); }, 4000);
 
 // --- ⌘K command palette: jump anywhere, run anything, or search ---------------------

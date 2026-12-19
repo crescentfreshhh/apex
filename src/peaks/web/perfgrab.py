@@ -9,11 +9,18 @@ as "no 4K yet" and never grabbed. Grabs are shared with Discover, so a scene
 grabbed in either place isn't offered again.
 
 State: <state>/perf_grab.json {pid: {at, name, items: [...], unlinked}}.
+
+Searches queue: Find on a second performer while one is searching puts her in
+line (<state>/perf_grab_queue.json); one job works through the line, and each
+finished search leaves a note in Activity (<state>/notes.json) with a link to
+her page — the notes stack until you dismiss them.
 """
 
 from __future__ import annotations
 
+import threading
 import time
+import uuid
 from pathlib import Path
 
 from .. import atomic
@@ -25,7 +32,127 @@ MAX_SCENES = 1000
 ALTS = 3                   # copies kept per scene, to fall back on
 
 
+NOTES_KEEP = 200
+
+
 class PerfGrabMixin:
+    # --- the line of performers waiting for a search ---------------------------------
+
+    def _pgq_path(self) -> Path:
+        return self._state_dir() / "perf_grab_queue.json"
+
+    def _pgq_lock(self):
+        return self.__dict__.setdefault("_pgq_lk", threading.RLock())
+
+    def perf_grab_queue(self) -> list[dict]:
+        return list(atomic.read_json(self._pgq_path(), default=[]) or [])
+
+    def _pgq_save(self, q: list[dict]) -> None:
+        atomic.write_json(self._pgq_path(), q)
+
+    def perf_grab_enqueue(self, pid: str, running_pid: str | None = None) -> dict:
+        """Put her in line (once). {position (0 = searching now / next), start: True when
+        no search job is working the line, so the caller starts one}."""
+        pid = str(pid)
+        with self._pgq_lock():
+            q = self.perf_grab_queue()
+            if pid != str(running_pid or "") and not any(x["pid"] == pid for x in q):
+                q.append({"pid": pid, "name": (self._perf_info(pid) or {}).get("name") or "", "at": time.time()})
+                self._pgq_save(q)
+            pos = next((i for i, x in enumerate(q) if x["pid"] == pid), -1) + 1
+            start = not self.__dict__.get("_pg_draining")
+            if start:
+                self._pg_draining = True
+            return {"position": pos, "queued": len(q), "start": start}
+
+    def perf_grab_unqueue(self, pid: str) -> dict:
+        with self._pgq_lock():
+            q = [x for x in self.perf_grab_queue() if x["pid"] != str(pid)]
+            self._pgq_save(q)
+            return {"queued": len(q)}
+
+    def _pg_drain_failed(self) -> None:
+        """The job couldn't be started: let the next Find try again."""
+        with self._pgq_lock():
+            self._pg_draining = False
+
+    def run_perf_grab_queue(self, job=None, **kw) -> dict:
+        """Work through the line, one performer at a time, leaving a note for each."""
+        done = 0
+        while True:
+            with self._pgq_lock():
+                q = self.perf_grab_queue()
+                if not q or (job is not None and job.cancelled):
+                    self._pg_draining = False
+                    return {"searched": done, "left": len(q)}
+                cur = q.pop(0)
+                self._pgq_save(q)
+            pid = cur["pid"]
+            if job is not None:
+                job.args["pid"] = pid
+            try:
+                r = self.run_perf_grab(pid, job=job, queued=len(q), **kw)
+                err = None
+            except Exception as exc:  # noqa: BLE001 — the next one in line still runs
+                r, err = {}, str(exc)[:240]
+                if job is not None:
+                    job.log(f"{cur.get('name') or pid}: search failed — {err}")
+            if job is not None and job.cancelled:
+                with self._pgq_lock():
+                    q = self.perf_grab_queue()
+                    if getattr(job, "paused_for", None):   # a pause: she goes back to the front
+                        self._pgq_save([cur, *[x for x in q if x["pid"] != pid]])
+                    else:                                  # you stopped it: the line is cleared too
+                        self._pgq_save([])
+                    self._pg_draining = False
+                return {"searched": done, "stopped": True}
+            done += 1
+            self._note_perf_grab(pid, cur.get("name") or "", r, err)
+
+    # --- notes in Activity: a finished search, with a link to her page ------------------
+
+    def _notes_path(self) -> Path:
+        return self._state_dir() / "notes.json"
+
+    def _notes_edit(self, fn) -> list[dict]:
+        with self.__dict__.setdefault("_notes_lk", threading.Lock()):
+            notes = list(atomic.read_json(self._notes_path(), default=[]) or [])
+            out = fn(notes)
+            notes = notes[:NOTES_KEEP]
+            atomic.write_json(self._notes_path(), notes)
+            return out if out is not None else notes
+
+    def notes(self) -> dict:
+        notes = list(atomic.read_json(self._notes_path(), default=[]) or [])
+        return {"notes": notes, "unseen": sum(1 for n in notes if not n.get("seen"))}
+
+    def _note_perf_grab(self, pid: str, name: str, r: dict, err: str | None) -> None:
+        try:
+            st = self.perf_grab(pid)
+        except Exception:  # noqa: BLE001
+            st = {}
+        note = {"id": uuid.uuid4().hex[:10], "kind": "perf-grab", "pid": str(pid),
+                "name": name or (st.get("name") if isinstance(st, dict) else "") or f"Performer {pid}",
+                "at": time.time(), "seen": False, "error": err,
+                "unlinked": bool(r.get("unlinked")), "missing": int(r.get("missing") or 0),
+                "found": int(r.get("found") or 0), "ready": int(st.get("ready") or 0),
+                "ready_bytes": int(st.get("ready_bytes") or 0)}
+        self._notes_edit(lambda ns: ns.insert(0, note))
+
+    def note_seen(self, note_id: str) -> dict:
+        def fn(ns):
+            for n in ns:
+                if n["id"] == note_id:
+                    n["seen"] = True
+        self._notes_edit(fn)
+        return self.notes()
+
+    def note_dismiss(self, note_id: str | None = None) -> dict:
+        def fn(ns):
+            ns[:] = [n for n in ns if note_id is not None and n["id"] != note_id]
+        self._notes_edit(fn)
+        return self.notes()
+
     def _pg_path(self) -> Path:
         return self._state_dir() / "perf_grab.json"
 
@@ -76,7 +203,8 @@ class PerfGrabMixin:
             seen.add(x.get("indexer"))
         best[sid] = (first + rest)[:ALTS]
 
-    def run_perf_grab(self, pid: str, job=None, box=None, client=None, gap: float = SEARCH_GAP) -> dict:
+    def run_perf_grab(self, pid: str, job=None, box=None, client=None, gap: float = SEARCH_GAP,
+                      queued: int = 0) -> dict:
         """Find her StashDB scenes you don't have and a live 4K copy of each:
         a few broad searches (her name; each studio + her name) matched to her
         scenes here, then one search per scene still without a copy."""
@@ -136,7 +264,7 @@ class PerfGrabMixin:
                 log(f"search '{q}' failed: {exc}")
             stats["broad"] += 1
             if job is not None:
-                job.progress = {"done": i + 1, "total": total, "who": name}
+                job.progress = {"done": i + 1, "total": total, "who": name, "queued": queued}
         save(True)
         log(f"{name}: {len(best)} found by {stats['broad']} broad search(es)")
         # 2 — per scene, only those still without a copy: the most specific query, the next only if nothing came back
@@ -156,7 +284,7 @@ class PerfGrabMixin:
                 errs[sc["id"]] = str(exc)[:200]
             done += 1
             if job is not None:
-                job.progress = {"done": done, "total": total, "who": name}
+                job.progress = {"done": done, "total": total, "who": name, "queued": queued}
             if (j + 1) % 10 == 0:
                 save(True)                                     # the page shows (and can grab) what's found so far
         cancelled = job is not None and job.cancelled

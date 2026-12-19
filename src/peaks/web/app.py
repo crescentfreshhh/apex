@@ -2396,14 +2396,39 @@ def create_app(cfg=None):
         d = service.perf_grab(pid)
         j = jobs.running("perf-grab")
         d["running"] = j.as_dict() if j is not None else None
+        q = service.perf_grab_queue()
+        d["queue"] = [x["pid"] for x in q]
         return d
 
     @app.post("/api/performer/{pid}/grab/find")
     def perf_grab_find(pid: str):
-        try:
-            return jobs.start("perf-grab", lambda job: service.run_perf_grab(pid, job=job), args={"pid": pid}).as_dict()
-        except RuntimeError as exc:
-            raise HTTPException(409, str(exc))
+        """Search for her — now, or after the searches already in line (each one
+        leaves a note in Activity when it finishes)."""
+        j = jobs.running("perf-grab")
+        r = service.perf_grab_enqueue(pid, running_pid=(j.args.get("pid") if j is not None else None))
+        if r["start"]:
+            _kick_perf_grab(service, jobs)
+        return {"position": r["position"], "queued": r["queued"]}
+
+    @app.delete("/api/performer/{pid}/grab/find")
+    def perf_grab_unqueue(pid: str):
+        return service.perf_grab_unqueue(pid)
+
+    @app.get("/api/notes")
+    def notes_list():
+        return service.notes()
+
+    @app.post("/api/notes/{note_id}/seen")
+    def notes_seen(note_id: str):
+        return service.note_seen(note_id)
+
+    @app.delete("/api/notes/{note_id}")
+    def notes_dismiss(note_id: str):
+        return service.note_dismiss(note_id)
+
+    @app.delete("/api/notes")
+    def notes_dismiss_all():
+        return service.note_dismiss(None)
 
     @app.post("/api/performer/{pid}/grab")
     def perf_grab_go(pid: str, body: dict = Body(...)):
@@ -3914,6 +3939,41 @@ def _start_scheduler(app, service: Service, jobs: JobManager):
     service._on_change = sched.wake               # the index / the scene list changed
     sched.start()
     app.state._scheduler_stop = sched
+    _resume_perf_grab(service, jobs)              # performers still in line from before a restart
+
+
+def _resume_perf_grab(service: Service, jobs: JobManager) -> None:
+    """Performers still waiting for a search (after a restart or a pause): carry on."""
+    try:
+        q = service.perf_grab_queue()
+        if q and jobs.running("perf-grab") is None:
+            if service.perf_grab_enqueue(q[0]["pid"])["start"]:
+                _kick_perf_grab(service, jobs)
+    except Exception:  # noqa: BLE001 — the next Find starts it
+        pass
+
+
+def _kick_perf_grab(service: Service, jobs: JobManager) -> None:
+    """Start the job that works through the performer-search line. If the last one
+    is still winding down, try again for a minute, then leave it to the next Find."""
+    def start() -> bool:
+        try:
+            jobs.start("perf-grab", lambda job: service.run_perf_grab_queue(job=job), args={"pid": None})
+            return True
+        except RuntimeError:
+            return False
+    if start():
+        return
+
+    def later():
+        import time as _t
+
+        for _ in range(30):
+            _t.sleep(2)
+            if start():
+                return
+        service._pg_drain_failed()
+    threading.Thread(target=later, daemon=True, name="peaks-perf-grab-kick").start()
 
 
 # --- "Pause jobs for an hour" (the top bar's ⏸) ----------------------------------------------
@@ -3948,6 +4008,7 @@ def _restart_held(service: Service, jobs: JobManager) -> list[str]:
     files), else an Embed, else a Fix. The waiting senses then resume in order."""
     todo, jobs.held_restart = list(jobs.held_restart), []
     started = []
+    _resume_perf_grab(service, jobs)              # performer searches pick up where the pause left them
     if "ingest" in todo:
         try:
             jobs.start("ingest", _way_then(jobs, "Ingest", lambda j: service.run_ingest(

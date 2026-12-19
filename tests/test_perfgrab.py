@@ -144,3 +144,101 @@ def test_prowlarr_says_plainly_when_an_indexer_is_paused():
     assert e.value.status == 429
     assert str(e.value) == ("this indexer is paused by Prowlarr until 12/05/2026 18:43:46 after recent failures "
                             "— try again after that")
+
+
+class _Job:
+    def __init__(self):
+        self.args, self.cancelled, self.paused_for, self.progress, self.lines = {}, False, None, {}, []
+
+    def log(self, m):
+        self.lines.append(m)
+
+
+def test_searches_queue_up_and_each_leaves_a_note(svc, monkeypatch):
+    box = _world(svc, monkeypatch)
+    fake = FakeProwlarr([_rel("Vixen.23.05.14.Jane.Doe.Sunset.Dreams.2160p", guid="a4k")])
+    first = svc.perf_grab_enqueue("1")
+    assert first == {"position": 1, "queued": 1, "start": True}
+    again = svc.perf_grab_enqueue("2")
+    assert again["position"] == 2 and again["start"] is False             # in line behind her, one job
+    assert svc.perf_grab_enqueue("1")["queued"] == 2                         # never twice
+    import peaks.web.service as svc_mod
+
+    def run(self, pid, job=None, queued=0, **kw):
+        if pid == "2":
+            raise RuntimeError("Prowlarr is down")
+        return svc_mod.Service.__dict__["_real_run"](self, pid, job=job, box=(box, BOX), client=fake, gap=0, queued=queued)
+    monkeypatch.setattr(svc_mod.Service, "_real_run", svc_mod.Service.run_perf_grab, raising=False)
+    monkeypatch.setattr(svc_mod.Service, "run_perf_grab", run)
+    job = _Job()
+    assert svc.run_perf_grab_queue(job=job) == {"searched": 2, "left": 0}
+    assert svc.perf_grab_queue() == [] and not svc._pg_draining
+    n = svc.notes()
+    assert n["unseen"] == 2 and [x["pid"] for x in n["notes"]] == ["2", "1"]    # newest on top, they stack
+    ok = n["notes"][1]
+    assert ok["name"] == "Jane Doe" and ok["ready"] == 1 and ok["missing"] == 3 and ok["ready_bytes"] > 0
+    assert "Prowlarr is down" in n["notes"][0]["error"]
+    assert svc.note_seen(ok["id"])["unseen"] == 1
+    assert len(svc.note_dismiss(ok["id"])["notes"]) == 1
+    assert svc.note_dismiss(None)["notes"] == []
+    assert svc.perf_grab_enqueue("3")["start"] is True                       # the line was finished: a new job
+
+
+def test_stopping_clears_the_line_but_a_pause_keeps_her_first(svc, monkeypatch):
+    import peaks.web.service as svc_mod
+
+    def run(self, pid, job=None, **kw):
+        job.cancelled = True
+        return {}
+    monkeypatch.setattr(svc_mod.Service, "_perf_info", lambda self, pid: {"name": f"P{pid}"})
+    monkeypatch.setattr(svc_mod.Service, "run_perf_grab", run)
+    for p in ("1", "2"):
+        svc.perf_grab_enqueue(p)
+    job = _Job(); job.paused_for = "your 1-hour pause"
+    svc.run_perf_grab_queue(job=job)
+    assert [x["pid"] for x in svc.perf_grab_queue()] == ["1", "2"] and svc.notes()["notes"] == []
+    svc.perf_grab_enqueue("1")
+    svc.run_perf_grab_queue(job=_Job())
+    assert svc.perf_grab_queue() == []
+
+
+def test_find_while_another_searches_puts_her_in_line(svc, monkeypatch):
+    from test_ingest import _api
+    import peaks.web.app as app_mod
+
+    started = []
+    monkeypatch.setattr(app_mod, "_kick_perf_grab", lambda service, jobs: started.append(1))
+    c = _api(svc, monkeypatch)
+    assert c.post("/api/performer/1/grab/find").json() == {"position": 1, "queued": 1}
+    assert c.post("/api/performer/2/grab/find").json() == {"position": 2, "queued": 2}
+    assert started == [1]                                                    # one job works the line
+    assert c.get("/api/performer/2/grab").json()["queue"] == ["1", "2"]
+    assert c.delete("/api/performer/2/grab/find").json() == {"queued": 1}
+    assert c.get("/api/notes").json() == {"notes": [], "unseen": 0}
+
+
+def test_the_real_job_works_through_the_line(svc, monkeypatch):
+    import time
+
+    import peaks.web.service as svc_mod
+    from test_ingest import _api
+
+    def run(self, pid, job=None, queued=0, **kw):
+        time.sleep(0.2)
+        return {"unlinked": False, "missing": 2, "found": 0}
+    monkeypatch.setattr(svc_mod.Service, "run_perf_grab", run)
+    monkeypatch.setattr(svc_mod.Service, "_perf_info", lambda self, pid: {"name": f"P{pid}"})
+    c = _api(svc, monkeypatch)
+    for p in ("1", "2", "3"):
+        c.post(f"/api/performer/{p}/grab/find")
+    for _ in range(200):
+        if len(c.get("/api/notes").json()["notes"]) == 3:
+            break
+        time.sleep(0.05)
+    assert [n["name"] for n in c.get("/api/notes").json()["notes"]] == ["P3", "P2", "P1"]
+    c.post("/api/performer/4/grab/find")                                     # a new line after it finished
+    for _ in range(200):
+        if len(c.get("/api/notes").json()["notes"]) == 4:
+            break
+        time.sleep(0.05)
+    assert c.get("/api/notes").json()["unseen"] == 4

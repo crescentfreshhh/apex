@@ -40,7 +40,7 @@
     <div class="grp">Taste</div>
     <button class="nav tab" data-view="taste"><span class="ic">✦</span>Taste</button>
     <div class="grp">System</div>
-    <button class="nav tab" data-view="activity"><span class="ic">↻</span>Activity<span class="ct hot" id="nav-ct-jobs" hidden></span></button>
+    <button class="nav tab" data-view="activity"><span class="ic">↻</span>Activity<span class="ct hot" id="nav-ct-jobs" hidden></span><span class="ct note" id="nav-ct-notes" title="Finished searches you haven't opened yet" hidden></span></button>
     <button class="nav tab" data-view="seedbox"><span class="ic">⇣</span>Seedbox<span class="sb-dot" id="nav-sb-dot" hidden></span></button>
     <button class="nav tab" data-view="dashboard"><span class="ic">⚙</span>Settings</button>
     <div class="spacer"></div>
@@ -504,6 +504,9 @@
       <button id="btn-ingest" class="btn pri">⤓ Ingest new files</button>
       <button id="btn-ingest-stop" class="btn danger" hidden>Stop</button></div>
     <div id="crash-card" class="panel crash-card" hidden></div>
+    <div class="panel notes-panel" id="notes-panel" hidden>
+      <div class="row between"><h3>Finished searches</h3><button class="btn sm ghost" id="notes-clear">Clear all</button></div>
+      <div id="notes-list"></div></div>
     <div class="cards" id="stat-cards"></div>
     <div class="panel actlog" id="actlog">
       <div class="row between"><h3>Activity log</h3><span id="actlog-sum" class="dim small"></span></div>
