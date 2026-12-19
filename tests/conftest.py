@@ -41,6 +41,42 @@ def _isolate_measure_state(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_labels(tmp_path, monkeypatch):
+    """ModelingConfig.labels_path defaults to the relative "labels.json"; a test
+    that builds a default Config would read and write the repo-root file (and
+    leak labels between tests). Point every reader of the configured labels
+    path at a per-test temp file whenever that path is relative."""
+    try:
+        import peaks.web.service as svc_mod
+    except ImportError:  # web extras not installed
+        return
+    from peaks import atomic
+    from peaks.labels import LabelStore
+
+    def labels_path(self):
+        p = Path(self.cfg.modeling.labels_path)
+        return p if p.is_absolute() else tmp_path / "labels.json"
+
+    Service = svc_mod.Service
+    monkeypatch.setattr(Service, "_label_store",
+                        lambda self: LabelStore(labels_path(self)))
+    monkeypatch.setattr(Service, "_label_lock",
+                        lambda self: atomic.edit_lock(labels_path(self)))
+    monkeypatch.setattr(Service, "_label_edit",
+                        lambda self: LabelStore.editing(labels_path(self)))
+    # the backup/restore source list reads the path directly too
+    real_parts = Service._part_sources
+
+    def part_sources(self):
+        parts = real_parts(self)
+        if "labels" in parts:
+            parts["labels"] = (labels_path(self), parts["labels"][1])
+        return parts
+
+    monkeypatch.setattr(Service, "_part_sources", part_sources)
+
+
+@pytest.fixture(autouse=True)
 def _reset_tier_state():
     """Retired/draining tiers are process-wide (peaks.tiers); a Service sets them
     from its settings. Start every test with none, so pure tier tests see the
