@@ -53,6 +53,7 @@ from .motion import MotionMixin
 from .faces import FacesMixin
 from .discover import DiscoverMixin
 from .perfgrab import PerfGrabMixin
+from .highlights import HighlightsMixin
 from .timeline import TimelineMixin
 from .criteria import CriteriaMixin
 from .senses_explore import SenseExploreMixin
@@ -75,7 +76,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
               PictureMixin, UpgradesMixin, SeedJobsMixin, OrphansMixin,
               ArbiterMixin, MomentCheckMixin, TrendMixin, ConceptsMixin, ZoomMixin, LabMixin, SettleMixin,
               HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, DiscoverMixin, PerfGrabMixin, TimelineMixin, CriteriaMixin,
-              PickMarkersMixin, HeadsetMixin):
+              PickMarkersMixin, HeadsetMixin, HighlightsMixin):
     @property
     def gpu(self) -> GpuLease:
         """The GPU lease (peaks.gpu): who holds the card, batches, text-search borrows."""

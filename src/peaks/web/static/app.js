@@ -194,7 +194,7 @@ function ptag() { return PROFILE.isDefault() ? undefined : PROFILE.name; }
 
 // --- navigation: sidebar pages, remembered in the URL hash ----------------------
 const VIEWS = ["foryou", "board", "explore", "performers", "studios", "upgrades", "floor", "catalogue", "review", "dupes",
-  "statistics", "lab", "taste", "activity", "seedbox", "dashboard", "perfreview"];
+  "statistics", "lab", "taste", "activity", "seedbox", "dashboard", "perfreview", "highlights"];
 // a video plays only where you can see it: not on a page you've left, not in a hidden
 // pane or the closed scene viewer. Leaving a page pauses its videos, and any play that
 // lands later (metadata loaded, picks arrived, autoplay) on a hidden one is stopped at once.
@@ -217,7 +217,9 @@ function showView(name) {
   document.querySelectorAll(".nav[data-view]").forEach((x) => x.classList.toggle("active", x.dataset.view === name));
   document.querySelectorAll(".tab-b[data-tab-view]").forEach((x) => x.classList.toggle("on", x.dataset.tabView === name));
   $("#tab-more")?.classList.toggle("on", !["foryou", "review", "catalogue"].includes(name));
-  document.querySelectorAll(".view").forEach((x) => x.classList.toggle("active", x.id === name));
+  const sec = name === "highlights" ? "review" : name;          // Highlights plays in the Review player
+  document.querySelectorAll(".view").forEach((x) => x.classList.toggle("active", x.id === sec));
+  $("#review")?.classList.toggle("hl", name === "highlights");
   if (name !== "lab" && typeof sxStop === "function") sxStop();
   pauseHiddenMedia();
   const smart = $("#side-smart"); if (smart) smart.hidden = !["catalogue", "review"].includes(name);
@@ -261,6 +263,7 @@ function go(name) {
     else catSyncUrl();
   }
   if (name === "review") openReview();
+  if (name === "highlights") openHighlights();
   if (name === "dupes") openDupes();
   if (name === "statistics") openStatistics();
   if (name === "taste") openTaste();
@@ -7518,6 +7521,7 @@ function rvApplyQueue(q) {
 }
 // a list you've finished (or that's gone stale) isn't "your queue" any more
 function rvNeedsReload() {
+  if (rv.source === "highlights") return true;                       // back in Review: your queue, not Highlights
   if (rv.source === "catalogue" && rv.items.length) return false;   // your chosen list: never swapped
   if (!rv.items.length || rv.i >= rv.items.length) return true;
   if (rv.items.every((x) => rv.graded.has(x.scene_id))) return true;
@@ -7548,6 +7552,7 @@ async function rvNextQueue() {
   } finally { rv.rolling = false; }
 }
 async function openReview() {
+  hlLeave();
   const ing = await ingestInfo();
   const force = rv.forceIngest; rv.forceIngest = false;
   if (rv.fromCatalogue && cat.items.length) {
@@ -7618,6 +7623,7 @@ function renderReview() {
     });
     return;
   }
+  if (!r && rv.source === "highlights") { v.removeAttribute("src"); v.load(); $("#hl-pivots").hidden = true; return; }
   if (!r) {
     v.removeAttribute("src"); v.load();
     const left = parseInt(($("#nav-ct-review")?.textContent || "0").replace(/\D/g, ""), 10) || 0;
@@ -7643,6 +7649,7 @@ function renderReview() {
   const known = rvPickCache.get(r.scene_id);
   let start = rvBestStart(known && known.list ? known.list : (r.moments || []));
   let pinned = false;                                   // a specific moment asked for: never moved
+  if (r.hl_start != null && !(rv.startAt && rv.startAt.sid === r.scene_id)) { start = +r.hl_start; pinned = true; }
   if (rv.startAt && rv.startAt.sid === r.scene_id) {
     start = rv.startAt.t; rv.startAt = null; pinned = true;
     if (v.dataset.sid === r.scene_id) { v.currentTime = start; v.play().catch(() => {}); }
@@ -7673,6 +7680,7 @@ function renderReview() {
   const nx = rv.items[rv.i + 1]; if (nx) { rvPicksGet(nx.scene_id).catch(() => {}); critPrefetch(nx.scene_id); }   // the next one, ready
   rvSettleBanner(r);
   rvCritRow(r);
+  if (rv.source === "highlights") hlScene(r);
   // grades: current one outlined, the model's pick highlighted
   const cur = r.tier === "rejected" ? "reject" : r.tier;
   const probs = (r.pred || {}).probs || {};
@@ -7748,7 +7756,8 @@ async function rvGrade(grade) {
   };
   rv.graded.add(r.scene_id);
   put(guess);
-  rvMove(1);
+  if (rv.source === "highlights") renderReview();       // watching, not a queue: stay on it
+  else rvMove(1);
   try {
     // answering a Settle question by grading: your grade is the ruling, not asked again
     const fresh = await queueGrade(r.scene_id, grade, "Z", { settle: !!(r.settle && r.settle.kind === "disagree") });
@@ -7765,6 +7774,11 @@ function rvMove(d) {
   if (n < 0) return;
   rv.i = Math.min(n, rv.items.length);
   const morePages = rv.source === "catalogue" && catHasMore();
+  if (rv.source === "highlights" && rv.i >= rv.items.length) {        // the end of this list: stay
+    rv.i = rv.items.length - 1;
+    toast(hl.stack.length ? "End of this list — ← Back, or pick another pivot" : "That's every scene in this list");
+    return;
+  }
   if (rv.i >= rv.items.length && !morePages) {
     if (rv.source === "catalogue") { rvEndOfList(); return; }              // your list: check, then its done screen
     rvNextQueue(); return;                                                 // the plain queue carries on
@@ -7807,6 +7821,7 @@ async function rvMoreFromCatalogue() {
 // leave Review: back to the list you came from, on the scene you were at
 function rvExit() {
   $("#rv-v").pause();
+  if (rv.source === "highlights") { go("foryou"); return; }
   if (rv.source === "catalogue" && cat.loaded) {
     const cur = rv.items[Math.min(rv.i, rv.items.length - 1)];
     const ci = cur ? cat.items.findIndex((x) => x.scene_id === cur.scene_id) : -1;
@@ -7815,6 +7830,102 @@ function rvExit() {
     if (ci >= 0) focusCat(ci);
   } else go("catalogue");
 }
+// --- Highlights: your top-graded flat scenes in the big player, with pivots ---------------
+// Plays in the Review player (←/→ moments, J/K scenes, 1–4 grade, F, M, right-click 👍),
+// fed your Légendaire / Exceptionnelle scenes. A pivot ("more with her", "similar look",
+// "this moment"…) swaps the list for one drawn from them; ← Back returns.
+const HL_NAMES = { legendaire: "Légendaire", exceptionnelle: "Exceptionnelle", both: "Both" };
+const hl = { tiers: (() => { try { return localStorage.getItem("peaks.hl.tiers") || "both"; } catch { return "both"; } })(),
+  shuffle: false, stack: [], saved: null, facetsFor: null, loadedAt: 0 };
+const hlTierParam = () => hl.tiers === "both" ? "legendaire,exceptionnelle" : hl.tiers;
+async function openHighlights() {
+  if (rv.source !== "highlights") {
+    hl.saved = { items: rv.items, i: rv.i, label: rv.label, source: rv.source, note: rv.note, loadedAt: rv.loadedAt };
+    if (hl.items && hl.items.length) {                 // where you left Highlights
+      Object.assign(rv, { items: hl.items, i: hl.i || 0, label: hl.label, source: "highlights", note: "" });
+      hlRender(); renderReview(); return;
+    }
+    return hlLoad();
+  }
+  hlRender(); renderReview();
+}
+function hlLeave() {                                   // back to Review: your queue as it was
+  if (rv.source !== "highlights") return;
+  Object.assign(hl, { items: rv.items, i: rv.i, label: rv.label });
+  $("#hl-bar").hidden = true; $("#hl-pivots").hidden = true; hl.facetsFor = null;
+  const s = hl.saved || { items: [], i: 0, label: "", source: "default", note: "" };
+  Object.assign(rv, { items: s.items, i: s.i, label: s.label, source: s.source, note: s.note || "", loadedAt: s.loadedAt || 0 });
+  $("#review")?.classList.remove("hl");
+}
+async function hlLoad() {
+  $("#rv-title").textContent = "Loading your highlights…";
+  let d;
+  try { d = await api("/api/highlights?" + new URLSearchParams({ tiers: hlTierParam(), ...(hl.shuffle ? { shuffle: "true" } : {}) })); }
+  catch (e) { toast(e.message, true); return; }
+  hl.stack = [];
+  Object.assign(rv, { items: d.items, i: 0, label: `${HL_NAMES[hl.tiers]}${hl.shuffle ? " · shuffled" : ""}`, source: "highlights", note: "" });
+  if (!d.items.length) {
+    $("#rv-empty").innerHTML = `<h2>No ${esc(HL_NAMES[hl.tiers])} flat scenes yet</h2><p class="muted">Grade some scenes ${esc(HL_NAMES.legendaire)} or ${esc(HL_NAMES.exceptionnelle)} and they show up here.</p>`;
+  }
+  hlRender(); renderReview();
+}
+function hlRender() {
+  const bar = $("#hl-bar"); if (!bar) return;
+  bar.hidden = rv.source !== "highlights";
+  bar.querySelectorAll("[data-hlt]").forEach((b) => b.classList.toggle("on", b.dataset.hlt === hl.tiers));
+  $("#hl-shuffle").classList.toggle("on", hl.shuffle);
+  $("#hl-back").hidden = !hl.stack.length;
+  $("#hl-crumbs").innerHTML = hl.stack.length
+    ? hl.stack.map((s, k) => `<a href="#" data-crumb="${k}">${esc(s.label)}</a>`).join(" › ") + ` › <b>${esc(rv.label)}</b>` : "";
+}
+$("#hl-bar")?.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-hlt]");
+  if (t) { hl.tiers = t.dataset.hlt; try { localStorage.setItem("peaks.hl.tiers", hl.tiers); } catch {} hl.facetsFor = null; return hlLoad(); }
+  if (e.target.closest("#hl-shuffle")) { hl.shuffle = !hl.shuffle; return hlLoad(); }
+  if (e.target.closest("#hl-back")) return hlBack();
+  const c = e.target.closest("[data-crumb]");
+  if (c) { e.preventDefault(); const k = +c.dataset.crumb; hl.stack.length = k + 1; hlBack(); }
+});
+function hlBack() {
+  const s = hl.stack.pop(); if (!s) return;
+  Object.assign(rv, { items: s.items, i: s.i, label: s.label });
+  hl.facetsFor = null; hlRender(); renderReview();
+}
+// the pivots for what's on screen (once per scene; "this moment" uses the playhead when clicked)
+async function hlScene(r) {
+  const box = $("#hl-pivots"); if (!box) return;
+  box.hidden = false;
+  if (hl.facetsFor === r.scene_id) return;
+  hl.facetsFor = r.scene_id;
+  box.innerHTML = '<span class="faint small">Finding pivots…</span>';
+  let d;
+  try { d = await api("/api/highlights/facets?" + new URLSearchParams({ scene_id: r.scene_id, tiers: hlTierParam() })); }
+  catch { box.innerHTML = ""; return; }
+  if (hl.facetsFor !== r.scene_id) return;
+  const ic = { performer: "👤", lookalike: "👥", studio: "🏢", look: "🧍", moment: "🎯", body: "🧍", concept: "✦", tag: "" };
+  box.innerHTML = d.chips.length ? `<span class="hl-l faint small">Pivot</span>` + d.chips.map((c, k) =>
+    `<button class="chip hl-chip k-${c.kind}" data-k="${k}">${ic[c.kind] || ""} ${esc(c.label)}${c.n != null ? ` <span class="faint">${c.n}</span>` : ""}</button>`).join("")
+    : '<span class="faint small">Nothing else in your highlights shares this scene\'s performers, studio or tags.</span>';
+  box.onclick = (e) => { const b = e.target.closest("[data-k]"); if (b) hlPivot(d.chips[+b.dataset.k], r); };
+}
+async function hlPivot(c, r) {
+  const v = $("#rv-v");
+  const q = { kind: c.kind, tiers: hlTierParam(), scene_id: r.scene_id, ...(c.value != null ? { value: c.value } : {}) };
+  if (c.kind === "moment") q.t = (v.currentTime || 0).toFixed(2);   // Highlights plays from start=0: the clock is the scene's
+  let d;
+  try { d = await api("/api/highlights/pivot?" + new URLSearchParams(q)); } catch (e) { return toast(e.message, true); }
+  if (!d.items.length) return toast("Nothing in your highlights for that pivot");
+  hl.stack.push({ items: rv.items, i: rv.i, label: rv.label });
+  if (hl.stack.length > 30) hl.stack.shift();
+  Object.assign(rv, { items: d.items, i: 0, label: c.kind === "moment" ? "Like that moment" : c.label });
+  hl.facetsFor = null; hlRender(); renderReview();
+}
+document.addEventListener("keydown", (e) => {          // Backspace: back out of a pivot
+  if (e.key !== "Backspace" || rv.source !== "highlights" || !$("#review")?.classList.contains("active")) return;
+  if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+  if (hl.stack.length) { e.preventDefault(); hlBack(); }
+});
+
 // the picks of a scene, fetched once (the next scene's ahead of time); thumbnails preloaded
 const rvPickCache = new Map();              // sid -> {p: Promise, list: [...] | null}
 function rvPicksGet(sid) {

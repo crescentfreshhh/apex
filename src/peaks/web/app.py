@@ -2438,6 +2438,32 @@ def create_app(cfg=None):
     def perf_grab_unqueue(pid: str):
         return service.perf_grab_unqueue(pid)
 
+    # --- Highlights: your top-graded flat scenes, big, with pivots (read-only) -------------------
+
+    @app.get("/api/highlights")
+    def highlights(tiers: str | None = None, shuffle: bool = False, seed: int | None = None):
+        try:
+            return service.highlights(tiers=tiers, shuffle=shuffle, seed=seed)
+        except Exception as exc:  # noqa: BLE001 — Stash unreachable
+            raise HTTPException(503, f"Couldn't read your library: {exc}")
+
+    @app.get("/api/highlights/facets")
+    def highlights_facets(scene_id: str, t: float | None = None, tiers: str | None = None):
+        try:
+            return service.highlights_facets(scene_id, t=t, tiers=tiers)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+
+    @app.get("/api/highlights/pivot")
+    def highlights_pivot(kind: str, value: str | None = None, scene_id: str | None = None,
+                         t: float | None = None, tiers: str | None = None):
+        try:
+            return service.highlights_pivot(kind, value=value, scene_id=scene_id, t=t, tiers=tiers)
+        except LookupError as exc:
+            raise HTTPException(409, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
     @app.get("/api/notes")
     def notes_list():
         return service.notes()
