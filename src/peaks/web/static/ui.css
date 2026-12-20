@@ -1408,13 +1408,50 @@ body.picks-off .pick-span { display: none !important; }
 .hl-bar .seg button.on, #hl-shuffle.on { background: var(--gold); color: var(--gold-ink); }
 .hl-crumbs { font-size: 13px; color: var(--dim); }
 .hl-crumbs a { color: inherit; }
-.hl-pivots { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 6px; }
-.hl-pivots .hl-l { margin-right: 4px; }
-.hl-chip { cursor: pointer; padding: 5px 11px; border-radius: 999px; font-size: 12.5px; color: var(--fg);
-  background: var(--panel); border: 1px solid var(--line); }
-.hl-chip:hover { border-color: var(--gold); }
-.hl-chip.k-moment, .hl-chip.k-look { border-color: var(--gold); }
 #review.hl .rv-settle, #review.hl #rv-crit, #review.hl .kbdrow, #review.hl .rv-side .card:first-child,
 #review.hl .pick-toggle, #review.hl #rv-keep { display: none !important; }
 #review.hl .rv-grades .g .d { display: none; }
 #review.hl .rv-grades .g { padding-top: 6px; padding-bottom: 6px; }
+/* the player as big as the screen's height allows, pivots as pictures down both sides */
+.hl-stage { display: block; }
+#review.hl.view { max-width: none; }
+#review.hl .rv { grid-template-columns: minmax(0, 1fr); }
+#review.hl .rv-side { display: none; }
+#review.hl .rv-main > * { width: auto; margin-left: 0; margin-right: 0; }
+#review.hl .hl-stage { --ph: calc(100vh - 170px); --rail: clamp(200px, 10vw, 380px);
+  display: grid; gap: 16px; align-items: start; justify-content: center;
+  grid-template-columns: var(--rail) min(calc(100% - 2 * var(--rail) - 32px), calc(var(--ph) * 16 / 9)) var(--rail); }
+#review.hl .rv-player { width: 100%; }
+#review.hl .hl-rail { max-height: var(--ph); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding-right: 2px; }
+#review.hl .hl-rail[hidden] { display: none; }
+#review.hl #hl-grade-slot .rv-grades { grid-template-columns: 1fr 1fr; grid-auto-flow: row; grid-auto-columns: auto; gap: 6px; margin: 0 0 4px; }
+#review.hl #hl-grade-slot .rv-grades .g .nl { display: none; }
+#review.hl #hl-grade-slot .rv-grades .g .ns { display: inline; }
+#review.hl #hl-grade-slot .rv-grades .g { padding: 6px 8px; }
+#review.hl #hl-grade-slot .rv-grades .g-nl { grid-column: 1 / -1; }
+.hl-h { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: var(--dim); margin: 14px 0 7px; }
+.hl-rail > .hl-h:first-child, .hl-piv > .hl-h:first-child { margin-top: 4px; }
+.hl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.hl-grid.g-performer { grid-template-columns: 1fr; }
+.hl-grid.g-performer .hl-tile.face .hl-pic { aspect-ratio: 4 / 3; }
+.hl-grid.g-body { display: flex; flex-wrap: wrap; gap: 6px; }
+.hl-tile { position: relative; display: block; width: 100%; padding: 0; border-radius: 10px; overflow: hidden; cursor: pointer;
+  background: var(--panel); border: 1px solid var(--line); color: var(--fg); text-align: left; font: inherit; }
+.hl-tile:hover, .hl-tile:focus-visible { border-color: var(--gold); }
+.hl-tile .hl-pic { display: block; aspect-ratio: 16 / 9; background: #0b0b0e; }
+.hl-tile.face .hl-pic { aspect-ratio: 3 / 4; }
+.hl-tile .hl-pic img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .25s ease; }
+.hl-tile:hover .hl-pic img { transform: scale(1.04); }
+.hl-cap { position: absolute; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; align-items: end; gap: 6px;
+  padding: 18px 8px 6px; font-size: 12.5px; line-height: 1.25; background: linear-gradient(transparent, rgba(0, 0, 0, .85)); }
+.hl-nm { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.hl-n { flex: none; opacity: .7; font-variant-numeric: tabular-nums; }
+.hl-tile.word { width: auto; padding: 6px 11px; border-radius: 999px; }
+.hl-tile.word .hl-cap { position: static; padding: 0; background: none; }
+.hl-tile.k-moment, .hl-tile.k-look { border-color: rgba(212, 174, 85, .55); }
+@media (max-width: 1400px) {          /* not enough width for side rails: they go under the player */
+  #review.hl .hl-stage { grid-template-columns: minmax(0, 1fr); }
+  #review.hl .rv-player { order: -1; }
+  #review.hl .hl-rail { max-height: none; }
+  .hl-grid, .hl-grid.g-performer { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+}

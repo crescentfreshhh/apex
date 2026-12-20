@@ -366,10 +366,13 @@
           <button class="btn sm ghost" id="hl-shuffle" title="Shuffle the list">🔀 Shuffle</button>
           <button class="btn sm ghost" id="hl-back" hidden title="Back to the list before this pivot (Backspace)">← Back</button>
           <span class="hl-crumbs" id="hl-crumbs"></span></div>
-        <div class="rv-player"><video id="rv-v" playsinline muted></video>
+        <div class="hl-stage">
+          <aside class="hl-rail" id="hl-left" hidden></aside>
+          <div class="rv-player"><video id="rv-v" playsinline muted></video>
           <div class="rv-scrub" id="rv-scrub"><div class="rv-track"><i id="rv-prog"></i></div></div>
           <div class="rv-nopeaks" id="rv-nopeaks" hidden>Not embedded yet — no peaks · <kbd>←</kbd>/<kbd>→</kbd> skip 30 s</div></div>
-        <div class="hl-pivots" id="hl-pivots" hidden></div>
+          <aside class="hl-rail" id="hl-right" hidden><div id="hl-grade-slot"></div><div id="hl-right-body"></div></aside>
+        </div>
         <div class="rv-settle" id="rv-settle" hidden></div>
         <div class="rv-grades" id="rv-grades"></div>
         <div class="crit rv-crit" id="rv-crit"></div>

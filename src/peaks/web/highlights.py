@@ -18,7 +18,10 @@ import numpy as np
 
 POOL_TIERS = ("legendaire", "exceptionnelle")
 RANK_TOP = 40              # a "similar" pivot keeps its closest scenes, not the whole pool reordered
-MAX_ITEMS = 300
+MAX_ITEMS = 2000           # a list plays one at a time: the first few get their moment ticks up front
+STRIP_FIRST = 60
+TAG_SHARE_MAX = 0.4        # a tag on most of the pool says nothing about this scene
+CONCEPT_PCT = 80           # this scene must be in the concept's top fifth of the pool
 CONCEPT_MIN = 0.5
 BODY_TERMS = 4
 # the body / build part of the vocabulary (peaks/vocab.py), for "her body" words
@@ -43,8 +46,8 @@ class HighlightsMixin:
         """Rows as the player wants them: the catalogue row, its stream, its best
         moments (the ticks ←/→ jump between) and, for a pivot, where to start."""
         rows = rows[:MAX_ITEMS]
-        try:
-            moments = self._scene_moment_strips([r["scene_id"] for r in rows])
+        try:          # the rest: the player asks for a scene's picks when it gets there
+            moments = self._scene_moment_strips([r["scene_id"] for r in rows[:STRIP_FIRST]])
         except Exception:  # noqa: BLE001 — no index: the player finds its own
             moments = {}
         out = []
@@ -99,10 +102,10 @@ class HighlightsMixin:
             rows = [r for r in pool if (r.get("studio") or "") == value]
         elif kind == "tag":
             rows = [r for r in pool if value in (r.get("tags") or [])]
-        elif kind == "concept":
+        elif kind == "concept":          # the pool's strongest for it, not everything that clears a bar
             scores = self.concept_scene_scores(value or "")
-            rows = sorted((r for r in pool if scores.get(r["scene_id"], 0) >= CONCEPT_MIN),
-                          key=lambda r: -scores[r["scene_id"]])
+            rows = sorted((r for r in pool if scores.get(r["scene_id"], 0) >= CONCEPT_MIN and r["scene_id"] != sid),
+                          key=lambda r: -scores[r["scene_id"]])[:RANK_TOP]
         elif kind == "look":
             means = self._hl_scene_means()
             me = (means or {}).get(sid)
@@ -136,8 +139,10 @@ class HighlightsMixin:
     # --- the chips for what's on screen ------------------------------------------------------
 
     def highlights_facets(self, scene_id: str, t: float | None = None, tiers: str | None = None) -> dict:
-        """Pivots worth offering for this scene, each with how many pool scenes it
-        gives (filters) — chips that would give nothing are left out."""
+        """Pivots worth offering for this scene, each with a picture: her photo for a
+        performer, a frame for "this moment" / "similar look", else the cover of the
+        first scene it leads to. `side`: "left" (the people), "right" (the rest).
+        Filters say how many pool scenes they give; ones that give nothing are left out."""
         sid = str(scene_id)
         rows = self._catalogue_all()
         me = next((r for r in rows if r["scene_id"] == sid), None)
@@ -146,42 +151,60 @@ class HighlightsMixin:
         pool = self._hl_pool_rows(tiers)
         others = [r for r in pool if r["scene_id"] != sid]
         chips: list[dict] = []
+        cover = lambda x: f"/api/scene/{x}/cover"  # noqa: E731
 
-        def count(pred) -> int:
-            return sum(1 for r in others if pred(r))
+        def first(pred) -> tuple[int, str | None]:
+            n, top = 0, None
+            for r in others:
+                if pred(r):
+                    n += 1
+                    top = top or r["scene_id"]
+            return n, top
+
+        def has(pid):
+            return lambda r: pid in [str(x) for x in r.get("performer_ids") or []]
+
+        def photo(pid, top):
+            return {"thumb": f"/api/performer/{pid}/photo", "fallback": cover(top) if top else None}
 
         names = dict(zip([str(p) for p in me.get("performer_ids") or []], me.get("performers") or []))
         for pid, name in names.items():
-            n = count(lambda r, p=pid: p in [str(x) for x in r.get("performer_ids") or []])
+            n, top = first(has(pid))
             if n:
-                chips.append({"kind": "performer", "value": pid, "label": f"More with {name}", "n": n})
-        stats = self.__dict__.get("_perf_stats_cache")            # look-alikes only when the leaderboard is built
-        if stats is not None:
+                chips.append({"kind": "performer", "value": pid, "label": name, "n": n, "side": "left", **photo(pid, top)})
+        if self.__dict__.get("_perf_stats_cache") is not None:      # look-alikes only when the leaderboard is built
             seen = set(names)
             for pid in list(names)[:2]:
                 try:
-                    sims = self.similar_performers(pid, k=6)
+                    sims = self.similar_performers(pid, k=8)
                 except Exception:  # noqa: BLE001
                     sims = []
-                for s in sims:
-                    if s["id"] in seen:
+                for x in sims:
+                    if x["id"] in seen:
                         continue
-                    n = count(lambda r, p=s["id"]: p in [str(x) for x in r.get("performer_ids") or []])
+                    n, top = first(has(x["id"]))
                     if n:
-                        seen.add(s["id"])
-                        chips.append({"kind": "lookalike", "value": s["id"], "label": f"Looks like her: {s['name']}", "n": n})
-                    if sum(1 for c in chips if c["kind"] == "lookalike") >= 3:
+                        seen.add(x["id"])
+                        chips.append({"kind": "lookalike", "value": x["id"], "label": x["name"], "n": n,
+                                      "side": "left", **photo(x["id"], top)})
+                    if sum(1 for c in chips if c["kind"] == "lookalike") >= 4:
                         break
         if me.get("studio"):
-            n = count(lambda r: r.get("studio") == me["studio"])
+            n, top = first(lambda r: r.get("studio") == me["studio"])
             if n:
-                chips.append({"kind": "studio", "value": me["studio"], "label": me["studio"], "n": n})
-        if self._hl_scene_means() and sid in self._hl_scene_means():
-            chips.append({"kind": "look", "value": None, "label": "Similar look & body", "n": None})
+                chips.append({"kind": "studio", "value": me["studio"], "label": me["studio"], "n": n,
+                              "side": "left", "thumb": cover(top)})
         idx = self._hl_loaded(self._model_name())
-        if idx is not None and idx.sid_key.get(sid):
-            chips.append({"kind": "moment", "value": None, "label": "More like this moment", "n": None})
-        chips += self._hl_body_chips(me)
+        key = idx.sid_key.get(sid) if idx is not None else None
+        frame = f"/api/frame?key={key}&t={float(t or 0):g}" if key else cover(sid)
+        if key:
+            chips.append({"kind": "moment", "value": None, "label": "More like this moment", "n": None,
+                          "side": "right", "thumb": frame})
+        means = self._hl_scene_means()
+        if means and sid in means:
+            chips.append({"kind": "look", "value": None, "label": "Similar look & body", "n": None,
+                          "side": "right", "thumb": cover(sid)})
+        chips += [{**c, "side": "right"} for c in self._hl_body_chips(me)]
         try:
             concepts = [(s, n) for s, n in self.trained_concepts()] + \
                        [(c["slug"], c["name"]) for c in self.sense_concepts("motion") if c.get("trained")]
@@ -192,14 +215,21 @@ class HighlightsMixin:
                 sc = self.concept_scene_scores(slug)
             except Exception:  # noqa: BLE001
                 continue
-            if sc.get(sid, 0) >= CONCEPT_MIN:
-                n = count(lambda r: sc.get(r["scene_id"], 0) >= CONCEPT_MIN)
-                if n:
-                    chips.append({"kind": "concept", "value": slug, "label": name, "n": n})
-        for tag in (me.get("tags") or [])[:20]:
-            n = count(lambda r, g=tag: g in (r.get("tags") or []))
-            if n and sum(1 for c in chips if c["kind"] == "tag") < 6:
-                chips.append({"kind": "tag", "value": tag, "label": f"#{tag}", "n": n})
+            mine = sc.get(sid, 0)
+            vals = [sc[r["scene_id"]] for r in others if r["scene_id"] in sc]
+            if mine < CONCEPT_MIN or not vals or mine < float(np.percentile(vals, CONCEPT_PCT)):
+                continue                                          # not one of this scene's standout qualities
+            best = max((r for r in others if sc.get(r["scene_id"], 0) >= CONCEPT_MIN),
+                       key=lambda r: sc[r["scene_id"]], default=None)
+            if best is not None:
+                chips.append({"kind": "concept", "value": slug, "label": name, "n": None, "side": "right",
+                              "thumb": cover(best["scene_id"])})
+        tags = []
+        for tag in me.get("tags") or []:
+            n, top = first(lambda r, g=tag: g in (r.get("tags") or []))
+            if n and n <= TAG_SHARE_MAX * max(1, len(others)):
+                tags.append({"kind": "tag", "value": tag, "label": tag, "n": n, "side": "right", "thumb": cover(top)})
+        chips += sorted(tags, key=lambda c: c["n"])[:6]               # the most telling first
         return {"scene_id": sid, "chips": chips}
 
     def _hl_body_chips(self, me: dict) -> list[dict]:

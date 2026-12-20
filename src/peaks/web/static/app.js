@@ -7623,7 +7623,7 @@ function renderReview() {
     });
     return;
   }
-  if (!r && rv.source === "highlights") { v.removeAttribute("src"); v.load(); $("#hl-pivots").hidden = true; return; }
+  if (!r && rv.source === "highlights") { v.removeAttribute("src"); v.load(); hlRails(false); return; }
   if (!r) {
     v.removeAttribute("src"); v.load();
     const left = parseInt(($("#nav-ct-review")?.textContent || "0").replace(/\D/g, ""), 10) || 0;
@@ -7852,7 +7852,7 @@ async function openHighlights() {
 function hlLeave() {                                   // back to Review: your queue as it was
   if (rv.source !== "highlights") return;
   Object.assign(hl, { items: rv.items, i: rv.i, label: rv.label });
-  $("#hl-bar").hidden = true; $("#hl-pivots").hidden = true; hl.facetsFor = null;
+  $("#hl-bar").hidden = true; hlRails(false); hl.facetsFor = null;
   const s = hl.saved || { items: [], i: 0, label: "", source: "default", note: "" };
   Object.assign(rv, { items: s.items, i: s.i, label: s.label, source: s.source, note: s.note || "", loadedAt: s.loadedAt || 0 });
   $("#review")?.classList.remove("hl");
@@ -7891,22 +7891,59 @@ function hlBack() {
   Object.assign(rv, { items: s.items, i: s.i, label: s.label });
   hl.facetsFor = null; hlRender(); renderReview();
 }
-// the pivots for what's on screen (once per scene; "this moment" uses the playhead when clicked)
+// the pivots for what's on screen, as pictures down both sides of the player: the people
+// on the left (her, look-alikes, the studio), the rest on the right under a compact grade
+// box (this moment, similar look, her body, your concepts, tags), then what's up next
+function hlRails(on) {
+  $("#hl-left").hidden = !on; $("#hl-right").hidden = !on;
+  const g = $("#rv-grades"); if (!g) return;
+  if (on && g.parentElement.id !== "hl-grade-slot") $("#hl-grade-slot").append(g);
+  if (!on && g.parentElement.id === "hl-grade-slot") $("#rv-settle").after(g);
+}
+const HL_SECTIONS = { performer: "In this scene", lookalike: "Looks like her", studio: "Studio", moment: "More like this",
+  look: "More like this", body: "Her body", concept: "Your concepts", tag: "Tags" };
+function hlTile(c, k) {
+  const pic = c.thumb ? `<img src="${esc(c.thumb)}" alt="" loading="lazy" onerror="${c.fallback ? `if(this.dataset.f){this.remove()}else{this.dataset.f=1;this.src='${esc(c.fallback)}'}` : "this.remove()"}" />` : "";
+  const shape = c.kind === "performer" || c.kind === "lookalike" ? "face" : c.kind === "body" ? "word" : "wide";
+  return `<button class="hl-tile ${shape} k-${c.kind}" data-k="${k}" title="${esc(c.label)}${c.n != null ? ` — ${c.n} more` : ""}">
+      ${shape === "word" ? "" : `<span class="hl-pic">${pic}</span>`}
+      <span class="hl-cap"><span class="hl-nm">${esc(c.label)}</span>${c.n != null ? `<span class="hl-n">${c.n.toLocaleString()}</span>` : ""}</span></button>`;
+}
+function hlGroup(chips, all) {
+  const out = []; let cur = null;
+  for (const c of chips) {
+    const sec = HL_SECTIONS[c.kind] || "";
+    if (sec !== cur) { if (cur !== null) out.push("</div>"); out.push(`<h4 class="hl-h">${esc(sec)}</h4><div class="hl-grid g-${c.kind}">`); cur = sec; }
+    out.push(hlTile(c, all.indexOf(c)));
+  }
+  if (cur !== null) out.push("</div>");
+  return out.join("");
+}
+function hlUpNext() {
+  return rv.items.slice(rv.i + 1, rv.i + 5).map((x, k) => `<button class="hl-tile wide" data-j="${rv.i + 1 + k}" title="${esc(x.title)}">
+      <span class="hl-pic"><img src="/api/scene/${encodeURIComponent(x.scene_id)}/cover" alt="" loading="lazy" onerror="this.remove()" /></span>
+      <span class="hl-cap"><span class="hl-nm">${esc(x.title)}</span></span></button>`).join("");
+}
 async function hlScene(r) {
-  const box = $("#hl-pivots"); if (!box) return;
-  box.hidden = false;
-  if (hl.facetsFor === r.scene_id) return;
+  hlRails(true);
+  const L = $("#hl-left"), R = $("#hl-right-body");
+  const next = () => { const n = hlUpNext(); return n ? `<h4 class="hl-h">Up next</h4><div class="hl-grid g-next">${n}</div>` : ""; };
+  if (hl.facetsFor === r.scene_id) { R.querySelector(".hl-next-wrap").innerHTML = next(); return; }
   hl.facetsFor = r.scene_id;
-  box.innerHTML = '<span class="faint small">Finding pivots…</span>';
+  L.innerHTML = '<span class="faint small">Finding pivots…</span>';
+  R.innerHTML = `<div class="hl-piv"></div><div class="hl-next-wrap">${next()}</div>`;
   let d;
-  try { d = await api("/api/highlights/facets?" + new URLSearchParams({ scene_id: r.scene_id, tiers: hlTierParam() })); }
-  catch { box.innerHTML = ""; return; }
+  try { d = await api("/api/highlights/facets?" + new URLSearchParams({ scene_id: r.scene_id, tiers: hlTierParam(), t: String(rv.start || 0) })); }
+  catch { L.innerHTML = ""; return; }
   if (hl.facetsFor !== r.scene_id) return;
-  const ic = { performer: "👤", lookalike: "👥", studio: "🏢", look: "🧍", moment: "🎯", body: "🧍", concept: "✦", tag: "" };
-  box.innerHTML = d.chips.length ? `<span class="hl-l faint small">Pivot</span>` + d.chips.map((c, k) =>
-    `<button class="chip hl-chip k-${c.kind}" data-k="${k}">${ic[c.kind] || ""} ${esc(c.label)}${c.n != null ? ` <span class="faint">${c.n}</span>` : ""}</button>`).join("")
-    : '<span class="faint small">Nothing else in your highlights shares this scene\'s performers, studio or tags.</span>';
-  box.onclick = (e) => { const b = e.target.closest("[data-k]"); if (b) hlPivot(d.chips[+b.dataset.k], r); };
+  const left = d.chips.filter((c) => c.side === "left"), right = d.chips.filter((c) => c.side !== "left");
+  L.innerHTML = left.length ? hlGroup(left, d.chips) : '<p class="faint small">Nobody else in this scene is in your highlights.</p>';
+  R.querySelector(".hl-piv").innerHTML = hlGroup(right, d.chips);
+  const click = (e) => {
+    const j = e.target.closest("[data-j]"); if (j) { rv.i = +j.dataset.j; renderReview(); return; }
+    const b = e.target.closest("[data-k]"); if (b) hlPivot(d.chips[+b.dataset.k], r);
+  };
+  L.onclick = click; R.onclick = click;
 }
 async function hlPivot(c, r) {
   const v = $("#rv-v");

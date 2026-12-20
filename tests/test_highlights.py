@@ -116,6 +116,9 @@ def test_facets_offer_only_pivots_that_give_something(svc, monkeypatch):
     assert ("studio", "Vixen") in chips and chips[("studio", "Vixen")]["n"] == 1   # scene 3
     assert chips[("tag", "Blowjob")]["n"] == 1 and chips[("tag", "Outdoor")]["n"] == 1
     assert ("moment", None) in chips
+    assert chips[("performer", "p1")]["side"] == "left" and chips[("performer", "p1")]["thumb"] == "/api/performer/p1/photo"
+    assert chips[("tag", "Blowjob")]["thumb"] == "/api/scene/3/cover"                      # where the pivot leads
+    assert chips[("moment", None)]["side"] == "right" and chips[("moment", None)]["thumb"].startswith("/api/frame?key=k1")
     assert not any(k == "performer" and v == "p3" for k, v in chips)
     solo = {c["kind"] for c in svc.highlights_facets("7")["chips"]}
     assert "performer" not in solo and "studio" not in solo               # nothing else of hers / Blacked
@@ -130,3 +133,22 @@ def test_the_routes(svc, monkeypatch):
     assert c.get("/api/highlights/pivot", params={"kind": "moment", "scene_id": "1", "t": 3}).status_code == 409
     assert c.get("/api/highlights/pivot", params={"kind": "bogus"}).status_code == 400
     assert c.get("/api/highlights/facets", params={"scene_id": "999"}).status_code == 404
+
+
+def test_a_tag_on_most_of_the_pool_isnt_offered(svc, stash):
+    for sid in ("2", "3", "7"):
+        stash.s[sid]["tags"] = ["HD"]
+    stash.s["1"]["tags"] = ["HD", "Outdoor"]
+    stash.s["2"]["tags"] = ["HD", "Outdoor"]
+    svc._catalogue_all(refresh=True)
+    tags = [c["value"] for c in svc.highlights_facets("1")["chips"] if c["kind"] == "tag"]
+    assert tags == ["Outdoor"]                                                            # HD is on all of them
+
+
+def test_a_big_pool_isnt_cut_to_a_few_hundred(svc, stash):
+    for i in range(100, 500):
+        stash.s[str(i)] = {**_sc(EXC, [("p9", "Zoe")]), "rating100": 100, "o_counter": 17,
+                           "tag_ids": [], "organized": False, "fingerprint": f"fp{i}"}
+    svc._catalogue_all(refresh=True)
+    d = svc.highlights()
+    assert d["total"] == 404 and len(d["items"]) == 404
