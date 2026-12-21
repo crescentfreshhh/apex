@@ -7847,7 +7847,8 @@ const HL_NAMES = { legendaire: "Légendaire", exceptionnelle: "Exceptionnelle", 
 const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } };
 const hl = { tiers: (() => { try { return localStorage.getItem("peaks.hl.tiers") || "both"; } catch { return "both"; } })(),
-  shuffle: false, stack: [], saved: null, facetsFor: null, facetCache: new Map(), seen: null };
+  order: lsGet("peaks.hl.order", "mixed"), stack: [], saved: null, facetsFor: null, facetCache: new Map(), seen: null };
+const HL_ORDER = { mixed: "mixed", best: "best first", random: "random" };
 const hlTierParam = () => hl.tiers === "both" ? "legendaire,exceptionnelle" : hl.tiers;
 // the sections, and where they sit unless you've moved them
 const HL_SECS = { people: "In this scene", lookalike: "Looks like her", studio: "Studio", grade: "Grade",
@@ -7886,6 +7887,7 @@ function hlSaveTrail() {
 async function hlRestoreTrail() {
   const t = lsGet("peaks.hl.trail", null);
   if (!t || t.tiers !== hl.tiers || !t.cur || !t.cur.ids || !t.cur.ids.length) return false;
+  if (!(t.stack || []).length && hl.order !== "best") return false;   // the plain list: a fresh deal each time
   let d;
   try { d = await api("/api/highlights?" + new URLSearchParams({ tiers: hlTierParam() })); } catch { return false; }
   const by = new Map(d.items.map((x) => [x.scene_id, x]));
@@ -7922,10 +7924,10 @@ function hlLeave() {                                   // back to Review: your q
 async function hlLoad() {
   $("#rv-title").textContent = "Loading your highlights…";
   let d;
-  try { d = await api("/api/highlights?" + new URLSearchParams({ tiers: hlTierParam(), ...(hl.shuffle ? { shuffle: "true" } : {}) })); }
+  try { d = await api("/api/highlights?" + new URLSearchParams({ tiers: hlTierParam(), order: hl.order })); }
   catch (e) { toast(e.message, true); return; }
   hl.stack = [];
-  Object.assign(rv, { items: d.items, i: 0, label: `${HL_NAMES[hl.tiers]}${hl.shuffle ? " · shuffled" : ""}`, source: "highlights", note: "" });
+  Object.assign(rv, { items: d.items, i: 0, label: `${HL_NAMES[hl.tiers]} · ${HL_ORDER[hl.order]}`, source: "highlights", note: "" });
   if (!d.items.length) {
     $("#rv-empty").innerHTML = `<h2>No ${esc(HL_NAMES[hl.tiers])} flat scenes yet</h2><p class="muted">Grade some scenes ${esc(HL_NAMES.legendaire)} or ${esc(HL_NAMES.exceptionnelle)} and they show up here.</p>`;
   }
@@ -7935,7 +7937,7 @@ function hlRender() {
   const bar = $("#hl-bar"); if (!bar) return;
   bar.hidden = rv.source !== "highlights";
   bar.querySelectorAll("[data-hlt]").forEach((b) => b.classList.toggle("on", b.dataset.hlt === hl.tiers));
-  $("#hl-shuffle").classList.toggle("on", hl.shuffle);
+  bar.querySelectorAll("[data-hlo]").forEach((b) => b.classList.toggle("on", b.dataset.hlo === hl.order));
   $("#hl-back").hidden = !hl.stack.length;
   $("#hl-crumbs").innerHTML = hl.stack.length
     ? hl.stack.map((s, k) => `<a href="#" data-crumb="${k}">${esc(s.label)}</a>`).join(" › ") + ` › <b>${esc(rv.label)}</b>` : "";
@@ -7944,7 +7946,8 @@ function hlRender() {
 $("#hl-bar")?.addEventListener("click", (e) => {
   const t = e.target.closest("[data-hlt]");
   if (t) { hl.tiers = t.dataset.hlt; try { localStorage.setItem("peaks.hl.tiers", hl.tiers); } catch {} hl.facetsFor = null; hl.facetCache.clear(); return hlLoad(); }
-  if (e.target.closest("#hl-shuffle")) { hl.shuffle = !hl.shuffle; return hlLoad(); }
+  const o = e.target.closest("[data-hlo]");
+  if (o) { hl.order = o.dataset.hlo; lsSet("peaks.hl.order", hl.order); return hlLoad(); }   // Mixed again: a new mix
   if (e.target.closest("#hl-back")) return hlBack();
   if (e.target.closest("#hl-reset")) { lsSet("peaks.hl.layout", null); hlBuildRails(true); hl.facetsFor = null; return renderReview(); }
   const c = e.target.closest("[data-crumb]");

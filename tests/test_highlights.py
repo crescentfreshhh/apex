@@ -203,3 +203,17 @@ def test_her_best_moments_play_one_after_another(svc, monkeypatch):
     svc._index = {}
     with pytest.raises(LookupError):
         svc.highlights_pivot("her_best", "p1")
+
+
+def test_the_list_is_dealt_afresh_but_still_favours_your_best(svc, stash):
+    for i in range(100, 160):
+        stash.s[str(i)] = {**_sc(EXC, [("p9", "Zoe")]), "tag_ids": [], "organized": False, "fingerprint": f"fp{i}"}
+    svc._catalogue_all(refresh=True)
+    best = _ids(svc.highlights(order="best"))
+    assert best == _ids(svc.highlights(order="best"))                         # "Best first": always the same
+    deals = [_ids(svc.highlights(seed=s)) for s in range(30)]                  # the default: mixed
+    assert len({tuple(d[:5]) for d in deals}) > 20                             # a different start almost every time
+    top, bottom = set(best[:16]), set(best[-16:])
+    firsts = [x for d in deals for x in d[:8]]
+    assert sum(x in top for x in firsts) > sum(x in bottom for x in firsts)    # …and your best come up early more often
+    assert sorted(_ids(svc.highlights(order="random", seed=1))) == sorted(best)

@@ -2446,9 +2446,10 @@ def create_app(cfg=None):
     # --- Highlights: your top-graded flat scenes, big, with pivots (read-only) -------------------
 
     @app.get("/api/highlights")
-    def highlights(tiers: str | None = None, shuffle: bool = False, seed: int | None = None):
+    def highlights(tiers: str | None = None, shuffle: bool = False, seed: int | None = None,
+                   order: str = Query("mixed", pattern="^(mixed|best|random)$")):
         try:
-            return service.highlights(tiers=tiers, shuffle=shuffle, seed=seed)
+            return service.highlights(tiers=tiers, shuffle=shuffle, seed=seed, order=order)
         except Exception as exc:  # noqa: BLE001 — Stash unreachable
             raise HTTPException(503, f"Couldn't read your library: {exc}")
 

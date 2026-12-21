@@ -68,21 +68,32 @@ class HighlightsMixin:
                         "hl_start": (starts or {}).get(sid)})
         return out
 
-    def highlights(self, tiers: str | None = None, shuffle: bool = False, seed: int | None = None) -> dict:
+    def highlights(self, tiers: str | None = None, shuffle: bool = False, seed: int | None = None,
+                   order: str = "mixed") -> dict:
+        """The pool, in `order`: "mixed" (default — a new deal each time, your best
+        scenes more likely early), "best" (best moment first, always the same) or
+        "random". `shuffle` is the old name for "random"."""
+        import random
+
         rows = self._hl_pool_rows(tiers)
+        order = "random" if shuffle else (order if order in ("mixed", "best", "random") else "mixed")
+        rng = random.Random(seed if seed is not None else time.time_ns())
         try:
             sig = self._scene_signals_soon(self._catalogue_all())
         except Exception:  # noqa: BLE001
             sig = {}
-        if shuffle:
-            import random
-
+        best = sorted(rows, key=lambda r: (-((sig.get(r["scene_id"]) or {}).get("best") or 0.0),
+                                           -_date_key(r.get("date"))))
+        if order == "best":
+            rows = best
+        elif order == "random":
             rows = rows[:]
-            random.Random(seed if seed is not None else time.time()).shuffle(rows)
-        else:   # the best moment first (your taste model), newest as the tie-break
-            rows = sorted(rows, key=lambda r: (-((sig.get(r["scene_id"]) or {}).get("best") or 0.0),
-                                               -_date_key(r.get("date"))))
-        return {"items": self._hl_items(rows), "total": len(rows), "tiers": list(self._hl_tiers(tiers))}
+            rng.shuffle(rows)
+        else:      # weighted shuffle: the top of "best" weighs 1, the bottom 0.2 (u ** (1 / w), highest first)
+            n = max(1, len(best))
+            keys = [rng.random() ** (1.0 / (1.0 - 0.8 * k / n)) for k in range(len(best))]
+            rows = [r for _, r in sorted(zip(keys, best), key=lambda kr: -kr[0])]
+        return {"items": self._hl_items(rows), "total": len(rows), "tiers": list(self._hl_tiers(tiers)), "order": order}
 
     # --- what's in memory (a pivot never loads it) ------------------------------------------
 
