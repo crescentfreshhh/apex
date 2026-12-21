@@ -41,3 +41,24 @@ def test_a_pool_busy_too_long_leaves_a_report(tmp_path, monkeypatch):
     assert name and "every request worker" in (tmp_path / "hangs" / name).read_text()
     forensics._hang.update(limiter=_Lim(3, 80), full_since=None, last_dump=-1e9, beat=time.monotonic())
     assert forensics.check_hang() is None                             # healthy: nothing written
+
+
+def test_a_slow_log_write_never_holds_up_a_request(monkeypatch):
+    gate = threading.Event()
+
+    class Stuck:
+        def write(self, s):
+            gate.wait(5)                                   # the disk / docker log pipe stalls
+
+        def flush(self):
+            pass
+    monkeypatch.setitem(forensics._state, "fh", Stuck())
+    monkeypatch.setattr(forensics.sys, "stderr", Stuck())
+    try:
+        t0 = time.monotonic()
+        for _ in range(20):
+            forensics.note_duration("GET", "/api/scene/1/picks", 5.0)   # each one "slow"
+        forensics.perf_summary()
+        assert time.monotonic() - t0 < 0.5
+    finally:
+        gate.set()

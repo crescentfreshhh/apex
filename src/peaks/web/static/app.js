@@ -78,6 +78,14 @@ async function rawApi(path, opts) {
   }
   return r.headers.get("content-type")?.includes("json") ? r.json() : r;
 }
+// the player's background asks (a scene's moments, its pivots, the next batch): give up
+// after a while so a request the server is slow on never keeps one of the browser's few
+// connections to Peaks — with all of them held, every other page waits
+function apiSoon(path, ms = 15000) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  return api(path, { signal: ctl.signal }).finally(() => clearTimeout(t));
+}
 const api = async (path, opts) => {
   const method = ((opts && opts.method) || "GET").toUpperCase();
   if (method === "GET" && !(opts && opts.body)) {
@@ -3898,7 +3906,7 @@ function rvCritRow(r) {
 const critTapAt = {};
 async function critFetch(sid) {
   const asked = Date.now();
-  const c = await api(`/api/scene/${encodeURIComponent(sid)}/criteria`);
+  const c = await apiSoon(`/api/scene/${encodeURIComponent(sid)}/criteria`);
   if ((critTapAt[sid] || 0) >= asked) return null;
   critState[sid] = { ...(critState[sid] || {}), ...c };
   return critState[sid];
@@ -8165,7 +8173,7 @@ function hlFacets(sid, part) {
   const key = `${hlTierParam()}|${sid}|${part}`;
   let p = hl.facetCache.get(key);
   if (!p) {
-    p = api("/api/highlights/facets?" + new URLSearchParams({ scene_id: sid, tiers: hlTierParam(), part, t: String(rv.start || 0) }));
+    p = apiSoon("/api/highlights/facets?" + new URLSearchParams({ scene_id: sid, tiers: hlTierParam(), part, t: String(rv.start || 0) }));
     p.catch(() => hl.facetCache.delete(key));
     hl.facetCache.set(key, p);
     if (hl.facetCache.size > 120) hl.facetCache.delete(hl.facetCache.keys().next().value);
@@ -8186,7 +8194,7 @@ async function hlEnsure(from) {
   for (let k = from + 60; k < list.length && ids.length < 200; k++) if (list[k].stub && !busy.has(list[k].scene_id) && !ids.includes(list[k].scene_id)) ids.push(list[k].scene_id);
   ids.forEach((id) => busy.add(id));
   try {
-    const d = await api("/api/highlights/items?ids=" + encodeURIComponent(ids.join(",")));
+    const d = await apiSoon("/api/highlights/items?ids=" + encodeURIComponent(ids.join(",")));
     const by = new Map(d.items.map((x) => [x.scene_id, x]));
     list.forEach((x, k) => { if (x.stub && by.has(x.scene_id)) list[k] = { ...by.get(x.scene_id), hl_start: x.hl_start }; });
   } catch { /* the next look tries again */ }
@@ -8350,7 +8358,7 @@ function rvPicksGet(sid) {
   let e = rvPickCache.get(sid);
   if (!e) {
     e = { list: null };
-    e.p = api(`/api/scene/${encodeURIComponent(sid)}/picks`).then((ps) => {
+    e.p = apiSoon(`/api/scene/${encodeURIComponent(sid)}/picks`).then((ps) => {
       e.list = ps;
       for (const p of [...ps].sort((a, b) => (+b.score || 0) - (+a.score || 0)).slice(0, 3)) if (p.thumb) lanePrefetch(p.thumb);
       return ps;

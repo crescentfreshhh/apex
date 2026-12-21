@@ -47,6 +47,33 @@ def _write(line: str, echo: bool = True) -> None:
             pass
 
 
+# lines written from inside a request (the event loop) go through this queue to one
+# writer thread: a slow disk or a backed-up docker log pipe must never stall the loop
+_outq: "queue.Queue[str] | None" = None
+_tlock = threading.Lock()          # the per-route timings — never held across any I/O
+
+
+def _write_later(line: str) -> None:
+    global _outq
+    import queue
+
+    if _outq is None:
+        _outq = queue.Queue(maxsize=5000)
+
+        def drain():
+            while True:
+                ln = _outq.get()
+                try:
+                    _write(ln)
+                except Exception:  # noqa: BLE001 — logging never takes anything down
+                    pass
+        threading.Thread(target=drain, daemon=True, name="peaks-log-writer").start()
+    try:
+        _outq.put_nowait(line)
+    except Exception:  # noqa: BLE001 — full: drop the line rather than wait
+        pass
+
+
 def _trim(path: Path) -> None:
     """Keep crash.log to its last KEEP_LINES lines."""
     try:
@@ -123,9 +150,9 @@ def note_duration(method: str, path: str, secs: float, route: str | None = None,
     for the Speed panel."""
     if secs >= SLOW_SEC:
         part = f" (Stash {stash:.1f}s over {stash_calls} call{'s' if stash_calls != 1 else ''})" if stash_calls else ""
-        _write(f"{_stamp()} [slow] {secs:.1f}s {method} {path}{part}")
+        _write_later(f"{_stamp()} [slow] {secs:.1f}s {method} {path}{part}")
     key = f"{method} {route or path}"
-    with _state["lock"]:
+    with _tlock:
         q = _timings.get(key)
         if q is None:
             q = _timings[key] = deque(maxlen=TIMING_KEEP)
@@ -139,7 +166,7 @@ _timings: dict = {}
 def perf_summary(since: float | None = None) -> list[dict]:
     """Per route: count, median, 95th percentile, max and the last time (ms),
     slowest first — over the kept timings (newer than `since`, if given)."""
-    with _state["lock"]:
+    with _tlock:
         items = [(k, [x for x in q if since is None or x[0] >= since]) for k, q in _timings.items()]
     out = []
     for k, xs in items:
@@ -164,12 +191,12 @@ class busy:
         self.name = name
 
     def __enter__(self):
-        with _state["lock"]:
+        with _tlock:
             _state["busy"][self.name] += 1
         return self
 
     def __exit__(self, *exc):
-        with _state["lock"]:
+        with _tlock:
             _state["busy"][self.name] -= 1
             if _state["busy"][self.name] <= 0:
                 del _state["busy"][self.name]

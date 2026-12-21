@@ -509,6 +509,11 @@ def test_slow_requests_are_logged(tmp_path):
     try:
         forensics.note_duration("GET", "/api/performer/best", 0.4)
         forensics.note_duration("GET", "/api/performer/best", 12.34)
+        import time as _t
+        for _ in range(100):                     # written by the log writer thread, a moment later
+            if lines:
+                break
+            _t.sleep(0.02)
     finally:
         forensics._write = orig
     assert len(lines) == 1 and "[slow] 12.3s GET /api/performer/best" in lines[0]

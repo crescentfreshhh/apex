@@ -1000,9 +1000,36 @@ def create_app(cfg=None):
 
         feed = LiveFeed(service, jobs)
 
+        import anyio
+
+        busy = {"on": False}
+
+        async def tick(full=False):
+            """The feed reads the jobs and the warm-up state — off the event loop, and given
+            up on after 2 s (skipped this round) so a busy lock elsewhere never stalls it."""
+            if busy["on"]:
+                return {}
+            busy["on"] = True
+
+            def run():
+                try:
+                    return feed.tick(full=full)
+                finally:
+                    busy["on"] = False
+            try:
+                kw = {"abandon_on_cancel": True}
+                with anyio.move_on_after(2.0):
+                    try:
+                        return await anyio.to_thread.run_sync(run, **kw)
+                    except TypeError:                       # an older anyio
+                        return await anyio.to_thread.run_sync(run, cancellable=True)
+            except Exception:  # noqa: BLE001
+                busy["on"] = False
+            return {}
+
         async def gen():
             yield "retry: 3000\n\n"
-            for ch, data in feed.tick(full=True).items():
+            for ch, data in (await tick(full=True)).items():
                 yield _sse(ch, data)
             if once:
                 return
@@ -1011,7 +1038,7 @@ def create_app(cfg=None):
                 await asyncio.sleep(LiveFeed.TICK)
                 if await request.is_disconnected():
                     return
-                out = feed.tick()
+                out = await tick()
                 for ch, data in out.items():
                     yield _sse(ch, data)
                 quiet = 0.0 if out else quiet + LiveFeed.TICK

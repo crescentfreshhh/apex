@@ -3139,22 +3139,34 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
 
     _SCORE_CHUNK = 8192   # rows per scoring work unit
 
-    def _taste_proba_all(self, clf, idx) -> np.ndarray:
-        """Taste probability for every indexed row, in bounded chunks spread over
-        a few worker threads (numpy releases the GIL, so a library pass isn't
-        pinned to one core by single-threaded BLAS)."""
+    def _taste_proba_all(self, clf, idx, spans: list[tuple[int, int]] | None = None,
+                         out: np.ndarray | None = None) -> np.ndarray:
+        """Taste probability for every indexed row — or only the rows of `spans`
+        (whole scenes: the new ones after an embed), written into `out` — in bounded
+        chunks spread over a few worker threads (numpy releases the GIL, so a library
+        pass isn't pinned to one core by single-threaded BLAS)."""
         import os
         from concurrent.futures import ThreadPoolExecutor
 
         from ..classifier import with_context
 
         w = int(getattr(clf, "context", 0) or 0)
-        out = np.zeros(idx.size, dtype=np.float32)
+        out = np.zeros(idx.size, dtype=np.float32) if out is None else out
         # work units: contiguous row ranges (≈8k rows), whole scenes when context
         # is on (a frame's window must not reach into the next scene)
         units: list[list[tuple[int, int]]] = []
         step = self._SCORE_CHUNK
-        if not w:
+        if spans is not None:
+            cur, n = [], 0
+            for s, e in sorted(spans):
+                cur.append((s, e))
+                n += e - s
+                if n >= step:
+                    units.append(cur)
+                    cur, n = [], 0
+            if cur:
+                units.append(cur)
+        elif not w:
             units = [[(s, min(idx.size, s + step))] for s in range(0, idx.size, step)]
         else:
             cur, n = [], 0
@@ -3627,8 +3639,12 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         if cached is not None and meta is not None:
             rsig = self._rows_sig(idx)
             if meta["rows_sig"] != rsig:           # new embeds: re-align, refresh later
-                cached = (self._remap_scores(cached[0], meta["key_rows"], idx), cached[1])
-                meta = {**meta, "rows_sig": rsig, "key_rows": dict(idx._key_rows), "stale": True}
+                # scenes still waiting from an earlier remap stay waiting (their zeros carry over)
+                missing = set(meta.get("missing") or ()) if meta.get("stale") and meta.get("missing") is not None else set()
+                full = meta.get("stale") and meta.get("missing") is None   # a full pass was already owed
+                cached = (self._remap_scores(cached[0], meta["key_rows"], idx, missing), cached[1])
+                meta = {**meta, "rows_sig": rsig, "key_rows": dict(idx._key_rows), "stale": True,
+                        "missing": None if full else missing}
                 self._board_score_cache[ckey] = cached
                 meta_all[ckey] = meta
             if meta.get("stale") or meta["model_sig"] != msig:
@@ -3636,7 +3652,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             return cached
         if cached is not None:
             return cached
-        if not wait and msig is not None:
+        if not wait:                       # a page: never stand in line for a library pass
             self._refresh_scores_bg(model, profile)
             return None, "pending"
         # one computation at a time: the post-train warm-up and a request asking at
@@ -3646,6 +3662,39 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             if cached is not None:
                 return cached
             return self._compute_taste_scores(model, profile, ckey)
+
+    INCREMENTAL_MAX = 0.25       # more than this share of the library new: the full pass is simpler
+
+    def _rescore_new_only(self, model: str, profile: str, ckey) -> bool:
+        """After new embeds with the same taste model: score only the scenes that
+        weren't scored before (the rest were carried over to their new rows) —
+        seconds instead of a pass over every frame. False when a full pass is due
+        (a new model, nothing to build on, or most of the library is new)."""
+        meta = self.__dict__.setdefault("_score_meta", {}).get(ckey)
+        cached = self._board_score_cache.get(ckey)
+        if not meta or cached is None or not meta.get("stale") or meta.get("missing") is None:
+            return False
+        idx = self.index(model)
+        msig = self._model_sig(profile, model)
+        if msig is None or meta.get("model_sig") != msig or cached[0].shape[0] != idx.size:
+            return False
+        spans = [idx._key_rows[k] for k in meta["missing"] if k in idx._key_rows]
+        rows = sum(e - a for a, e in spans)
+        if rows > self.INCREMENTAL_MAX * max(1, idx.size):
+            return False
+        scores = np.array(cached[0], dtype=np.float32, copy=True)
+        if spans:
+            clf = self._taste_model(profile, model)
+            if clf is None:
+                return False
+            self._taste_proba_all(clf, idx, spans=spans, out=scores)
+        out = (scores, cached[1])
+        new_meta = {"model_sig": msig, "rows_sig": self._rows_sig(idx), "key_rows": dict(idx._key_rows),
+                    "stale": False, "missing": None}
+        self._board_score_cache[ckey] = out
+        self.__dict__["_score_meta"][ckey] = new_meta
+        self._save_scores(profile, model, scores, new_meta)
+        return True
 
     def _compute_taste_scores(self, model: str, profile: str, ckey):
         idx = self.index(model)
@@ -3696,15 +3745,21 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         return cached
 
     @staticmethod
-    def _remap_scores(old: np.ndarray, old_rows: dict, idx) -> np.ndarray:
+    def _remap_scores(old: np.ndarray, old_rows: dict, idx, missing: set | None = None) -> np.ndarray:
         """Carry scores over to a rebuilt index (rows move when scenes are added):
-        each scene's slice is copied to its new position; brand-new scenes score 0
-        until the background pass reaches them."""
+        each scene's slice is copied to its new position; brand-new (or changed)
+        scenes score 0 until the background pass reaches them — their keys go into
+        `missing` (which may already hold scenes still waiting from before), so that
+        pass can score just those."""
         out = np.zeros(idx.size, dtype=np.float32)
         for key, (s, e) in idx._key_rows.items():
             prev = old_rows.get(key)
             if prev and (prev[1] - prev[0]) == (e - s) and prev[1] <= old.shape[0]:
                 out[s:e] = old[prev[0]:prev[1]]
+            elif missing is not None and e > s:
+                missing.add(key)
+        if missing is not None:
+            missing.intersection_update(idx._key_rows)            # scenes gone since: nothing to score
         return out
 
     def _scores_path(self, profile: str, model: str):
@@ -3759,7 +3814,8 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             try:
                 with self.__dict__.setdefault("_score_lock", threading.Lock()), \
                         forensics.busy("taste-rescore"):
-                    self._compute_taste_scores(model, profile, ckey)
+                    if not self._rescore_new_only(model, profile, ckey):
+                        self._compute_taste_scores(model, profile, ckey)
                 self._board_universe_cache.clear()     # derived from the scores
                 self._peak_index_cache = None
                 self._scene_seg_cache = None
@@ -3769,6 +3825,22 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 running.discard(ckey)
 
         threading.Thread(target=run, daemon=True, name="peaks-taste-rescore").start()
+
+    PAGE_SCORE_WAIT = 8.0
+
+    def _taste_scores_soon(self, model: str, profile: str | None = None, timeout: float | None = None):
+        """For a page that's built from the scores (the board, the statistics peaks):
+        wait a few seconds at most for them, never for a whole library pass — then
+        (None, "pending") and the page shows what's ready."""
+        import time as _t
+
+        timeout = self.PAGE_SCORE_WAIT if timeout is None else timeout
+        end = _t.monotonic() + timeout
+        while True:
+            out = self._taste_scores(model, profile=profile, wait=False)
+            if out[0] is not None or out[1] != "pending" or _t.monotonic() >= end:
+                return out
+            _t.sleep(0.25)
 
     def _board_universe(self, model: str, per_scene: int, profile: str | None = None):
         """Every scene's best taste-moment (plus up to `per_scene-1` more), ordered
@@ -3780,7 +3852,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         cached = self._board_universe_cache.get(key)
         if cached is not None:
             return cached
-        scores, scored_by = self._taste_scores(model, profile=profile)
+        scores, scored_by = self._taste_scores_soon(model, profile=profile)
         if scores is None:
             return None, []
         idx = self.index(model)
@@ -4478,7 +4550,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         sc = self.cfg.scoring
         segments: dict[str, list] = {}
         if sc.normalize in ("", "none"):
-            ts, by = self._taste_scores(model) if source == "taste model" else (None, None)
+            ts, by = self._taste_scores_soon(model) if source == "taste model" else (None, None)
             if ts is not None and by == "classifier":
                 flat = ts   # same scores the board uses (context-aware, cached)
             else:
@@ -6215,14 +6287,14 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             return {}          # memory was high when Stash's scan started: don't pull the index back in
         try:
             model = self._model_name()
-            idx = self.index(model)
+            idx = self.index_if_loaded(model)     # a page never loads (or waits for) the index
         except Exception:  # noqa: BLE001 — no index yet → cards show covers only
             return {}
-        if idx.size == 0:
+        if idx is None or idx.size == 0:
             return {}
         sid_key = idx.sid_key
-        try:
-            scores, _ = self._taste_scores(model)
+        try:   # never waits: while the scores are being worked out, moments are spread evenly
+            scores, _ = self._taste_scores(model, wait=False)
         except Exception:  # noqa: BLE001
             scores = None
         out: dict[str, list[dict]] = {}
