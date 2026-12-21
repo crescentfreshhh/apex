@@ -48,8 +48,9 @@ def decode_audio(path: str, sr: int, ffmpeg: str = "ffmpeg", block: float = 10.0
 def _blocks(path, sr, ffmpeg, block, hop):
     cmd = [ffmpeg, "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"]
     try:
-        from .sampling import lower_priority
+        from .sampling import decoder_wait, lower_priority
 
+        decoder_wait()
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         lower_priority(proc.pid)
     except FileNotFoundError as exc:

@@ -121,6 +121,65 @@ def parse_showinfo_times(stderr_text: str) -> list[float]:
 
 
 
+# --- one decode at a time while you watch ------------------------------------------------
+# Every decoder a job starts registers here (lower_priority). While a Peaks player is
+# playing (set_watching), a job waits before starting another decoder if one is already
+# running — the running ones finish normally (none is paused mid-file), so the jobs keep
+# moving, one file at a time, and the disks are left mostly to the player.
+_DEC = {"pids": set(), "pending": [], "until": 0.0, "cv": threading.Condition()}
+
+
+def set_watching(until: float) -> None:
+    with _DEC["cv"]:
+        _DEC["until"] = until
+        _DEC["cv"].notify_all()
+
+
+def _watching() -> bool:
+    import time
+
+    return time.time() < _DEC["until"]
+
+
+def _decoders_alive() -> int:
+    import os
+
+    alive = set()
+    for pid in _DEC["pids"]:
+        try:
+            with open(f"/proc/{pid}/stat") as fh:
+                if fh.read().split(") ", 1)[1][:1] != "Z":
+                    alive.add(pid)
+        except (OSError, IndexError):
+            if not os.path.exists("/proc"):        # no /proc (not Linux): trust the set
+                alive.add(pid)
+    _DEC["pids"] = alive
+    return len(alive)
+
+
+def decoder_wait(max_wait: float = 1800.0) -> None:
+    """Before starting a decoder: while you're watching, wait for the running one."""
+    import time
+
+    if not _watching():
+        return
+    t0 = time.time()
+    with _DEC["cv"]:
+        while _watching() and time.time() - t0 < max_wait:
+            _DEC["pending"] = [t for t in _DEC["pending"] if time.time() - t < 15]
+            if not _decoders_alive() and not _DEC["pending"]:
+                break
+            _DEC["cv"].wait(1.0)
+        _DEC["pending"].append(time.time())       # ours: the next one waits for it to start and finish
+
+
+def _registered(pid: int) -> None:
+    with _DEC["cv"]:
+        _DEC["pids"].add(pid)
+        if _DEC["pending"]:
+            _DEC["pending"].pop(0)
+
+
 def background_priority() -> None:
     """preexec_fn for the decoders background jobs spawn (ingest, Hearing,
     Motion): low CPU priority and idle-class disk I/O, so the web server —
@@ -145,7 +204,9 @@ def background_priority() -> None:
 def lower_priority(pid: int) -> None:
     """The same as background_priority, done from the parent once the decoder has
     started: no code runs in the forked child (preexec_fn isn't safe in a
-    threaded server — a child can deadlock before it ever execs)."""
+    threaded server — a child can deadlock before it ever execs). Every job
+    decoder comes through here, so it's also where the watch-time gate counts them."""
+    _registered(pid)
     import os
     import platform
 
@@ -166,6 +227,7 @@ def lower_priority(pid: int) -> None:
 def run_low(cmd: list, timeout: float | None = None, text: bool = False) -> subprocess.CompletedProcess:
     """subprocess.run(..., capture_output, check) at background priority, killed
     after `timeout` seconds so a hung decoder can't hold a job forever."""
+    decoder_wait()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=text)
     lower_priority(proc.pid)
     try:
@@ -662,6 +724,7 @@ class FrameSampler:
                   int(getattr(self, "decode_threads", 0) or 0), self._is_vr(path)),
         )
         try:
+            decoder_wait()
             proc.start()
             lower_priority(proc.pid)        # like every decoder a job starts: you come first
             proc.join(self.scene_timeout if self.scene_timeout else None)
@@ -727,6 +790,7 @@ class FrameSampler:
             "-",
         ]
         try:
+            decoder_wait()
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             lower_priority(proc.pid)
         except FileNotFoundError as exc:
@@ -803,6 +867,7 @@ class FrameSampler:
             "-",
         ]
         try:
+            decoder_wait()
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             lower_priority(proc.pid)
         except FileNotFoundError as exc:

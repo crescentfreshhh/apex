@@ -262,7 +262,10 @@ class SeedJobsMixin:
     WATCH_GRACE = 45.0
 
     def note_watching(self) -> dict:
+        from ..sampling import set_watching
+
         self._watching_until = time.time() + self.WATCH_GRACE
+        set_watching(self._watching_until)           # the jobs' video decoders: one at a time
         self._sj_ease_all()
         return {"easing": bool(self.__dict__.get("_sj_pids"))}
 
