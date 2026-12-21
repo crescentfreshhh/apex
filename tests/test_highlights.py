@@ -154,6 +154,11 @@ def test_a_big_pool_isnt_cut_to_a_few_hundred(svc, stash):
     svc._catalogue_all(refresh=True)
     d = svc.highlights()
     assert d["total"] == 404 and len(d["items"]) == 404
+    full = [x for x in d["items"] if not x.get("stub")]
+    assert len(full) == 200 and all("title" in x and x["stream"] for x in full)   # details for the first ones
+    rest = [x["scene_id"] for x in d["items"] if x.get("stub")]
+    got = svc.highlights_details(rest[:150])["items"]
+    assert [x["scene_id"] for x in got] == rest[:150] and all(x["stream"] for x in got)   # the next batch
 
 
 def test_quick_pivots_come_at_once_and_slow_ones_wait_for_the_warm(svc, monkeypatch):

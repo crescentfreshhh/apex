@@ -7643,6 +7643,11 @@ async function rvMergeFresh() {
 }
 function renderReview() {
   const r = rv.items[rv.i];
+  if (r && r.stub && rv.source === "highlights") {          // its details are still on the way
+    $("#rv-title").textContent = "Loading…";
+    hlEnsure(rv.i).then(() => { if (rv.items[rv.i] && !rv.items[rv.i].stub) renderReview(); });
+    return;
+  }
   $("#rv").hidden = !r; $("#rv-empty").hidden = !!r;
   const v = $("#rv-v");
   if (!r && rv.source === "catalogue" && rv.items.length && !pr.active) {
@@ -7766,7 +7771,7 @@ function renderReview() {
     <span>Path</span><span class="faint path" title="${esc(r.path)}">${esc(r.path)}</span>`;
   $("#rv-queue").innerHTML = rv.items.slice(rv.i + 1, rv.i + 7).map((x, k) => `<div class="qi" data-j="${rv.i + 1 + k}">
       <div class="pic"><img data-lsrc="/api/scene/${encodeURIComponent(x.scene_id)}/cover" onerror="this.style.opacity=.1" /></div>
-      <div><b>${esc(x.title)}</b><span class="muted">${esc(x.performers.slice(0, 2).join(", "))}${x.pred ? " · " + esc(W.confidence(x.pred.conf).toLowerCase()) + " " + esc(className(x.pred.tier)) : ""}</span></div></div>`).join("")
+      <div><b>${esc(x.title || "…")}</b><span class="muted">${esc((x.performers || []).slice(0, 2).join(", "))}${x.pred ? " · " + esc(W.confidence(x.pred.conf).toLowerCase()) + " " + esc(className(x.pred.tier)) : ""}</span></div></div>`).join("")
     || '<span class="faint">Last one in this list.</span>';
 }
 // a suggestion to answer: the scene has one, or you're working an answerable list
@@ -8091,9 +8096,9 @@ function hlFill(chips, all, kinds) {                   // each section gets its 
 function hlUpNext() {
   const sec = $("#hl-sec-next"); if (!sec) return;
   const list = rv.items.slice(rv.i + 1, rv.i + 5);
-  sec.querySelector(".hl-grid").innerHTML = list.map((x, k) => `<button class="hl-tile wide" data-j="${rv.i + 1 + k}" title="${esc(x.title)}"
-      data-preview="${esc(x.stream)}"><span class="hl-pic"><img src="/api/scene/${encodeURIComponent(x.scene_id)}/cover" alt="" loading="lazy" onerror="this.remove()" /></span>
-      <span class="hl-cap"><span class="hl-nm">${esc(x.title)}</span></span></button>`).join("");
+  sec.querySelector(".hl-grid").innerHTML = list.map((x, k) => `<button class="hl-tile wide" data-j="${rv.i + 1 + k}" title="${esc(x.title || "")}"
+      ${x.stream ? `data-preview="${esc(x.stream)}"` : ""}><span class="hl-pic"><img src="/api/scene/${encodeURIComponent(x.scene_id)}/cover" alt="" loading="lazy" onerror="this.remove()" /></span>
+      <span class="hl-cap"><span class="hl-nm">${esc(x.title || "")}</span></span></button>`).join("");
   sec.hidden = !list.length;
 }
 // a scene's pivots: the quick ones at once, the slow ones (concepts, body words) as they're ready
@@ -8109,8 +8114,28 @@ function hlFacets(sid, part) {
   return p;
 }
 const HL_QUICK = ["people", "lookalike", "studio", "more", "tag"], HL_SLOW = ["body", "concept"];
+// a long list comes as ids: the details of the next scenes are fetched as you get near them
+const hlFetching = new WeakMap();                        // list → Set of ids in flight
+async function hlEnsure(from) {
+  const list = rv.items;
+  const want = [];
+  for (let k = from; k < Math.min(list.length, from + 60) && want.length < 200; k++) if (list[k].stub) want.push(list[k].scene_id);
+  if (!want.length) return;
+  const busy = hlFetching.get(list) || new Set(); hlFetching.set(list, busy);
+  const ids = [...new Set(want)].filter((id) => !busy.has(id));
+  if (!ids.length) { await new Promise((ok) => setTimeout(ok, 400)); return; }
+  for (let k = from + 60; k < list.length && ids.length < 200; k++) if (list[k].stub && !busy.has(list[k].scene_id) && !ids.includes(list[k].scene_id)) ids.push(list[k].scene_id);
+  ids.forEach((id) => busy.add(id));
+  try {
+    const d = await api("/api/highlights/items?ids=" + encodeURIComponent(ids.join(",")));
+    const by = new Map(d.items.map((x) => [x.scene_id, x]));
+    list.forEach((x, k) => { if (x.stub && by.has(x.scene_id)) list[k] = { ...by.get(x.scene_id), hl_start: x.hl_start }; });
+  } catch { /* the next look tries again */ }
+  finally { ids.forEach((id) => busy.delete(id)); }
+}
 async function hlScene(r) {
   hlRails(true);
+  if (rv.items.slice(rv.i + 1, rv.i + 31).some((x) => x.stub)) hlEnsure(rv.i + 1).then(hlUpNext);
   hlUpNext();
   if (hl.facetsFor === r.scene_id) return;
   hl.facetsFor = r.scene_id;
@@ -8352,10 +8377,10 @@ function rvNavButtons() {
   const prev = rv.items[rv.i - 1], next = rv.items[rv.i + 1];
   const p = $("#rv-prev"), n = $("#rv-next"); if (!p || !n) return;
   p.disabled = !prev;
-  $("#rv-prev-t").textContent = prev ? prev.title : "";
-  $("#rv-next-t").textContent = next ? next.title : (rv.source === "highlights" ? "end of this list" : "");
-  p.title = prev ? `Previous scene (K): ${prev.title}` : "This is the first scene";
-  n.title = next ? `Next scene (J): ${next.title}` : "Next scene (J)";
+  $("#rv-prev-t").textContent = prev ? (prev.title || "…") : "";
+  $("#rv-next-t").textContent = next ? (next.title || "…") : (rv.source === "highlights" ? "end of this list" : "");
+  p.title = prev ? `Previous scene (K): ${prev.title || ""}` : "This is the first scene";
+  n.title = next ? `Next scene (J): ${next.title || ""}` : "Next scene (J)";
 }
 $("#rv-prev")?.addEventListener("click", (e) => { e.stopPropagation(); rvMove(-1); });
 $("#rv-next")?.addEventListener("click", (e) => { e.stopPropagation(); rvMove(1); });

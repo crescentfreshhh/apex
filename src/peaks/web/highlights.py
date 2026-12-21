@@ -28,8 +28,9 @@ import numpy as np
 
 POOL_TIERS = ("legendaire", "exceptionnelle")
 RANK_TOP = 40              # a "similar" pivot keeps its closest scenes, not the whole pool reordered
-MAX_ITEMS = 2000           # a list plays one at a time: the first few get their moment ticks up front
-STRIP_FIRST = 60
+FULL_FIRST = 200           # the whole list comes as ids; only these first come with their details —
+STRIP_FIRST = 60           # the page fetches the rest in batches as you get near them (no cap on the pool)
+ITEMS_BATCH = 200
 TAG_SHARE_MAX = 0.4        # a tag on most of the pool says nothing about this scene
 CONCEPT_PCT = 80           # this scene must be in the concept's top fifth of the pool
 CONCEPT_MIN = 0.5
@@ -56,17 +57,25 @@ class HighlightsMixin:
     def _hl_items(self, rows: list[dict], starts: dict | None = None) -> list[dict]:
         """Rows as the player wants them: the catalogue row, its stream, its best
         moments (the ticks ←/→ jump between) and, for a pivot, where to start."""
-        rows = rows[:MAX_ITEMS]
         try:          # the rest: the player asks for a scene's picks when it gets there
             moments = self._scene_moment_strips([r["scene_id"] for r in rows[:STRIP_FIRST]])
         except Exception:  # noqa: BLE001 — no index: the player finds its own
             moments = {}
         out = []
-        for r in rows:
+        for k, r in enumerate(rows):
             sid = r["scene_id"]
-            out.append({**r, "moments": moments.get(sid, []), "stream": self.stream_url(sid, start=0),
-                        "hl_start": (starts or {}).get(sid)})
+            start = (starts or {}).get(sid)
+            if k >= FULL_FIRST:                   # just where it is in the list: details on the way
+                out.append({"scene_id": sid, "hl_start": start, "stub": True})
+                continue
+            out.append({**r, "moments": moments.get(sid, []), "stream": self.stream_url(sid, start=0), "hl_start": start})
         return out
+
+    def highlights_details(self, ids: list[str]) -> dict:
+        """The details of these scenes (the page's next batch), in the order asked."""
+        by = {r["scene_id"]: r for r in self._catalogue_all()}
+        rows = [by[str(i)] for i in ids[:ITEMS_BATCH] if str(i) in by]
+        return {"items": self._hl_items(rows)}
 
     def highlights(self, tiers: str | None = None, shuffle: bool = False, seed: int | None = None,
                    order: str = "mixed") -> dict:
@@ -314,7 +323,7 @@ class HighlightsMixin:
 
     def _hl_moment_items(self, items: list[dict]) -> list[dict]:
         """A list of moments (a scene can come back with another moment)."""
-        return [{**x, "moments": [], "stream": self.stream_url(x["scene_id"], start=0)} for x in items[:MAX_ITEMS]]
+        return [{**x, "moments": [], "stream": self.stream_url(x["scene_id"], start=0)} for x in items]
 
     # --- the pivots for what's on screen -----------------------------------------------------
 

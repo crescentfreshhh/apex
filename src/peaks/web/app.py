@@ -2513,6 +2513,11 @@ def create_app(cfg=None):
         except Exception as exc:  # noqa: BLE001 — Stash unreachable
             raise HTTPException(503, f"Couldn't read your library: {exc}")
 
+    @app.get("/api/highlights/items")
+    def highlights_items(ids: str):
+        """The next batch of a Highlights list's scenes, with their details."""
+        return service.highlights_details([i for i in ids.split(",") if i][:200])
+
     @app.get("/api/highlights/facets")
     def highlights_facets(scene_id: str, t: float | None = None, tiers: str | None = None,
                           part: str = Query("all", pattern="^(all|quick|slow)$")):
