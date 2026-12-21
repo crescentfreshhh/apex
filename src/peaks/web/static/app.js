@@ -232,7 +232,7 @@ const areaLast = {};
 try { Object.assign(areaLast, JSON.parse(localStorage.getItem("peaks.areaLast") || "{}")); } catch { /* fresh */ }
 function showArea(area) {
   document.querySelectorAll(".area[data-area]").forEach((x) => x.classList.toggle("active", x.dataset.area === area));
-  document.querySelectorAll("#subtabs .nav[data-area]").forEach((x) => { x.hidden = x.dataset.area !== area; });
+  document.querySelectorAll("#subtabs .nav[data-area], #subtabs .subact[data-area]").forEach((x) => { x.hidden = x.dataset.area !== area; });
 }
 // an area's badge: what's waiting in its pages (reviews, duplicates, floor, upgrades, jobs…)
 function areaBadges() {
@@ -5087,6 +5087,7 @@ $("#btn-foryou-board")?.addEventListener("click", () => {
 });
 $("#btn-foryou-radio")?.addEventListener("click", () => startRadio());
 $("#wg-radio")?.addEventListener("click", () => startRadio());
+$("#btn-del-rejects")?.addEventListener("click", () => openDeleteDialog(null));   // its own preview + confirm
 
 // --- Taste Picker: a random-frame collage you tap to build your taste --------
 let pickItems = [], selectedPicks = new Set();
@@ -5728,6 +5729,8 @@ function drawSidebar(d) {
     const set = (id, v) => { const el = $(id); if (el) el.textContent = v ? (+v).toLocaleString() : ""; };
     set("#nav-ct-cat", d.total);
     set("#nav-ct-review", d.counts.unreviewed);
+    const rj = $("#btn-del-rejects");
+    if (rj) { const n = d.counts.rejected || 0; $("#nav-ct-rej").textContent = n ? n.toLocaleString() : ""; rj.classList.toggle("none", !n); }
     set("#tab-ct-review", d.counts.unreviewed);
     if (d.dupes != null) setDupeCount(d.dupes);
     const un = $("#nav-ct-upg"); if (un) { un.hidden = !d.upgrades; un.textContent = d.upgrades || ""; }

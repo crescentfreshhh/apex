@@ -1596,3 +1596,11 @@ body.picks-off .pick-span { display: none !important; }
 .wg b { display: block; font-size: 15px; }
 .wg small { color: var(--dim); font-size: 12.5px; }
 @media (max-width: 860px) { .watch-go { grid-template-columns: 1fr; gap: 8px; } .wg { padding: 10px 14px; } }
+/* an action among the tabs (Curate → Delete rejects): a button, not a page */
+.subtabs .subact { align-self: center; margin-left: 10px; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap;
+  padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(224,96,77,.55); background: none; color: var(--rej);
+  font-size: 13px; cursor: pointer; }
+.subtabs .subact:hover { background: rgba(224,96,77,.12); }
+.subtabs .subact[hidden] { display: none; }
+.subtabs .subact .ct { color: var(--rej); font-variant-numeric: tabular-nums; }
+.subtabs .subact.none { opacity: .45; }
