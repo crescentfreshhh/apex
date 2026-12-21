@@ -140,6 +140,7 @@ class JobManager:
         self._hlock = threading.Lock()       # the history file — never held with _lock
         self._seq = 0
         self.on_finish: Callable[[Job], None] | None = None   # e.g. hand GPU memory back
+        self.on_start: Callable[[Job], None] | None = None    # e.g. the start-up timeline
         self.stopped_until: dict[str, float] = {}   # kind → no automatic start before this (you stopped it)
         # "Pause jobs for an hour": nothing starts on its own before this; the library
         # jobs the pause stopped (ingest / embed / fix) are started again after it
@@ -208,6 +209,11 @@ class JobManager:
             self._by_kind[kind] = job.id
             self._prune_locked()
 
+        if self.on_start is not None:
+            try:
+                self.on_start(job)
+            except Exception:  # noqa: BLE001 — a listener never stops a job
+                pass
         try:
             from ..health import proc_io
 

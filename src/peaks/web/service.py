@@ -2309,9 +2309,18 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
 
         t0 = _t.time()
 
+        from . import startup
+
+        last = {"stage": None, "t": _t.time()}
+
         def say(stage: str, frac: float) -> None:
             if job is not None:
                 job.progress = {"stage": stage, "pct": round(frac, 3)}
+            head = stage.split(" · ")[0]                 # "Loading embeddings · 1,200 / 6,000" → one entry
+            if head != last["stage"]:
+                if last["stage"]:
+                    startup.note("stage", last["stage"], dur=_t.time() - last["t"])
+                last.update(stage=head, t=_t.time())
 
         if getattr(self, "_ingest_stash_busy", False):
             return {"skipped": "ingest running"}
@@ -2343,6 +2352,9 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 self._tier_predictions(rows)
         except Exception:  # noqa: BLE001
             pass
+        if last["stage"]:
+            startup.note("stage", last["stage"], dur=_t.time() - last["t"])
+        startup.note("stage", "Library loaded", dur=_t.time() - t0)
         return {"scenes": len(rows), "frames": idx.size, "seconds": round(_t.time() - t0, 1)}
 
     def _patch_index_paths(self, model: str, moved: dict) -> None:
@@ -4402,6 +4414,9 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             })
         rows.sort(key=lambda r: r["moments"], reverse=True)
         self._perf_stats_cache = rows
+        self._perf_stats_from_disk = False
+        threading.Thread(target=self._perf_stats_disk_save, args=(rows,), daemon=True,
+                         name="peaks-perf-stats-save").start()
         self._perf_centroids = centroids
         self._perf_rows_by_id = {r["id"]: r for r in rows}
         # her embedded scene ids, for the Statistics tab's per-performer peak counts
@@ -6902,6 +6917,14 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             cached = getattr(self, "_tier_preds", None)
             return cached[1] if cached else {}
         cached = getattr(self, "_tier_preds", None)
+        if cached is None or cached[0][0] == "disk":       # a restart: the kept predictions, if still true
+            sig = self._preds_disk_sig(rows, st)
+            if cached is not None and sig is not None and cached[0][1] == sig:
+                return cached[1]
+            got = self._preds_disk_load(sig) if cached is None and sig is not None else None
+            if got is not None:
+                self._tier_preds = cached = (("disk", sig), got)
+                return got
         loaded = self.__dict__.get("_index")
         if cached is not None and loaded is not None and self._model_name() not in loaded:
             # the index isn't in memory (a restart, a memory purge): the last results stand —
@@ -6982,7 +7005,75 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             if sid in preds and train_class(by_id[sid]["tier"]):
                 preds[sid] = {k: v for k, v in summ.items() if k not in ("fold", "graded")}
         self._tier_preds = (key, preds)
+        sig = self._preds_disk_sig(rows, st)
+        if sig is not None:
+            threading.Thread(target=self._preds_disk_save, args=(sig, preds), daemon=True,
+                             name="peaks-preds-save").start()
         return preds
+
+    # --- the Review queue's predictions, kept on disk across restarts --------------------
+
+    def _preds_disk_path(self):
+        return self._state_dir() / "tier_predictions.json.gz"
+
+    def _preds_disk_sig(self, rows: list[dict], st: dict) -> str | None:
+        """What the predictions were made from: the tier model file, the index's saved
+        snapshot, the scenes (grades, quality, who), the picture scores. None when any
+        of it can't be told — then nothing is kept or reused."""
+        import hashlib
+        import os
+
+        from .. import index_snapshot as snap
+        from ..cache import EmbeddingCache
+
+        memo_key = (id(rows), len(rows), self.__dict__.get("_cat_edit_seq", 0), id(st.get("model")))
+        memo = self.__dict__.get("_preds_sig_memo")
+        if memo is not None and memo[0] == memo_key:
+            return memo[1]
+        try:
+            m = os.stat(self._tier_model_path())
+            man = snap.snap_dir(EmbeddingCache(self.cfg.embedding.cache_dir), self._model_name()) / "manifest.json"
+            i = os.stat(man)
+            h = hashlib.sha1(repr((m.st_size, m.st_mtime_ns, i.st_size, i.st_mtime_ns, self._model_name())).encode())
+            for r in rows:
+                q = r.get("quality") or {}
+                h.update(repr((r["scene_id"], r.get("tier"), r.get("vr"), r.get("no_learn"), q.get("res"), q.get("mbps"),
+                               tuple(r.get("performer_ids") or ()), r.get("studio"))).encode())
+            try:
+                pics = self._picture_entries()
+                h.update(repr(len(pics)).encode())
+            except Exception:  # noqa: BLE001
+                pass
+            sig = h.hexdigest()
+        except Exception:  # noqa: BLE001 — can't tell what they were made from: nothing kept or reused
+            sig = None
+        self._preds_sig_memo = (memo_key, sig)
+        return sig
+
+    def _preds_disk_save(self, sig: str, preds: dict) -> None:
+        import gzip
+        import json
+
+        from .. import atomic
+
+        p = self._preds_disk_path()
+        try:
+            with self.__dict__.setdefault("_preds_save_lk", threading.Lock()):
+                with atomic.temp_for(p) as tmp, gzip.open(tmp, "wt", encoding="utf-8", compresslevel=3) as fh:
+                    json.dump({"sig": sig, "preds": preds}, fh, default=float)
+        except (OSError, TypeError, ValueError):
+            pass
+
+    def _preds_disk_load(self, sig: str) -> dict | None:
+        import gzip
+        import json
+
+        try:
+            with gzip.open(self._preds_disk_path(), "rt", encoding="utf-8") as fh:
+                d = json.load(fh)
+        except (OSError, ValueError, EOFError):
+            return None
+        return d.get("preds") if d.get("sig") == sig else None
 
     def _who_records(self, rows: list[dict]):
         """A WhoEncoder over every graded scene (plus remembered rejects that

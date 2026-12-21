@@ -131,18 +131,43 @@ class PerformersMixin:
             return cached
         with self.__dict__.setdefault("_perf_stats_gate", threading.Lock()):
             if self.__dict__.get("_perf_stats_building"):
-                return None
+                return self.__dict__.get("_perf_stats_kept")
             self._perf_stats_building = True
+            kept = self._perf_stats_disk_load()        # after a restart: the last leaderboard, while it rebuilds
+            self._perf_stats_kept = kept
 
         def run():
             try:
-                self.performer_stats()
+                self.performer_stats(rebuild=True)
             except Exception:  # noqa: BLE001 — Stash down: the directory works without it
                 pass
             finally:
                 self._perf_stats_building = False
         threading.Thread(target=run, daemon=True, name="peaks-perf-stats").start()
-        return None
+        return kept
+
+    def _perf_stats_disk_path(self) -> Path:
+        return self._state_dir() / "performer_stats.json.gz"
+
+    def _perf_stats_disk_save(self, rows: list[dict]) -> None:
+        from .. import atomic
+
+        p = self._perf_stats_disk_path()
+        try:
+            with atomic.temp_for(p) as tmp, gzip.open(tmp, "wt", encoding="utf-8", compresslevel=3) as fh:
+                json.dump({"ts": time.time(), "rows": rows}, fh, default=lambda o: o.item() if hasattr(o, "item") else str(o))
+        except (OSError, TypeError, ValueError):
+            pass
+
+    def _perf_stats_disk_load(self) -> list[dict] | None:
+        try:
+            with gzip.open(self._perf_stats_disk_path(), "rt", encoding="utf-8") as fh:
+                d = json.load(fh)
+        except (OSError, ValueError, EOFError):
+            return None
+        if time.time() - float(d.get("ts") or 0) > 7 * 86400:
+            return None
+        return d.get("rows")
 
     def performer_directory(self) -> dict:
         """Every performer, merged with what Peaks knows about her: moments and

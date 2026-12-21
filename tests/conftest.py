@@ -20,6 +20,7 @@ def _isolate_settings(tmp_path, monkeypatch):
     # no minute-by-minute scheduler thread per app: dozens pile up across the
     # suite and their work lands in other tests' timing / memory measurements
     monkeypatch.setenv("PEAKS_SCHEDULER", "0")
+    monkeypatch.setenv("PEAKS_QUIET_START_MIN", "0")  # a just-built test app starts its jobs at once
 
 
 @pytest.fixture(autouse=True)

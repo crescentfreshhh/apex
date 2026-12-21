@@ -479,7 +479,9 @@ function speedWeekHTML(w) {
 }
 async function loadSpeed() {
   let d, w = null;
-  try { [d, w] = await Promise.all([api("/api/perf?minutes=30"), api("/api/perf/report").catch(() => null)]); } catch { return; }
+  let su = null;
+  try { [d, w, su] = await Promise.all([api("/api/perf?minutes=30"), api("/api/perf/report").catch(() => null),
+    api("/api/perf/startup").catch(() => null)]); } catch { return; }
   const slow = d.routes.filter((r) => r.p95_ms >= 1000);
   const sum = $("#speed-sum");
   if (sum) sum.textContent = (slow.length ? `${slow.length} slow route${slow.length > 1 ? "s" : ""}` : "all quick") +
@@ -500,7 +502,27 @@ async function loadSpeed() {
       <b>${p.level}</b> · freed ${p.freed_mb} MB (${(p.rss_before_mb / 1024).toFixed(1)} → ${(p.rss_after_mb / 1024).toFixed(1)} GB)
       ${p.dropped.length ? "· " + esc(p.dropped.join("; ")) : ""}</li>`).join("")}</ul>`
       : '<p class="dim">None — pages kept their caches.</p>'}
-    ${speedMemHTML(d.memory)}`;
+    ${speedMemHTML(d.memory)}${speedStartupHTML(su)}`;
+}
+// the start-up timeline: what Peaks did in its first minutes after the container started
+function speedStartupHTML(su) {
+  if (!su || !su.current) return "";
+  const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+  const ms = (x) => (x >= 60 ? dur(x) : x.toFixed(1) + " s");
+  const IC = { stage: "▣", job: "⚙", hold: "⏸", release: "▶", page: "⏱" };
+  const rows = (ev) => ev.length ? `<table class="speed-t su-t"><thead><tr><th>at</th><th></th><th>what</th><th>took</th></tr></thead><tbody>${ev.map((e) =>
+    `<tr class="su-${e.kind}"><td class="num">${mmss(e.t)}</td><td>${IC[e.kind] || ""}</td><td>${esc(e.text)}</td>
+      <td class="num ${e.dur >= 10 ? "bad" : e.dur >= 2 ? "warn" : ""}">${e.dur != null ? ms(e.dur) : ""}</td></tr>`).join("")}</tbody></table>`
+    : '<p class="dim">Nothing recorded yet.</p>';
+  const c = su.current, since = Date.now() / 1000 - c.started, q = su.quiet || {};
+  const quiet = q.minutes ? (q.left > 0
+    ? `<p class="dim">Quiet start: heavy background jobs wait <b>${mmss(q.left)}</b> more${q.held.length ? ` (${esc(q.held.join(", "))})` : ""} so pages get the machine first.</p>`
+    : (q.held.length ? `<p class="dim">Quiet start over — starting the held jobs one a minute: ${esc(q.held.join(", "))}</p>` : ""))
+    : '<p class="dim">Quiet start is off (PEAKS_QUIET_START_MIN=0).</p>';
+  const prev = (su.previous || []).slice().reverse();
+  return `<h4>Start-up <span class="faint small">· this start ${new Date(c.started * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}${c.recording ? ` · recording its first ${Math.round(c.window / 60)} min (${mmss(since)} in)` : ""}</span></h4>
+    ${quiet}${rows(c.events)}
+    ${prev.map((r) => `<details><summary class="small">Earlier start · ${esc(new Date(r.started * 1000).toLocaleString())} · ${r.events.length} entries</summary>${rows(r.events)}</details>`).join("")}`;
 }
 function speedMemHTML(m) {
   if (!m) return "";

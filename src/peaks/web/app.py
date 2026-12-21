@@ -338,8 +338,15 @@ def create_app(cfg=None):
 
     service = Service(cfg)
     jobs = JobManager(history_path=service._state_dir() / "job_history.jsonl")
+    from . import startup as _startup
+
+    _startup.begin(service._state_dir())               # the start-up timeline (Speed panel)
+    service._started_at = _time.time()
+    jobs.on_start = lambda job: _startup.note("job", f"{JOB_LABELS.get(job.kind, job.kind)} started")
 
     def _job_done(job):
+        _startup.note("job", f"{JOB_LABELS.get(job.kind, job.kind)} {job.status}",
+                      dur=(job.finished or _time.time()) - job.started)
         if job.kind in GPU_JOBS:                     # hand the GPU memory back for whoever's next
             from ..embedding import free_gpu
 
@@ -426,13 +433,22 @@ def create_app(cfg=None):
                 try:
                     v0, t0 = service.__dict__.get("_data_version", 0), _t.monotonic()
                     val = fn()
-                    service.__dict__.setdefault("_snapshots", {})[key] = (v0, _t.monotonic(), val, _t.monotonic() - t0)
+                    dur = _t.monotonic() - t0
+                    service.__dict__.setdefault("_snapshots", {})[key] = (v0, _t.monotonic(), val, dur)
+                    if stale_for and dur >= 1.0:
+                        _snap_disk_save(key, val)
                 except Exception:  # noqa: BLE001 — the old snapshot stays; the next read retries
                     pass
                 finally:
                     _refreshing.discard(key)
             threading.Thread(target=_bg, daemon=True, name=f"peaks-snap-{key}").start()
 
+        if hit is None and stale_for:           # after a restart: the figures kept on disk, refreshed behind
+            kept = _snap_disk_load(key)
+            if kept is not None:
+                service.__dict__.setdefault("_snapshots", {})[key] = (-1, _t.monotonic(), kept, 1.0)
+                _refresh_bg()
+                return {**kept, "_updating": True}
         if hit is not None and hit[0] == ver:
             if _t.monotonic() - hit[1] > ttl:
                 _refresh_bg()
@@ -443,8 +459,46 @@ def create_app(cfg=None):
             return {**hit[2], "_updating": True}
         t0 = _t.monotonic()
         val = fn()
-        service.__dict__.setdefault("_snapshots", {})[key] = (ver, _t.monotonic(), val, _t.monotonic() - t0)
+        dur = _t.monotonic() - t0
+        service.__dict__.setdefault("_snapshots", {})[key] = (ver, _t.monotonic(), val, dur)
+        if stale_for and dur >= 1.0:
+            threading.Thread(target=_snap_disk_save, args=(key, val), daemon=True).start()
         return val
+
+    # the slow pages' last figures, kept on disk so the first visit after a restart is instant
+    SNAP_DISK_DAYS = 7
+
+    def _snap_disk_path(key: str):
+        return service._state_dir() / "snapshots" / f"{key}.json.gz"
+
+    def _snap_disk_save(key: str, val) -> None:
+        import gzip
+        import json as _json
+
+        from .. import atomic
+
+        if not isinstance(val, dict):
+            return
+        p = _snap_disk_path(key)
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with atomic.temp_for(p) as tmp, gzip.open(tmp, "wt", encoding="utf-8", compresslevel=3) as fh:
+                _json.dump({"at": _time.time(), "val": val}, fh, default=lambda o: o.item() if hasattr(o, "item") else str(o))
+        except (OSError, TypeError, ValueError):
+            pass
+
+    def _snap_disk_load(key: str):
+        import gzip
+        import json as _json
+
+        try:
+            with gzip.open(_snap_disk_path(key), "rt", encoding="utf-8") as fh:
+                d = _json.load(fh)
+        except (OSError, ValueError, EOFError):
+            return None
+        if _time.time() - float(d.get("at") or 0) > SNAP_DISK_DAYS * 86400 or not isinstance(d.get("val"), dict):
+            return None
+        return d["val"]
 
     @app.middleware("http")
     async def _count_requests(request: Request, call_next):
@@ -473,6 +527,7 @@ def create_app(cfg=None):
         resp.headers["Server-Timing"] = f"app;dur={secs * 1000:.0f}" + (f", stash;dur={st * 1000:.0f}" if sn else "")
         if not p.startswith(("/api/jobs", "/api/perf", "/api/events")):
             route = getattr(request.scope.get("route"), "path", None)
+            _startup.page(route or p, secs)
             forensics.note_duration(request.method, p, secs, route=route, stash=st, stash_calls=sn)
         return resp
 
@@ -3290,6 +3345,14 @@ def create_app(cfg=None):
         rep = service.store().map_get("health_report", "week")
         return rep if rep else _health_report(service)
 
+    @app.get("/api/perf/startup")
+    def perf_startup():
+        """The start-up timeline: this start (recording for its first minutes) and the last few."""
+        from . import startup
+
+        return {"current": startup.current(), "previous": startup.history(),
+                "quiet": _quiet_status(service, jobs)}
+
     @app.get("/api/perf")
     def perf(minutes: float = 30):
         """The Speed panel: per-route timings, recent memory purges, what's running."""
@@ -4191,6 +4254,96 @@ def _next_local(now: float, hour: int, minute: int = 0) -> float:
     return at if at > now else at + 86400
 
 
+# --- quiet start: the first minutes after the container starts belong to the pages ---------
+# The heavy background passes (decoding videos, reading the whole library) wait until the
+# library is loaded and PEAKS_QUIET_START_MIN minutes (default 5; 0 = off) have passed, and
+# then start one at a time, a minute apart — instead of all at once on the first tick.
+QUIET_HEAVY = ("measure", "backup", "dupe-drain", "watch", "embeds", "resume", "picture", "pick-markers",
+               "zoom", "hear", "motion", "faces", "seed-ingest", "upgrades")
+QUIET_GAP = 60.0
+
+
+def _quiet_minutes() -> float:
+    import os
+
+    try:
+        return max(0.0, float(os.environ.get("PEAKS_QUIET_START_MIN", "5")))
+    except ValueError:
+        return 5.0
+
+
+def _quiet_state(service: Service) -> dict:
+    return service.__dict__.setdefault("_quiet", {"held": [], "last_start": 0.0, "released": False})
+
+
+def _quiet_left(service: Service, jobs: JobManager) -> float:
+    """Seconds of quiet start left (0 = over): the minutes since start, and the warm-up done."""
+    import time as _t
+
+    mins = _quiet_minutes()
+    if not mins:
+        return 0.0
+    left = service.__dict__.get("_started_at", 0.0) + mins * 60 - _t.time()
+    if jobs.running("warmup") is not None:
+        left = max(left, 30.0)                      # still loading the library: ask again shortly
+    return max(0.0, left)
+
+
+def _quiet_status(service: Service, jobs: JobManager) -> dict:
+    q = _quiet_state(service)
+    return {"minutes": _quiet_minutes(), "left": round(_quiet_left(service, jobs)), "held": list(q["held"])}
+
+
+def _quiet_gate(service: Service, jobs: JobManager, name: str, fn):
+    from . import startup
+
+    def run():
+        import time as _t
+
+        q = _quiet_state(service)
+        if _quiet_left(service, jobs) > 0:
+            if name not in q["held"]:
+                q["held"].append(name)
+                startup.note("hold", f"{name} waits for the quiet start")
+            return None
+        if _t.time() - q["last_start"] < QUIET_GAP and not q["released"]:
+            if name not in q["held"]:
+                q["held"].append(name)              # its turn comes with the next minute
+            return None                             # one heavy start a minute, right after the quiet start
+        before = set(jobs.running_kinds())
+        out = fn()
+        if set(jobs.running_kinds()) - before:
+            if not q["released"]:
+                startup.note("release", f"{name} started after the quiet start")
+            q["last_start"] = _t.time()
+        if name in q["held"]:
+            q["held"].remove(name)
+        if not q["held"] and _quiet_left(service, jobs) <= 0 and _t.time() - service.__dict__.get("_started_at", 0) > 3600:
+            q["released"] = True                    # long since started: no more spacing
+        return out
+    return run
+
+
+def _quiet_tick(service: Service, jobs: JobManager) -> None:
+    """The quiet start's clock: when it ends (and a minute after each heavy start) the
+    scheduler looks again, so held jobs start one by one."""
+    q = _quiet_state(service)
+    if q["held"] and _quiet_left(service, jobs) <= 0:
+        wake = service.__dict__.get("_on_change")
+        if callable(wake):
+            wake("quiet start: next job")
+
+
+def _quiet_deadline(service: Service, jobs: JobManager, now: float) -> float | None:
+    q = _quiet_state(service)
+    left = _quiet_left(service, jobs)
+    if left > 0:
+        return now + left
+    if q["held"]:
+        return max(now, q["last_start"] + QUIET_GAP)
+    return None
+
+
 def _scheduler_steps(service: Service, jobs: JobManager, state: dict, _embed_then_sync) -> list:
     """The scheduler's steps, in the order they're asked. Each `fn` is what the
     minute tick used to do; each deadline says when the clock alone could make
@@ -4282,7 +4435,7 @@ def _scheduler_steps(service: Service, jobs: JobManager, state: dict, _embed_the
         if rows:
             service._maybe_daily_backup(rows)
 
-    return [
+    steps = [
         Step("hold", lambda: _hold_tick(service, jobs), lambda now: jobs.hold_until if jobs.held() else None,
              stops_rest=True),
         Step("measure", measure, measure_next),
@@ -4306,4 +4459,9 @@ def _scheduler_steps(service: Service, jobs: JobManager, state: dict, _embed_the
         Step("daily-grades", daily_grades, lambda now: _next_local(now, 0, 5), on_event=False),
         Step("health-sample", lambda: _health_sample(service, jobs, health_state), every=300, on_event=False),
         Step("health-report", lambda: _health_report(service), lambda now: _next_local(now, 3, 40), on_event=False),
+        Step("quiet-start", lambda: _quiet_tick(service, jobs), lambda now: _quiet_deadline(service, jobs, now)),
     ]
+    for st in steps:                         # the heavy ones wait out the quiet start, then go one at a time
+        if st.name in QUIET_HEAVY:
+            st.fn = _quiet_gate(service, jobs, st.name, st.fn)
+    return steps
