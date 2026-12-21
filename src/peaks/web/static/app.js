@@ -7637,6 +7637,7 @@ function renderReview() {
     return;
   }
   $("#rv-title").textContent = r.title;
+  rvNavButtons();
   $("#rv-sub").textContent = [r.vr ? "VR · showing the left eye" : "", r.performers.slice(0, 3).join(", "), r.studio, r.date]
     .filter(Boolean).join(" · ");
   const rvBox = $(".rv-player"); if (rvBox) rvBox.dataset.vr = r.vr ? "1" : "0";   // one eye (vreye.js), no re-encode
@@ -8280,6 +8281,18 @@ $("#rv-v")?.addEventListener("timeupdate", () => {
   rvEngageTick(v);
 });
 $("#rv-v")?.addEventListener("click", () => { const v = $("#rv-v"); v.paused ? v.play() : v.pause(); });
+// the big arrows on top of the player: previous / next scene, with the scene they lead to
+function rvNavButtons() {
+  const prev = rv.items[rv.i - 1], next = rv.items[rv.i + 1];
+  const p = $("#rv-prev"), n = $("#rv-next"); if (!p || !n) return;
+  p.disabled = !prev;
+  $("#rv-prev-t").textContent = prev ? prev.title : "";
+  $("#rv-next-t").textContent = next ? next.title : (rv.source === "highlights" ? "end of this list" : "");
+  p.title = prev ? `Previous scene (K): ${prev.title}` : "This is the first scene";
+  n.title = next ? `Next scene (J): ${next.title}` : "Next scene (J)";
+}
+$("#rv-prev")?.addEventListener("click", (e) => { e.stopPropagation(); rvMove(-1); });
+$("#rv-next")?.addEventListener("click", (e) => { e.stopPropagation(); rvMove(1); });
 // volume: a mute button + slider, remembered per browser (starts muted so the
 // first scene can autoplay; any change here is a user gesture that unlocks sound)
 const rvAudio = (() => {

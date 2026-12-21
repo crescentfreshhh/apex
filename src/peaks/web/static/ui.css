@@ -1480,4 +1480,21 @@ body.picks-off .pick-span { display: none !important; }
   #review.hl .hl-grip { display: none; }
   .hl-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
 }
-}
+
+/* the big previous / next scene arrows across the top of the player */
+.rv-nav { position: absolute; left: 0; right: 0; top: 0; display: flex; justify-content: space-between; gap: 12px;
+  padding: 12px; pointer-events: none; z-index: 3; }
+.rv-nav-b { pointer-events: auto; display: inline-flex; align-items: center; gap: 10px; max-width: 42%; min-height: 54px;
+  padding: 6px 16px 6px 10px; border-radius: 14px; border: 1px solid rgba(255, 255, 255, .18); cursor: pointer;
+  background: rgba(12, 12, 16, .62); color: #fff; font: inherit; text-align: left; backdrop-filter: blur(4px);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, .35); transition: background .15s, border-color .15s, transform .15s; }
+.rv-nav-b.nx { padding: 6px 10px 6px 16px; text-align: right; }
+.rv-nav-b:hover:not(:disabled) { background: rgba(212, 174, 85, .92); border-color: var(--gold); color: #1a1408; transform: translateY(1px); }
+.rv-nav-b:disabled { opacity: .3; cursor: default; }
+.rv-nav-b .ar { font-size: 40px; line-height: 1; font-weight: 300; margin-top: -4px; }
+.rv-nav-b .tx { display: flex; flex-direction: column; min-width: 0; }
+.rv-nav-b b { font-size: 15px; white-space: nowrap; }
+.rv-nav-b small { font-size: 12px; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 32vw; }
+.rv-nav-b small:empty { display: none; }
+.rv-player:fullscreen .rv-nav, .hl-stage:fullscreen .rv-nav { padding: 20px; }
+@media (max-width: 700px) { .rv-nav-b .tx { display: none; } .rv-nav-b { min-height: 44px; padding: 4px 12px; } }
