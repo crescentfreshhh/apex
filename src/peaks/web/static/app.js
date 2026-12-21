@@ -273,7 +273,10 @@ function go(name) {
   if (name === "seedbox") openSeedbox();
   if (name === "perfreview") openPerfReview();
 }
-document.querySelectorAll(".nav[data-view]").forEach((b) => b.addEventListener("click", () => go(b.dataset.view)));
+document.querySelectorAll(".nav[data-view]").forEach((b) => b.addEventListener("click", () => {
+  if (b.dataset.view === "review") rv.fromNav = true;      // the menu's Review queue: the queue, not the last list
+  go(b.dataset.view);
+}));
 // pointing at a page starts loading it; once the app is idle, the usual pages are warmed
 const VIEW_PREFETCH = {
   statistics: () => STATS_PATHS, lab: () => ["/api/lab"], upgrades: () => ["/api/upgrades"],
@@ -294,7 +297,10 @@ document.querySelectorAll(".nav[data-view], .tab-b[data-tab-view]").forEach((b) 
   setTimeout(() => ["lab", "performers"].forEach(prefetchView), 4000);
 });
 // phones: the bottom tab bar (More opens the full menu)
-document.querySelectorAll(".tab-b[data-tab-view]").forEach((b) => b.addEventListener("click", () => go(b.dataset.tabView)));
+document.querySelectorAll(".tab-b[data-tab-view]").forEach((b) => b.addEventListener("click", () => {
+  if (b.dataset.tabView === "review") rv.fromNav = true;
+  go(b.dataset.tabView);
+}));
 $("#tab-more")?.addEventListener("click", (e) => { e.stopPropagation(); document.body.classList.toggle("nav-open"); });
 // any [data-go] button jumps to a page (optionally a Settings section)
 document.addEventListener("click", (e) => {
@@ -7438,7 +7444,7 @@ setInterval(() => { if (!live.ok) pollJobTray(); }, 4000);
 const CMDS = [
   ["For You", "page", () => go("foryou")], ["Megaboard", "page", () => go("board")],
   ["Search moments", "page", () => go("explore")], ["Performers", "page", () => go("performers")],
-  ["Catalogue", "page", () => go("catalogue")], ["Review queue", "page", () => go("review")],
+  ["Catalogue", "page", () => go("catalogue")], ["Review queue", "page", () => { rv.fromNav = true; go("review"); }],
   ["Duplicates", "page", () => go("dupes")], ["Insights", "page", () => go("statistics")], ["Lab", "page", () => go("lab")],
   ["Taste — teach", "page", () => go("taste")], ["Activity", "page", () => go("activity")],
   ["Settings", "page", () => go("dashboard")],
@@ -7610,11 +7616,16 @@ async function openReview() {
   hlLeave();
   const ing = await ingestInfo();
   const force = rv.forceIngest; rv.forceIngest = false;
+  const fromNav = rv.fromNav; rv.fromNav = false;
+  if (fromNav && !rv.fromCatalogue && rv.source === "catalogue") {
+    rv.items = []; rv.prList = null;                // the menu's Review queue: your queue (the Catalogue keeps its list)
+  }
   if (rv.fromCatalogue && cat.items.length) {
     rv.items = cat.items.slice(); rv.i = Math.max(0, Math.min(cat.focus, rv.items.length - 1));
     rv.note = "";
-    rv.label = pr.active ? `Performer review · ${pr.active.name}` : catListLabel();
+    rv.prList = rv.fromPerf || null; rv.fromPerf = null;     // a performer review only when it's her list
     rv.source = "catalogue"; rv.loadedAt = Date.now();
+    rv.label = prInPlay() ? `Performer review · ${pr.active.name || "her scenes"}` : catListLabel();
   } else if ((force || (ing.live && rv.source !== "ingest")) && await loadIngestQueue().catch(() => false)) {
     rv.loadedAt = Date.now();                       /* reviewing the ingest's new scenes */
   } else if (rvNeedsReload()) {
@@ -7668,7 +7679,7 @@ function renderReview() {
   }
   $("#rv").hidden = !r; $("#rv-empty").hidden = !!r;
   const v = $("#rv-v");
-  if (!r && rv.source === "catalogue" && rv.items.length && !pr.active) {
+  if (!r && rv.source === "catalogue" && rv.items.length && !prInPlay()) {
     v.removeAttribute("src"); v.load();
     const views = cat.views || {}, here = cat.view;
     const next = CAT_VIEWS.filter(([k]) => k !== here && views[k] > 0).slice(0, 3)
@@ -7873,7 +7884,7 @@ async function rvEndOfList() {
   finally { rv.endChecking = false; }
   if (typeof refreshSidebar === "function") refreshSidebar(0);           // the counts, now — not 10 s later
   if (added) { renderReview(); return; }
-  if (pr.active) { prFinish(); return; }                                  // her scenes are done
+  if (prInPlay()) { prFinish(); return; }                                 // her scenes are done
   renderReview();
 }
 async function rvMoreFromCatalogue() {
@@ -8591,7 +8602,7 @@ const prWhen = (d) => d == null ? "never reviewed" : d === 0 ? "reviewed today" 
 async function openPerfReview() {
   $("#pr-brief").hidden = true; $("#pr-pick").hidden = false;
   const res = $("#pr-resume");
-  if (pr.active && rv.source === "catalogue" && rv.i < rv.items.length) {
+  if (prInPlay() && rv.i < rv.items.length) {
     res.hidden = false;
     res.innerHTML = `<span>In progress: <b>${esc(pr.active.name)}</b> · ${rv.i + 1} of ${rv.items.length}</span>
       <button class="btn pri sm" id="pr-resume-go">▶ Resume</button><button class="btn sm ghost" id="pr-resume-drop">Drop it</button>`;
@@ -8686,6 +8697,9 @@ async function prBrief(pid, pre = null) {
   $("#pr-board").onclick = () => playPerformerBoard(b.id, b.name);
   $("#pr-back").onclick = () => { pr.brief = null; openPerfReview(); };
 }
+// a performer review is under way only while the Review player is on her list —
+// leaving it part-way keeps the Resume offer, but never labels or finishes another list
+function prInPlay() { return !!pr.active && rv.source === "catalogue" && rv.prList === pr.active.pid; }
 async function prStart() {
   const b = pr.brief; if (!b) return;
   // her scenes, every tier but Rejected, best first — as a Catalogue list the Review player walks
@@ -8697,12 +8711,12 @@ async function prStart() {
   await openCatalogue();
   if (!cat.items.length) return toast("No scenes to review for " + b.name, true);
   pr.active = { pid: b.id, name: b.name, total: cat.total, changes: {} };
-  cat.focus = 0; rv.fromCatalogue = true; rv.graded = new Set();
+  cat.focus = 0; rv.fromCatalogue = true; rv.fromPerf = b.id; rv.graded = new Set();
   go("review");
 }
 // what a grade during the review changed (for the summary)
 function prNote(r, fresh, grade) {
-  if (!pr.active || rv.source !== "catalogue" || !(r.performer_ids || []).includes(pr.active.pid)) return;
+  if (!prInPlay() || !(r.performer_ids || []).includes(pr.active.pid)) return;
   const prev = pr.active.changes[r.scene_id]?.from ?? r.tier;
   pr.active.changes[r.scene_id] = { from: prev, to: fresh.tier, size: +r.size || 0, reject: grade === "reject" || grade === NO_LEARN };
 }
