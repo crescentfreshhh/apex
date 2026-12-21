@@ -488,3 +488,48 @@ def test_the_floor_day_and_readouts_are_counts_only(env):
     assert st["stations"]["pull"]["parallel"] == svc.seedjob_settings()["parallel"]
     svc.save_seedjob_settings({"parallel": 6})
     assert floor_state(svc, jobs)["stations"]["pull"]["parallel"] == 6
+
+
+def test_while_you_watch_the_pull_copies_one_file_at_a_time(env, monkeypatch):
+    svc, box = env["svc"], env["box"]
+    svc.save_seedjob_settings({"cutover": True, "parallel": 3})
+    for i in range(5):
+        (box / "1" / f"w{i}.mp4").write_bytes(b"x" * 100)
+    monkeypatch.setenv("FAKE_RCLONE_SLEEP", "0.2")
+    eased = []
+    monkeypatch.setattr(type(svc), "_sj_ease_one", lambda self, pid, idle=None: eased.append(self.watching_now() if idle is None else idle))
+    svc.note_watching()                                            # a player is playing
+    peak, done = [0], threading.Event()
+
+    def count():
+        while not done.is_set():
+            peak[0] = max(peak[0], len(svc.__dict__.get("_sj_pids") or ()))
+            time.sleep(0.01)
+    th = threading.Thread(target=count, daemon=True)
+    th.start()
+    r = svc.run_seed_pull()
+    done.set()
+    th.join()
+    assert r["pulled"] == 9 and peak[0] == 1                      # never two copies at once
+    assert eased and all(eased)                                   # each started at idle disk priority
+
+
+def test_after_you_stop_watching_the_pull_goes_back_to_its_pace(env, monkeypatch):
+    svc, box = env["svc"], env["box"]
+    svc.save_seedjob_settings({"cutover": True, "parallel": 3})
+    for i in range(5):
+        (box / "1" / f"z{i}.mp4").write_bytes(b"x" * 100)
+    monkeypatch.setenv("FAKE_RCLONE_SLEEP", "0.2")
+    svc._watching_until = 0                                        # nobody watching
+    peak, done = [0], threading.Event()
+
+    def count():
+        while not done.is_set():
+            peak[0] = max(peak[0], len(svc.__dict__.get("_sj_pids") or ()))
+            time.sleep(0.01)
+    th = threading.Thread(target=count, daemon=True)
+    th.start()
+    svc.run_seed_pull()
+    done.set()
+    th.join()
+    assert peak[0] >= 2

@@ -2008,6 +2008,11 @@ def create_app(cfg=None):
         """Re-fetch qBittorrent now (at most every 30 s); files are always fresh."""
         return service.seedbox_status(refresh=True)
 
+    @app.post("/api/watching")
+    def watching():
+        """A Peaks player is in use (sent every 30 s while one plays): the seedbox pull eases off."""
+        return service.note_watching()
+
     @app.get("/api/watch")
     def watch_status():
         return service.watch_status()
@@ -4172,7 +4177,7 @@ import re as _re
 # telemetry writes that still matter to the scheduler (the pause, the folder watch,
 # the seedbox jobs, stopping a job)
 _WAKES = ("/api/hold", "/api/watch", "/api/seedjob", "/api/jobs/")
-_TELEMETRY = _re.compile(r"^/api/(highlights/warm|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
+_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
                          r"seedjobs?|prefs/|labels$|memory/|criteria$|scene/[^/]+/criteria|performer/[^/]+/criteria|"
                          r"moments/(check|feedback)|pick/)")
 

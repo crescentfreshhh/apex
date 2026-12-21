@@ -216,11 +216,23 @@ class SeedJobsMixin:
         conf = self._rclone_conf()
         if conf:
             env["RCLONE_CONFIG"] = conf
+        cmd = [self._rclone_cmd(), *args]
+        transfer = bool(args) and args[0] == "copyto"
+        if transfer:                       # a pull's copy: after the pages, for the processor and the disk
+            import shutil
+
+            if shutil.which("ionice"):
+                cmd = ["ionice", "-c2", "-n7", *cmd]
+            if shutil.which("nice"):
+                cmd = ["nice", "-n", "10", *cmd]
         try:
-            p = subprocess.Popen([self._rclone_cmd(), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 text=True, env=env)
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         except FileNotFoundError:
             return 127, []
+        if transfer:
+            pids = self.__dict__.setdefault("_sj_pids", set())
+            pids.add(p.pid)
+            self._sj_ease_one(p.pid)       # you're watching right now: start it at idle disk priority
         out: list[str] = []
 
         def drain_err():
@@ -237,7 +249,46 @@ class SeedJobsMixin:
             p.kill()
             rc = -9
         th.join(5)
+        if transfer:
+            self.__dict__.setdefault("_sj_pids", set()).discard(p.pid)
         return rc, out
+
+    # --- easing off while you watch ----------------------------------------------------
+    # The pull writes to the array; a player reads its video from the same disks. While a
+    # Peaks player is in use (the page says so every 30 s), running copies drop to the idle
+    # disk class and new files start one at a time on a single connection; afterwards the
+    # pull goes back to its usual pace.
+
+    WATCH_GRACE = 45.0
+
+    def note_watching(self) -> dict:
+        self._watching_until = time.time() + self.WATCH_GRACE
+        self._sj_ease_all()
+        return {"easing": bool(self.__dict__.get("_sj_pids"))}
+
+    def watching_now(self) -> bool:
+        return time.time() < self.__dict__.get("_watching_until", 0.0)
+
+    def _sj_ease_one(self, pid: int, idle: bool | None = None) -> None:
+        import shutil
+
+        idle = self.watching_now() if idle is None else idle
+        if not shutil.which("ionice"):
+            return
+        try:
+            subprocess.run(["ionice", *(["-c3"] if idle else ["-c2", "-n7"]), "-p", str(pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    def _sj_ease_all(self) -> None:
+        """Apply the current watching state to every running copy (only when it changed)."""
+        w = self.watching_now()
+        if self.__dict__.get("_sj_eased") == w:
+            return
+        self._sj_eased = w
+        for pid in list(self.__dict__.get("_sj_pids") or ()):
+            self._sj_ease_one(pid, w)
 
     # --- guards ----------------------------------------------------------------------
 
@@ -347,6 +398,21 @@ class SeedJobsMixin:
                     i, rel = i_rel
                     if job is not None and job.cancelled:
                         return (rel, None, 0)          # skipped (you stopped it): not a failure
+                    slot = self.__dict__.setdefault("_sj_slot", {"cv": threading.Condition(), "n": 0})
+                    with slot["cv"]:                   # you're watching: one copy at a time
+                        while self.watching_now() and slot["n"] > 0 and not (job is not None and job.cancelled):
+                            self._sj_ease_all()
+                            slot["cv"].wait(2)
+                        slot["n"] += 1
+                    self._sj_ease_all()
+                    try:
+                        return _copy(i, rel, cat, dest, lane_id=i)
+                    finally:
+                        with slot["cv"]:
+                            slot["n"] -= 1
+                            slot["cv"].notify_all()
+
+                def _copy(i, rel, cat, dest, lane_id):
                     target = dest / rel
                     target.parent.mkdir(parents=True, exist_ok=True)
                     lane = {"id": i, "cat": cat, "pct": 0.0, "bytes": 0, "total": 0}
@@ -365,7 +431,7 @@ class SeedJobsMixin:
                                 text = line
                             self._sj_append("pull.log", text)
                     rc, _ = self._rclone(["copyto", f"{remote}/{cat}/{rel}", str(target),
-                                          "--multi-thread-streams", str(s["streams"]),
+                                          "--multi-thread-streams", str(1 if self.watching_now() else s["streams"]),
                                           "--use-json-log", "--stats", "1s", "--log-level", "INFO"], on_line=on_line)
                     ok = rc == 0 and target.exists()
                     size = 0

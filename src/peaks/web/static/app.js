@@ -7264,6 +7264,22 @@ document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#vmenu"
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") vmenuClose(); });
 window.addEventListener("scroll", vmenuClose, true);
 
+// while you're watching (a video playing on a page you can see), say so every 30 s:
+// the seedbox pull then eases off the disks the player reads from
+setInterval(() => {
+  if (document.hidden) return;
+  const on = [...document.querySelectorAll("video")].some((v) => !v.paused && !v.ended && v.readyState > 1 && mediaVisible(v));
+  if (on) fetch("/api/watching", { method: "POST", keepalive: true }).catch(() => {});
+}, 30000);
+document.addEventListener("play", (e) => {          // the first play right away, not up to 30 s later
+  const v = e.target;
+  if (!(v instanceof HTMLVideoElement) || document.hidden || !mediaVisible(v)) return;
+  if (Date.now() - (window.__watchSent || 0) > 25000) {
+    window.__watchSent = Date.now();
+    fetch("/api/watching", { method: "POST", keepalive: true }).catch(() => {});
+  }
+}, true);
+
 // --- Activity → finished searches: a note per performer search, stacked, with a link to her page ---
 async function loadNotes() {
   let d;
