@@ -8080,6 +8080,8 @@ async function hlScene(r) {
   const draw = () => {
     const all = [...chips.quick, ...chips.slow];
     hlFill(chips.quick, all, HL_QUICK); hlFill(chips.slow, all, HL_SLOW);
+    document.querySelectorAll("#review .hl-tile[data-k]").forEach((t) => { t._chip = all[+t.dataset.k]; });
+    hlMomentTile();
     const click = (e) => {
       const j = e.target.closest("[data-j]"); if (j) { rv.i = +j.dataset.j; renderReview(); return; }
       const b = e.target.closest("[data-k]"); if (b) hlPivot(all[+b.dataset.k], r, e.shiftKey);
@@ -8109,7 +8111,7 @@ async function hlScene(r) {
 async function hlPivot(c, r, narrow = false) {
   const v = $("#rv-v");
   const q = { kind: c.kind, tiers: hlTierParam(), scene_id: r.scene_id, ...(c.value != null ? { value: c.value } : {}) };
-  if (c.kind === "moment") q.t = (v.currentTime || 0).toFixed(2);   // Highlights plays from start=0: the clock is the scene's
+  if (c.kind === "moment") q.t = hlMomentT(c, v.currentTime || 0).toFixed(2);   // the playhead's nearest frame (start=0: the clock is the scene's)
   let d;
   try { d = await api("/api/highlights/pivot?" + new URLSearchParams(q)); } catch (e) { return toast(e.message, true); }
   let items = d.items, label = c.kind === "moment" ? "Like that moment" : c.label;
@@ -8125,6 +8127,32 @@ async function hlPivot(c, r, narrow = false) {
   Object.assign(rv, { items, i: 0, label });
   hl.facetsFor = null; hlRender(); renderReview();
 }
+// "More like this moment" follows the playhead: its picture and time are the nearest
+// sampled frame to where you are — refreshed on a seek or pause, and every few seconds
+// while playing (snapped to frames Peaks already has, so no new decoding)
+function hlMomentT(c, t) {
+  const step = +c.step || 0, t0 = +c.t0 || 0;
+  return step > 0 ? Math.max(t0, t0 + Math.round((t - t0) / step) * step) : t;
+}
+function hlMomentTile() {
+  if (rv.source !== "highlights") return;
+  const tile = document.querySelector("#review.hl .hl-tile.k-moment"); if (!tile) return;
+  const c = tile._chip; if (!c || !c.frame_key) return;
+  const t = hlMomentT(c, $("#rv-v").currentTime || 0);
+  if (tile.dataset.t === String(t)) return;
+  tile.dataset.t = String(t);
+  const img = tile.querySelector("img");
+  const src = `/api/frame?key=${encodeURIComponent(c.frame_key)}&t=${t}`;
+  if (img) img.src = src; else tile.querySelector(".hl-pic")?.insertAdjacentHTML("afterbegin", `<img src="${src}" alt="" />`);
+  const nm = tile.querySelector(".hl-nm"); if (nm) nm.textContent = `More like this moment · ${fmt(t)}`;
+}
+(() => {
+  const v = $("#rv-v"); if (!v) return;
+  let last = 0;
+  v.addEventListener("seeked", hlMomentTile);
+  v.addEventListener("pause", hlMomentTile);
+  v.addEventListener("timeupdate", () => { if (Date.now() - last > 6000) { last = Date.now(); hlMomentTile(); } });
+})();
 document.addEventListener("keydown", (e) => {          // Backspace: back out of a pivot
   if (e.key !== "Backspace" || rv.source !== "highlights" || !$("#review")?.classList.contains("active")) return;
   if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;

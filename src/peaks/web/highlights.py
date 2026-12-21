@@ -422,8 +422,13 @@ class HighlightsMixin:
         idx = self._hl_loaded(self._model_name())
         key = idx.sid_key.get(sid) if idx is not None else None
         if key:
+            a, b = idx._key_rows.get(key, (0, 0))
+            ts = idx.times[a:b]
+            step = float(np.median(np.diff(ts))) if len(ts) > 1 else 2.0
             chips.append({"kind": "moment", "value": None, "label": "More like this moment", "n": None,
-                          "side": "right", "thumb": f"/api/frame?key={key}&t={float(t or 0):g}"})
+                          "side": "right", "thumb": f"/api/frame?key={key}&t={float(t or 0):g}",
+                          # the scene's sampled frames: the page snaps the playhead to one (what the search uses)
+                          "frame_key": key, "t0": round(float(ts[0]), 3) if len(ts) else 0.0, "step": round(step, 3)})
         means = self._hl_scene_means()
         if means and sid in means:
             chips.append({"kind": "look", "value": None, "label": "Similar look & body", "n": None,

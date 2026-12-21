@@ -119,6 +119,8 @@ def test_facets_offer_only_pivots_that_give_something(svc, monkeypatch):
     assert chips[("performer", "p1")]["side"] == "left" and chips[("performer", "p1")]["thumb"] == "/api/performer/p1/photo"
     assert chips[("tag", "Blowjob")]["thumb"] == "/api/scene/3/cover"                      # where the pivot leads
     assert chips[("moment", None)]["side"] == "right" and chips[("moment", None)]["thumb"].startswith("/api/frame?key=k1")
+    m = chips[("moment", None)]
+    assert m["frame_key"] == "k1" and m["t0"] == 0.0 and m["step"] == 2.0     # the page snaps the playhead to these
     assert not any(k == "performer" and v == "p3" for k, v in chips)
     solo = {c["kind"] for c in svc.highlights_facets("7")["chips"]}
     assert "performer" not in solo and "studio" not in solo               # nothing else of hers / Blacked
