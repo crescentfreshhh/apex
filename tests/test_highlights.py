@@ -152,3 +152,54 @@ def test_a_big_pool_isnt_cut_to_a_few_hundred(svc, stash):
     svc._catalogue_all(refresh=True)
     d = svc.highlights()
     assert d["total"] == 404 and len(d["items"]) == 404
+
+
+def test_quick_pivots_come_at_once_and_slow_ones_wait_for_the_warm(svc, monkeypatch):
+    _index(svc, monkeypatch)
+    scores = {"1": 0.95, "2": 0.9, "3": 0.2, "7": 0.1}
+    calls = []
+    monkeypatch.setattr(type(svc), "trained_concepts", lambda self: [("heels", "Heels")])
+    monkeypatch.setattr(type(svc), "sense_concepts", lambda self, sense=None: [])
+    monkeypatch.setattr(type(svc), "_hl_concept_sig", lambda self, slug: "sig1")
+    monkeypatch.setattr(type(svc), "concept_scene_scores", lambda self, slug: calls.append(slug) or scores)
+    quick = svc.highlights_facets("1", part="quick")
+    assert {c["kind"] for c in quick["chips"]} >= {"performer", "moment"} and not calls       # nothing slow asked
+    monkeypatch.setattr(type(svc), "highlights_warm", lambda self, wait=False: {"started": True})
+    slow = svc.highlights_facets("1", part="slow")
+    assert slow["pending"] and slow["chips"] == []                                          # not worked out yet
+    from peaks.web.highlights import HighlightsMixin
+    monkeypatch.setattr(type(svc), "highlights_warm", HighlightsMixin.highlights_warm)     # the real warm
+    svc.highlights_warm(wait=True)
+    assert calls == ["heels"]
+    slow = svc.highlights_facets("1", part="slow")
+    assert not slow["pending"] and [c["value"] for c in slow["chips"]] == ["heels"]
+
+
+def test_worked_out_pivots_are_kept_on_disk_for_the_next_start(svc, monkeypatch, tmp_path):
+    import peaks.web.service as svc_mod
+
+    _index(svc, monkeypatch)
+    monkeypatch.setattr(type(svc), "trained_concepts", lambda self: [("heels", "Heels")])
+    monkeypatch.setattr(type(svc), "sense_concepts", lambda self, sense=None: [])
+    monkeypatch.setattr(type(svc), "_hl_concept_sig", lambda self, slug: "sig1")
+    monkeypatch.setattr(type(svc), "concept_scene_scores", lambda self, slug: {"1": 0.95, "2": 0.9})
+    svc.highlights_facets("1", part="quick")
+    svc.highlights_warm(wait=True)                                       # concepts saved, quick lists flushed
+    fresh = svc_mod.Service(svc.cfg)                                     # a restart
+    monkeypatch.setattr(type(svc), "concept_scene_scores", lambda self, slug: (_ for _ in ()).throw(AssertionError("recomputed")))
+    assert fresh._hl_concept_scores("heels") == {"1": 0.95, "2": 0.9}
+    assert any(k.endswith(":1") for k in fresh._hl_disk()["facets"])
+
+
+def test_her_best_moments_play_one_after_another(svc, monkeypatch):
+    from peaks.search import Hit
+
+    _index(svc, monkeypatch)
+    monkeypatch.setattr(type(svc), "performer_best", lambda self, **kw: {"performer": "Jane", "hits": [
+        Hit(scene_id="2", key="k2", time=30.0, score=0.9), Hit(scene_id="1", key="k1", time=12.0, score=0.8),
+        Hit(scene_id="2", key="k2", time=4.0, score=0.7), Hit(scene_id="5", key="k5", time=1.0, score=0.6)]})
+    d = svc.highlights_pivot("her_best", "p1")
+    assert [(x["scene_id"], x["hl_start"]) for x in d["items"]] == [("2", 30.0), ("1", 12.0), ("2", 4.0)]  # 5: not a highlight
+    svc._index = {}
+    with pytest.raises(LookupError):
+        svc.highlights_pivot("her_best", "p1")

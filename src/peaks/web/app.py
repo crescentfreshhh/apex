@@ -354,6 +354,11 @@ def create_app(cfg=None):
                 service.apply_pending_labels()        # 👍/👎 given before these scenes had frames
             except Exception:  # noqa: BLE001 — next time
                 pass
+            try:
+                service.highlights_forget()           # new frames: Highlights' kept pivots are re-made
+                service.highlights_warm()
+            except Exception:  # noqa: BLE001
+                pass
         sched = getattr(app.state, "scheduler", None)
         if sched is not None:
             sched.wake("job finished")               # what was waiting for it can start
@@ -2448,11 +2453,17 @@ def create_app(cfg=None):
             raise HTTPException(503, f"Couldn't read your library: {exc}")
 
     @app.get("/api/highlights/facets")
-    def highlights_facets(scene_id: str, t: float | None = None, tiers: str | None = None):
+    def highlights_facets(scene_id: str, t: float | None = None, tiers: str | None = None,
+                          part: str = Query("all", pattern="^(all|quick|slow)$")):
         try:
-            return service.highlights_facets(scene_id, t=t, tiers=tiers)
+            return service.highlights_facets(scene_id, t=t, tiers=tiers, part=part)
         except LookupError as exc:
             raise HTTPException(404, str(exc))
+
+    @app.post("/api/highlights/warm")
+    def highlights_warm():
+        """Opening Highlights: work out the slow pivots behind the scenes (kept on disk)."""
+        return service.highlights_warm()
 
     @app.get("/api/highlights/pivot")
     def highlights_pivot(kind: str, value: str | None = None, scene_id: str | None = None,
@@ -4097,7 +4108,7 @@ import re as _re
 # telemetry writes that still matter to the scheduler (the pause, the folder watch,
 # the seedbox jobs, stopping a job)
 _WAKES = ("/api/hold", "/api/watch", "/api/seedjob", "/api/jobs/")
-_TELEMETRY = _re.compile(r"^/api/(board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
+_TELEMETRY = _re.compile(r"^/api/(highlights/warm|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
                          r"seedjobs?|prefs/|labels$|memory/|criteria$|scene/[^/]+/criteria|performer/[^/]+/criteria|"
                          r"moments/(check|feedback)|pick/)")
 

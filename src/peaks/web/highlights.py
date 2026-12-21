@@ -6,12 +6,22 @@ Everything here is read-only: it lists and ranks scenes you already graded; it
 never grades, and it never builds the index inside a request — a pivot whose
 data isn't in memory yet simply isn't offered.
 
+Fast and slow: the quick pivots (her, look-alikes, studio, tags, this moment,
+similar look) come at once; the slow ones (your concepts, her body words) are
+worked out in the background (`highlights_warm`) and kept on disk with the
+index they were made from, so a restart or a first visit doesn't redo them.
+Each scene's finished pivot list is kept too, until the pool or the index
+changes.
+
 The pool is flat scenes (no VR) in the tiers you pick: Légendaire,
 Exceptionnelle, or both. Pivots stay inside the pool.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+import threading
 import time
 
 import numpy as np
@@ -24,6 +34,7 @@ TAG_SHARE_MAX = 0.4        # a tag on most of the pool says nothing about this s
 CONCEPT_PCT = 80           # this scene must be in the concept's top fifth of the pool
 CONCEPT_MIN = 0.5
 BODY_TERMS = 4
+HER_BEST = 60              # "her best moments": this many of her top moments across her scenes
 # the body / build part of the vocabulary (peaks/vocab.py), for "her body" words
 _BODY_WORDS = ("slim", "skinny", "petite", "small woman", "athletic", "toned", "curvy", "hourglass",
                "voluptuous", "thick", "chubby", "bbw", "big beautiful", "wide hips", "small waist",
@@ -86,6 +97,149 @@ class HighlightsMixin:
             return None
         return hit[1]
 
+    # --- what's kept on disk: concept scores, body words, finished pivot lists ---------------
+
+    def _hl_cache_path(self):
+        return self._state_dir() / "highlights_cache.json"
+
+    def _hl_disk(self) -> dict:
+        d = self.__dict__.get("_hl_disk_d")
+        if d is None:
+            try:
+                d = json.loads(self._hl_cache_path().read_text())
+            except (OSError, ValueError):
+                d = {}
+            d.setdefault("concepts", {}); d.setdefault("body", {}); d.setdefault("facets", {})
+            self._hl_disk_d = d
+        return d
+
+    def _hl_save(self) -> None:
+        from .. import atomic
+
+        with self.__dict__.setdefault("_hl_save_lk", threading.Lock()):
+            atomic.write_json(self._hl_cache_path(), self._hl_disk())
+
+    @staticmethod
+    def _hl_hash(*parts) -> str:
+        h = hashlib.sha1()
+        for p in parts:
+            h.update(p.tobytes() if isinstance(p, np.ndarray) else repr(p).encode())
+        return h.hexdigest()[:16]
+
+    def _hl_index_sig(self, model: str) -> str | None:
+        idx = self._hl_loaded(model)
+        return None if idx is None else self._hl_hash(model, idx.size, len(idx._key_rows))
+
+    def _hl_concept_sig(self, slug: str) -> str | None:
+        """What a concept's scene scores were made from: its trained probe and the
+        frames (or the sound/motion bank) it scored. None = can't be scored now."""
+        try:
+            if slug.split(":", 1)[0] in ("sound", "motion"):
+                probe = self._se_concept_probe(slug)
+                v = self._se_reg().get(slug) or {}
+                bank = self._se_bank(v.get("sense")) if probe is not None and v else None
+                return None if bank is None else self._hl_hash(slug, probe[0], probe[1], len(bank[1]))
+            probe = self._cx_probe(slug)
+            isig = self._hl_index_sig(self._model_name())
+            return None if probe is None or isig is None else self._hl_hash(slug, probe[0], probe[1], isig)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _hl_concept_scores(self, slug: str, compute: bool = False) -> dict | None:
+        """A concept's scene scores from disk when they still match; else computed
+        (in the background warm only) and kept."""
+        disk = self._hl_disk()["concepts"].get(slug)
+        sig = self._hl_concept_sig(slug) if (disk is None or compute) else None
+        if disk is not None and (not compute or disk.get("sig") == sig):
+            return disk["scores"]
+        if not compute or sig is None:
+            return None
+        scores = self.concept_scene_scores(slug)
+        self._hl_disk()["concepts"][slug] = {"sig": sig, "scores": scores, "at": time.time()}
+        return scores
+
+    def _hl_concepts(self) -> list[tuple[str, str]]:
+        try:
+            return list(self.trained_concepts()) + \
+                [(c["slug"], c["name"]) for c in self.sense_concepts("motion") if c.get("trained")]
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _hl_body_terms(self, pid: str, compute: bool = False) -> list[str] | None:
+        disk = self._hl_disk()["body"]
+        if pid in disk:
+            return disk[pid]
+        if not compute:
+            return None
+        clip = self._clip_name()
+        if self._hl_loaded(clip) is None:
+            return None
+        try:
+            terms = self.performer_fingerprint(self._scenes_of_performer(pid), top_k=40)
+        except Exception:  # noqa: BLE001
+            return None
+        disk[pid] = [t for t, _ in terms if any(w in t.lower() for w in _BODY_WORDS)][:BODY_TERMS]
+        return disk[pid]
+
+    def highlights_warm(self, wait: bool = False) -> dict:
+        """Work out the slow pivots behind the scenes — every concept's scene scores,
+        then the pool's performers' body words — saving as it goes. Only from what's
+        already in memory: it never loads an index. One at a time."""
+        lk = self.__dict__.setdefault("_hl_warm_lk", threading.Lock())
+        if not lk.acquire(blocking=False):
+            return {"started": False}
+
+        def run():
+            done = {"concepts": 0, "body": 0}
+            try:
+                skip = set()
+                for slug, _ in self._hl_concepts():
+                    sig = self._hl_concept_sig(slug)
+                    if sig is None:
+                        skip.add(slug)                  # its index / bank isn't in memory: not now
+                        continue
+                    disk = self._hl_disk()["concepts"].get(slug)
+                    if disk is not None and disk.get("sig") == sig:
+                        continue
+                    if self._hl_concept_scores(slug, compute=True) is not None:
+                        done["concepts"] += 1
+                        self._hl_save()
+                self._hl_unscorable = skip
+                try:
+                    clip_ready = self._hl_loaded(self._clip_name()) is not None
+                except Exception:  # noqa: BLE001
+                    clip_ready = False
+                if clip_ready:
+                    pids: dict[str, int] = {}
+                    for r in self._hl_pool_rows(None):
+                        for p in r.get("performer_ids") or []:
+                            pids[str(p)] = pids.get(str(p), 0) + 1
+                    for k, pid in enumerate(sorted(pids, key=lambda x: -pids[x])):
+                        if pid in self._hl_disk()["body"]:
+                            continue
+                        if self._hl_body_terms(pid, compute=True) is not None:
+                            done["body"] += 1
+                        if done["body"] and done["body"] % 50 == 0:
+                            self._hl_save()
+                    if done["body"]:
+                        self._hl_save()
+                self.highlights_flush()
+            except Exception:  # noqa: BLE001 — the next warm carries on
+                pass
+            finally:
+                lk.release()
+            return done
+
+        if wait:
+            return {"started": True, **run()}
+        threading.Thread(target=run, daemon=True, name="peaks-highlights-warm").start()
+        return {"started": True}
+
+    def highlights_forget(self) -> None:
+        """The index changed (new embeds): finished pivot lists are re-made as asked."""
+        d = self._hl_disk()
+        d["facets"] = {}
+
     # --- pivots ----------------------------------------------------------------------------
 
     def highlights_pivot(self, kind: str, value: str | None = None, scene_id: str | None = None,
@@ -98,12 +252,23 @@ class HighlightsMixin:
         starts: dict[str, float] = {}
         if kind in ("performer", "lookalike"):
             rows = [r for r in pool if str(value) in [str(p) for p in r.get("performer_ids") or []]]
+        elif kind == "her_best":                 # her top moments, one after another, across her scenes
+            if self._hl_loaded(self._model_name()) is None:
+                raise LookupError("her moments aren't ready yet — Peaks is still loading your library's frames")
+            mine = [r["scene_id"] for r in pool if str(value) in [str(p) for p in r.get("performer_ids") or []]]
+            res = self.performer_best(performer_id=str(value), count=HER_BEST * 3, per_scene=3)
+            items = [{**by[h.scene_id], "hl_start": round(h.time, 2)} for h in res["hits"] if h.scene_id in set(mine)][:HER_BEST]
+            if not items:
+                raise LookupError("her moments aren't ready yet — her scenes need embedding first")
+            return {"items": self._hl_moment_items(items), "total": len(items), "kind": kind, "value": value}
         elif kind == "studio":
             rows = [r for r in pool if (r.get("studio") or "") == value]
         elif kind == "tag":
             rows = [r for r in pool if value in (r.get("tags") or [])]
         elif kind == "concept":          # the pool's strongest for it, not everything that clears a bar
-            scores = self.concept_scene_scores(value or "")
+            scores = self._hl_concept_scores(value or "")
+            if scores is None:
+                raise LookupError("that concept is still being worked out — try again in a moment")
             rows = sorted((r for r in pool if scores.get(r["scene_id"], 0) >= CONCEPT_MIN and r["scene_id"] != sid),
                           key=lambda r: -scores[r["scene_id"]])[:RANK_TOP]
         elif kind == "look":
@@ -136,19 +301,62 @@ class HighlightsMixin:
         rows = [r for r in rows if r["scene_id"] != sid]              # somewhere new — not the one on screen
         return {"items": self._hl_items(rows, starts), "total": len(rows), "kind": kind, "value": value}
 
-    # --- the chips for what's on screen ------------------------------------------------------
+    def _hl_moment_items(self, items: list[dict]) -> list[dict]:
+        """A list of moments (a scene can come back with another moment)."""
+        return [{**x, "moments": [], "stream": self.stream_url(x["scene_id"], start=0)} for x in items[:MAX_ITEMS]]
 
-    def highlights_facets(self, scene_id: str, t: float | None = None, tiers: str | None = None) -> dict:
-        """Pivots worth offering for this scene, each with a picture: her photo for a
-        performer, a frame for "this moment" / "similar look", else the cover of the
-        first scene it leads to. `side`: "left" (the people), "right" (the rest).
-        Filters say how many pool scenes they give; ones that give nothing are left out."""
+    # --- the pivots for what's on screen -----------------------------------------------------
+
+    def _hl_pool_sig(self, pool: list[dict]) -> str:
+        return self._hl_hash(sorted((r["scene_id"], r.get("tier"), r.get("studio"), tuple(r.get("performer_ids") or ()),
+                                     tuple(r.get("tags") or ())) for r in pool),
+                             self._hl_index_sig(self._model_name()))
+
+    def highlights_facets(self, scene_id: str, t: float | None = None, tiers: str | None = None,
+                          part: str = "all") -> dict:
+        """Pivots worth offering for this scene, each with a picture (her photo, a
+        frame, else the cover of the first scene it leads to) and, where it leads to
+        one scene first, a `preview` to play on hover. `side`: "left" (the people),
+        "right" (the rest). `part`: "quick" (at once), "slow" (concepts and body
+        words — `pending` while the background warm works them out) or "all"."""
         sid = str(scene_id)
         rows = self._catalogue_all()
         me = next((r for r in rows if r["scene_id"] == sid), None)
         if me is None:
             raise LookupError(f"scene {sid} isn't in your library")
         pool = self._hl_pool_rows(tiers)
+        out: dict = {"scene_id": sid, "chips": [], "pending": False}
+        if part in ("quick", "all"):
+            psig = self._hl_pool_sig(pool)
+            fc = self._hl_disk()["facets"]
+            key = f"{','.join(self._hl_tiers(tiers))}:{sid}"
+            hit = fc.get(key)
+            if hit and hit.get("sig") == psig:
+                out["chips"] += hit["chips"]
+            else:
+                chips = self._hl_quick_chips(me, pool, t)
+                fc[key] = {"sig": psig, "chips": chips}
+                if len(fc) > 20000:
+                    for k in list(fc)[: len(fc) - 20000]:
+                        fc.pop(k, None)
+                self.__dict__["_hl_facets_dirty"] = self.__dict__.get("_hl_facets_dirty", 0) + 1
+                out["chips"] += chips
+        if part in ("slow", "all"):
+            chips, pending = self._hl_slow_chips(me, pool)
+            out["chips"] += chips
+            out["pending"] = pending
+            if pending:
+                self.highlights_warm()
+        return out
+
+    def highlights_flush(self) -> None:
+        """Keep the finished pivot lists on disk (called from the background, not a page)."""
+        if self.__dict__.get("_hl_facets_dirty"):
+            self._hl_facets_dirty = 0
+            self._hl_save()
+
+    def _hl_quick_chips(self, me: dict, pool: list[dict], t: float | None) -> list[dict]:
+        sid = me["scene_id"]
         others = [r for r in pool if r["scene_id"] != sid]
         chips: list[dict] = []
         cover = lambda x: f"/api/scene/{x}/cover"  # noqa: E731
@@ -164,14 +372,20 @@ class HighlightsMixin:
         def has(pid):
             return lambda r: pid in [str(x) for x in r.get("performer_ids") or []]
 
+        def lead(top):
+            return {"preview": self.stream_url(top, start=0), "preview_sid": top} if top else {}
+
         def photo(pid, top):
-            return {"thumb": f"/api/performer/{pid}/photo", "fallback": cover(top) if top else None}
+            return {"thumb": f"/api/performer/{pid}/photo", "fallback": cover(top) if top else None, **lead(top)}
 
         names = dict(zip([str(p) for p in me.get("performer_ids") or []], me.get("performers") or []))
         for pid, name in names.items():
             n, top = first(has(pid))
             if n:
                 chips.append({"kind": "performer", "value": pid, "label": name, "n": n, "side": "left", **photo(pid, top)})
+            if n >= 2:
+                chips.append({"kind": "her_best", "value": pid, "label": f"{name}'s best moments", "n": None,
+                              "side": "left", "thumb": cover(top)})
         if self.__dict__.get("_perf_stats_cache") is not None:      # look-alikes only when the leaderboard is built
             seen = set(names)
             for pid in list(names)[:2]:
@@ -193,27 +407,46 @@ class HighlightsMixin:
             n, top = first(lambda r: r.get("studio") == me["studio"])
             if n:
                 chips.append({"kind": "studio", "value": me["studio"], "label": me["studio"], "n": n,
-                              "side": "left", "thumb": cover(top)})
+                              "side": "left", "thumb": cover(top), **lead(top)})
         idx = self._hl_loaded(self._model_name())
         key = idx.sid_key.get(sid) if idx is not None else None
-        frame = f"/api/frame?key={key}&t={float(t or 0):g}" if key else cover(sid)
         if key:
             chips.append({"kind": "moment", "value": None, "label": "More like this moment", "n": None,
-                          "side": "right", "thumb": frame})
+                          "side": "right", "thumb": f"/api/frame?key={key}&t={float(t or 0):g}"})
         means = self._hl_scene_means()
         if means and sid in means:
             chips.append({"kind": "look", "value": None, "label": "Similar look & body", "n": None,
                           "side": "right", "thumb": cover(sid)})
-        chips += [{**c, "side": "right"} for c in self._hl_body_chips(me)]
-        try:
-            concepts = [(s, n) for s, n in self.trained_concepts()] + \
-                       [(c["slug"], c["name"]) for c in self.sense_concepts("motion") if c.get("trained")]
-        except Exception:  # noqa: BLE001
-            concepts = []
-        for slug, name in concepts:
-            try:
-                sc = self.concept_scene_scores(slug)
-            except Exception:  # noqa: BLE001
+        tags = []
+        for tag in me.get("tags") or []:
+            n, top = first(lambda r, g=tag: g in (r.get("tags") or []))
+            if n and n <= TAG_SHARE_MAX * max(1, len(others)):
+                tags.append({"kind": "tag", "value": tag, "label": tag, "n": n, "side": "right",
+                             "thumb": cover(top), **lead(top)})
+        chips += sorted(tags, key=lambda c: c["n"])[:6]               # the most telling first
+        return chips
+
+    def _hl_slow_chips(self, me: dict, pool: list[dict]) -> tuple[list[dict], bool]:
+        """Concepts and body words from what's kept — `pending` when some aren't worked out yet."""
+        sid = me["scene_id"]
+        others = [r for r in pool if r["scene_id"] != sid]
+        chips: list[dict] = []
+        pending = False
+        pids = [str(p) for p in me.get("performer_ids") or []]
+        if pids:
+            terms = self._hl_body_terms(pids[0])
+            if terms is None:
+                try:
+                    pending = pending or self._hl_loaded(self._clip_name()) is not None
+                except Exception:  # noqa: BLE001
+                    pass
+            for term in terms or []:
+                chips.append({"kind": "body", "value": term, "n": None, "side": "right",
+                              "label": term.removeprefix("a ").removeprefix("an ")})
+        for slug, name in self._hl_concepts():
+            sc = self._hl_concept_scores(slug)
+            if sc is None:          # not worked out yet — unless the warm found it can't be scored now
+                pending = pending or slug not in self.__dict__.get("_hl_unscorable", set())
                 continue
             mine = sc.get(sid, 0)
             vals = [sc[r["scene_id"]] for r in others if r["scene_id"] in sc]
@@ -223,37 +456,9 @@ class HighlightsMixin:
                        key=lambda r: sc[r["scene_id"]], default=None)
             if best is not None:
                 chips.append({"kind": "concept", "value": slug, "label": name, "n": None, "side": "right",
-                              "thumb": cover(best["scene_id"])})
-        tags = []
-        for tag in me.get("tags") or []:
-            n, top = first(lambda r, g=tag: g in (r.get("tags") or []))
-            if n and n <= TAG_SHARE_MAX * max(1, len(others)):
-                tags.append({"kind": "tag", "value": tag, "label": tag, "n": n, "side": "right", "thumb": cover(top)})
-        chips += sorted(tags, key=lambda c: c["n"])[:6]               # the most telling first
-        return {"scene_id": sid, "chips": chips}
-
-    def _hl_body_chips(self, me: dict) -> list[dict]:
-        """Her top body words (from the text-search model), cached per performer."""
-        clip = None
-        try:
-            clip = self._clip_name()
-        except Exception:  # noqa: BLE001
-            return []
-        if self._hl_loaded(clip) is None:
-            return []
-        pids = [str(p) for p in me.get("performer_ids") or []]
-        if not pids:
-            return []
-        cache = self.__dict__.setdefault("_hl_body", {})
-        pid = pids[0]
-        if pid not in cache:
-            try:
-                terms = self.performer_fingerprint(self._scenes_of_performer(pid), top_k=40)
-            except Exception:  # noqa: BLE001
-                terms = []
-            cache[pid] = [t for t, _ in terms if any(w in t.lower() for w in _BODY_WORDS)][:BODY_TERMS]
-        return [{"kind": "body", "value": term, "label": term.removeprefix("a ").removeprefix("an "), "n": None}
-                for term in cache[pid]]
+                              "thumb": f"/api/scene/{best['scene_id']}/cover",
+                              "preview": self.stream_url(best["scene_id"], start=0), "preview_sid": best["scene_id"]})
+        return chips, pending
 
 
 def _date_key(d) -> int:

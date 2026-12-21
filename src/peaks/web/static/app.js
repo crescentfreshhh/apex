@@ -7649,7 +7649,14 @@ function renderReview() {
   const known = rvPickCache.get(r.scene_id);
   let start = rvBestStart(known && known.list ? known.list : (r.moments || []));
   let pinned = false;                                   // a specific moment asked for: never moved
-  if (r.hl_start != null && !(rv.startAt && rv.startAt.sid === r.scene_id)) { start = +r.hl_start; pinned = true; }
+  if (r.hl_start != null && !(rv.startAt && rv.startAt.sid === r.scene_id)) {
+    start = +r.hl_start; pinned = true;
+    const pos = { items: rv.items, i: rv.i };              // a moment list can come back to the same scene
+    if (v.dataset.sid === r.scene_id && !(hl.seen && hl.seen.items === pos.items && hl.seen.i === pos.i)) {
+      try { v.currentTime = start; } catch { /* not seekable yet */ } v.play().catch(() => {});
+    }
+    hl.seen = pos;
+  }
   if (rv.startAt && rv.startAt.sid === r.scene_id) {
     start = rv.startAt.t; rv.startAt = null; pinned = true;
     if (v.dataset.sid === r.scene_id) { v.currentTime = start; v.play().catch(() => {}); }
@@ -7832,25 +7839,80 @@ function rvExit() {
 }
 // --- Highlights: your top-graded flat scenes in the big player, with pivots ---------------
 // Plays in the Review player (←/→ moments, J/K scenes, 1–4 grade, F, M, right-click 👍),
-// fed your Légendaire / Exceptionnelle scenes. A pivot ("more with her", "similar look",
-// "this moment"…) swaps the list for one drawn from them; ← Back returns.
+// fed your Légendaire / Exceptionnelle scenes. Down both sides, pivots as pictures, in
+// sections you can drag to either side and reorder; the rails resize by their inner edge
+// (the player takes the rest) and the cards by the size slider — all remembered here.
+// A pivot swaps the list (← Back returns); shift-click narrows the current list instead.
 const HL_NAMES = { legendaire: "Légendaire", exceptionnelle: "Exceptionnelle", both: "Both" };
+const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } };
 const hl = { tiers: (() => { try { return localStorage.getItem("peaks.hl.tiers") || "both"; } catch { return "both"; } })(),
-  shuffle: false, stack: [], saved: null, facetsFor: null, loadedAt: 0 };
+  shuffle: false, stack: [], saved: null, facetsFor: null, facetCache: new Map(), seen: null };
 const hlTierParam = () => hl.tiers === "both" ? "legendaire,exceptionnelle" : hl.tiers;
+// the sections, and where they sit unless you've moved them
+const HL_SECS = { people: "In this scene", lookalike: "Looks like her", studio: "Studio", grade: "Grade",
+  more: "More like this", body: "Her body", concept: "Your concepts", tag: "Tags", next: "Up next" };
+const HL_KIND_SEC = { performer: "people", her_best: "people", lookalike: "lookalike", studio: "studio",
+  moment: "more", look: "more", body: "body", concept: "concept", tag: "tag" };
+const HL_LAYOUT0 = { left: ["people", "lookalike", "studio"], right: ["grade", "more", "body", "concept", "tag", "next"] };
+function hlLayout() {
+  const l = lsGet("peaks.hl.layout", null);
+  const ok = l && Array.isArray(l.left) && Array.isArray(l.right);
+  const out = ok ? { ...l } : { ...HL_LAYOUT0 };
+  const placed = new Set([...out.left, ...out.right]);
+  for (const k of Object.keys(HL_SECS)) if (!placed.has(k)) (HL_LAYOUT0.left.includes(k) ? out.left : out.right).push(k);
+  out.left = out.left.filter((k) => HL_SECS[k]); out.right = out.right.filter((k) => HL_SECS[k]);
+  const vw = window.innerWidth || 1600;
+  out.wl = out.wl || Math.round(Math.min(420, Math.max(220, vw * 0.12)));
+  out.wr = out.wr || out.wl;
+  out.card = out.card || 220;
+  return out;
+}
+function hlApplySizes() {
+  const L = hlLayout(), st = $("#review .hl-stage"); if (!st) return;
+  st.style.setProperty("--wl", L.wl + "px"); st.style.setProperty("--wr", L.wr + "px");
+  st.style.setProperty("--card", L.card + "px");
+  const sl = $("#hl-card"); if (sl) sl.value = L.card;
+}
+function hlSaveLayout(patch) { lsSet("peaks.hl.layout", { ...hlLayout(), ...patch }); hlApplySizes(); }
+// the trail, remembered: the list you're on and the pivots before it (ids only)
+function hlSaveTrail() {
+  if (rv.source !== "highlights") return;
+  const pack = (items, i, label) => ({ label, i, ids: items.slice(0, 2000).map((x) => x.scene_id),
+    st: items.slice(0, 2000).map((x) => x.hl_start ?? null) });
+  lsSet("peaks.hl.trail", { tiers: hl.tiers, cur: pack(rv.items, rv.i, rv.label),
+    stack: hl.stack.slice(-10).map((s) => pack(s.items, s.i, s.label)) });
+}
+async function hlRestoreTrail() {
+  const t = lsGet("peaks.hl.trail", null);
+  if (!t || t.tiers !== hl.tiers || !t.cur || !t.cur.ids || !t.cur.ids.length) return false;
+  let d;
+  try { d = await api("/api/highlights?" + new URLSearchParams({ tiers: hlTierParam() })); } catch { return false; }
+  const by = new Map(d.items.map((x) => [x.scene_id, x]));
+  const unpack = (p) => p.ids.map((id, k) => by.has(id) ? { ...by.get(id), hl_start: p.st ? p.st[k] : null } : null).filter(Boolean);
+  const cur = unpack(t.cur); if (!cur.length) return false;
+  hl.stack = (t.stack || []).map((s) => ({ items: unpack(s), i: Math.min(s.i || 0, Math.max(0, unpack(s).length - 1)), label: s.label }))
+    .filter((s) => s.items.length);
+  Object.assign(rv, { items: cur, i: Math.min(t.cur.i || 0, cur.length - 1), label: t.cur.label, source: "highlights", note: "" });
+  return true;
+}
 async function openHighlights() {
+  api("/api/highlights/warm", { method: "POST" }).catch(() => {});      // the slow pivots, worked out behind
+  hlBuildRails();
   if (rv.source !== "highlights") {
     hl.saved = { items: rv.items, i: rv.i, label: rv.label, source: rv.source, note: rv.note, loadedAt: rv.loadedAt };
     if (hl.items && hl.items.length) {                 // where you left Highlights
       Object.assign(rv, { items: hl.items, i: hl.i || 0, label: hl.label, source: "highlights", note: "" });
       hlRender(); renderReview(); return;
     }
+    if (await hlRestoreTrail()) { hlRender(); renderReview(); return; }
     return hlLoad();
   }
   hlRender(); renderReview();
 }
 function hlLeave() {                                   // back to Review: your queue as it was
   if (rv.source !== "highlights") return;
+  hlSaveTrail();
   Object.assign(hl, { items: rv.items, i: rv.i, label: rv.label });
   $("#hl-bar").hidden = true; hlRails(false); hl.facetsFor = null;
   const s = hl.saved || { items: [], i: 0, label: "", source: "default", note: "" };
@@ -7877,90 +7939,230 @@ function hlRender() {
   $("#hl-back").hidden = !hl.stack.length;
   $("#hl-crumbs").innerHTML = hl.stack.length
     ? hl.stack.map((s, k) => `<a href="#" data-crumb="${k}">${esc(s.label)}</a>`).join(" › ") + ` › <b>${esc(rv.label)}</b>` : "";
+  hlSaveTrail();
 }
 $("#hl-bar")?.addEventListener("click", (e) => {
   const t = e.target.closest("[data-hlt]");
-  if (t) { hl.tiers = t.dataset.hlt; try { localStorage.setItem("peaks.hl.tiers", hl.tiers); } catch {} hl.facetsFor = null; return hlLoad(); }
+  if (t) { hl.tiers = t.dataset.hlt; try { localStorage.setItem("peaks.hl.tiers", hl.tiers); } catch {} hl.facetsFor = null; hl.facetCache.clear(); return hlLoad(); }
   if (e.target.closest("#hl-shuffle")) { hl.shuffle = !hl.shuffle; return hlLoad(); }
   if (e.target.closest("#hl-back")) return hlBack();
+  if (e.target.closest("#hl-reset")) { lsSet("peaks.hl.layout", null); hlBuildRails(true); hl.facetsFor = null; return renderReview(); }
   const c = e.target.closest("[data-crumb]");
   if (c) { e.preventDefault(); const k = +c.dataset.crumb; hl.stack.length = k + 1; hlBack(); }
 });
+$("#hl-card")?.addEventListener("input", (e) => hlSaveLayout({ card: +e.target.value }));
 function hlBack() {
   const s = hl.stack.pop(); if (!s) return;
   Object.assign(rv, { items: s.items, i: s.i, label: s.label });
   hl.facetsFor = null; hlRender(); renderReview();
 }
-// the pivots for what's on screen, as pictures down both sides of the player: the people
-// on the left (her, look-alikes, the studio), the rest on the right under a compact grade
-// box (this moment, similar look, her body, your concepts, tags), then what's up next
+// --- the rails: sections in your order, on your side ---
 function hlRails(on) {
   $("#hl-left").hidden = !on; $("#hl-right").hidden = !on;
+  document.querySelectorAll("#review .hl-grip").forEach((g) => (g.hidden = !on));
   const g = $("#rv-grades"); if (!g) return;
-  if (on && g.parentElement.id !== "hl-grade-slot") $("#hl-grade-slot").append(g);
-  if (!on && g.parentElement.id === "hl-grade-slot") $("#rv-settle").after(g);
+  const slot = $("#hl-sec-grade .hl-grid");
+  if (on && slot && g.parentElement !== slot) slot.append(g);
+  if (!on && g.parentElement && g.parentElement.closest(".hl-sec")) $("#rv-settle").after(g);
 }
-const HL_SECTIONS = { performer: "In this scene", lookalike: "Looks like her", studio: "Studio", moment: "More like this",
-  look: "More like this", body: "Her body", concept: "Your concepts", tag: "Tags" };
+function hlBuildRails(reset = false) {
+  const L = hlLayout();
+  for (const [side, keys] of [["left", L.left], ["right", L.right]]) {
+    const rail = $(side === "left" ? "#hl-left" : "#hl-right");
+    for (const k of keys) {
+      let sec = document.getElementById("hl-sec-" + k);
+      if (!sec) {
+        sec = document.createElement("section");
+        sec.className = "hl-sec"; sec.id = "hl-sec-" + k; sec.dataset.sec = k;
+        sec.innerHTML = `<h4 class="hl-h" draggable="true" title="Drag to move this section — to the other side too"><span>${esc(HL_SECS[k])}</span><span class="hl-drag">⋮⋮</span></h4><div class="hl-grid g-${k}"></div>`;
+      }
+      rail.append(sec);
+    }
+  }
+  if (reset) hlRails(rv.source === "highlights");
+  hlApplySizes();
+}
+// drag a section by its heading: drop it in either rail, above or below another
+(() => {
+  let drag = null;
+  document.addEventListener("dragstart", (e) => {
+    const h = e.target.closest?.(".hl-sec > .hl-h"); if (!h) return;
+    drag = h.parentElement; drag.classList.add("dragging");
+    e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", drag.dataset.sec);
+  });
+  document.addEventListener("dragover", (e) => {
+    if (!drag) return;
+    const rail = e.target.closest?.("#hl-left, #hl-right"); if (!rail) return;
+    e.preventDefault();
+    const after = [...rail.querySelectorAll(":scope > .hl-sec:not(.dragging)")].find((s) => {
+      const b = s.getBoundingClientRect(); return e.clientY < b.top + b.height / 2;
+    });
+    if (after) rail.insertBefore(drag, after); else rail.append(drag);
+  });
+  document.addEventListener("dragend", () => {
+    if (!drag) return;
+    drag.classList.remove("dragging"); drag = null;
+    const ids = (sel) => [...document.querySelectorAll(sel + " > .hl-sec")].map((s) => s.dataset.sec);
+    hlSaveLayout({ left: ids("#hl-left"), right: ids("#hl-right") });
+  });
+})();
+// resize a rail by its inner edge: the player takes (or gives) the width
+(() => {
+  document.addEventListener("pointerdown", (e) => {
+    const g = e.target.closest?.("#review .hl-grip"); if (!g) return;
+    e.preventDefault(); g.setPointerCapture(e.pointerId);
+    const side = g.dataset.side, x0 = e.clientX, L = hlLayout(), w0 = side === "l" ? L.wl : L.wr;
+    const move = (ev) => {
+      const w = Math.round(Math.min(800, Math.max(140, w0 + (side === "l" ? ev.clientX - x0 : x0 - ev.clientX))));
+      $("#review .hl-stage").style.setProperty(side === "l" ? "--wl" : "--wr", w + "px");
+      g.dataset.w = w;
+    };
+    const up = () => {
+      g.removeEventListener("pointermove", move); g.removeEventListener("pointerup", up);
+      if (g.dataset.w) hlSaveLayout(side === "l" ? { wl: +g.dataset.w } : { wr: +g.dataset.w });
+    };
+    g.addEventListener("pointermove", move); g.addEventListener("pointerup", up);
+  });
+  document.addEventListener("dblclick", (e) => {       // double-click an edge: back to the usual width
+    const g = e.target.closest?.("#review .hl-grip"); if (!g) return;
+    hlSaveLayout(g.dataset.side === "l" ? { wl: 0 } : { wr: 0 });
+  });
+})();
 function hlTile(c, k) {
   const pic = c.thumb ? `<img src="${esc(c.thumb)}" alt="" loading="lazy" onerror="${c.fallback ? `if(this.dataset.f){this.remove()}else{this.dataset.f=1;this.src='${esc(c.fallback)}'}` : "this.remove()"}" />` : "";
   const shape = c.kind === "performer" || c.kind === "lookalike" ? "face" : c.kind === "body" ? "word" : "wide";
-  return `<button class="hl-tile ${shape} k-${c.kind}" data-k="${k}" title="${esc(c.label)}${c.n != null ? ` — ${c.n} more` : ""}">
+  const tip = `${c.label}${c.n != null ? ` — ${c.n} more` : ""} · shift-click: narrow the list you're on`;
+  return `<button class="hl-tile ${shape} k-${c.kind}" data-k="${k}" title="${esc(tip)}"${c.preview ? ` data-preview="${esc(c.preview)}"` : ""}>
       ${shape === "word" ? "" : `<span class="hl-pic">${pic}</span>`}
       <span class="hl-cap"><span class="hl-nm">${esc(c.label)}</span>${c.n != null ? `<span class="hl-n">${c.n.toLocaleString()}</span>` : ""}</span></button>`;
 }
-function hlGroup(chips, all) {
-  const out = []; let cur = null;
-  for (const c of chips) {
-    const sec = HL_SECTIONS[c.kind] || "";
-    if (sec !== cur) { if (cur !== null) out.push("</div>"); out.push(`<h4 class="hl-h">${esc(sec)}</h4><div class="hl-grid g-${c.kind}">`); cur = sec; }
-    out.push(hlTile(c, all.indexOf(c)));
+function hlFill(chips, all, kinds) {                   // each section gets its tiles; empty ones hide
+  const by = {};
+  for (const c of chips) (by[HL_KIND_SEC[c.kind]] ||= []).push(c);
+  for (const k of kinds) {
+    const sec = document.getElementById("hl-sec-" + k); if (!sec) continue;
+    const list = by[k] || [];
+    sec.querySelector(".hl-grid").innerHTML = list.map((c) => hlTile(c, all.indexOf(c))).join("");
+    sec.hidden = !list.length;
   }
-  if (cur !== null) out.push("</div>");
-  return out.join("");
 }
 function hlUpNext() {
-  return rv.items.slice(rv.i + 1, rv.i + 5).map((x, k) => `<button class="hl-tile wide" data-j="${rv.i + 1 + k}" title="${esc(x.title)}">
-      <span class="hl-pic"><img src="/api/scene/${encodeURIComponent(x.scene_id)}/cover" alt="" loading="lazy" onerror="this.remove()" /></span>
+  const sec = $("#hl-sec-next"); if (!sec) return;
+  const list = rv.items.slice(rv.i + 1, rv.i + 5);
+  sec.querySelector(".hl-grid").innerHTML = list.map((x, k) => `<button class="hl-tile wide" data-j="${rv.i + 1 + k}" title="${esc(x.title)}"
+      data-preview="${esc(x.stream)}"><span class="hl-pic"><img src="/api/scene/${encodeURIComponent(x.scene_id)}/cover" alt="" loading="lazy" onerror="this.remove()" /></span>
       <span class="hl-cap"><span class="hl-nm">${esc(x.title)}</span></span></button>`).join("");
+  sec.hidden = !list.length;
 }
+// a scene's pivots: the quick ones at once, the slow ones (concepts, body words) as they're ready
+function hlFacets(sid, part) {
+  const key = `${hlTierParam()}|${sid}|${part}`;
+  let p = hl.facetCache.get(key);
+  if (!p) {
+    p = api("/api/highlights/facets?" + new URLSearchParams({ scene_id: sid, tiers: hlTierParam(), part, t: String(rv.start || 0) }));
+    p.catch(() => hl.facetCache.delete(key));
+    hl.facetCache.set(key, p);
+    if (hl.facetCache.size > 120) hl.facetCache.delete(hl.facetCache.keys().next().value);
+  }
+  return p;
+}
+const HL_QUICK = ["people", "lookalike", "studio", "more", "tag"], HL_SLOW = ["body", "concept"];
 async function hlScene(r) {
   hlRails(true);
-  const L = $("#hl-left"), R = $("#hl-right-body");
-  const next = () => { const n = hlUpNext(); return n ? `<h4 class="hl-h">Up next</h4><div class="hl-grid g-next">${n}</div>` : ""; };
-  if (hl.facetsFor === r.scene_id) { R.querySelector(".hl-next-wrap").innerHTML = next(); return; }
+  hlUpNext();
+  if (hl.facetsFor === r.scene_id) return;
   hl.facetsFor = r.scene_id;
-  L.innerHTML = '<span class="faint small">Finding pivots…</span>';
-  R.innerHTML = `<div class="hl-piv"></div><div class="hl-next-wrap">${next()}</div>`;
-  let d;
-  try { d = await api("/api/highlights/facets?" + new URLSearchParams({ scene_id: r.scene_id, tiers: hlTierParam(), t: String(rv.start || 0) })); }
-  catch { L.innerHTML = ""; return; }
-  if (hl.facetsFor !== r.scene_id) return;
-  const left = d.chips.filter((c) => c.side === "left"), right = d.chips.filter((c) => c.side !== "left");
-  L.innerHTML = left.length ? hlGroup(left, d.chips) : '<p class="faint small">Nobody else in this scene is in your highlights.</p>';
-  R.querySelector(".hl-piv").innerHTML = hlGroup(right, d.chips);
-  const click = (e) => {
-    const j = e.target.closest("[data-j]"); if (j) { rv.i = +j.dataset.j; renderReview(); return; }
-    const b = e.target.closest("[data-k]"); if (b) hlPivot(d.chips[+b.dataset.k], r);
+  const chips = { quick: [], slow: [] };
+  const draw = () => {
+    const all = [...chips.quick, ...chips.slow];
+    hlFill(chips.quick, all, HL_QUICK); hlFill(chips.slow, all, HL_SLOW);
+    const click = (e) => {
+      const j = e.target.closest("[data-j]"); if (j) { rv.i = +j.dataset.j; renderReview(); return; }
+      const b = e.target.closest("[data-k]"); if (b) hlPivot(all[+b.dataset.k], r, e.shiftKey);
+    };
+    $("#hl-left").onclick = click; $("#hl-right").onclick = click;
   };
-  L.onclick = click; R.onclick = click;
+  HL_QUICK.concat(HL_SLOW).forEach((k) => { const s = document.getElementById("hl-sec-" + k); if (s) s.hidden = true; });
+  $("#hl-left").onclick = $("#hl-right").onclick = (e) => {
+    const j = e.target.closest("[data-j]"); if (j) { rv.i = +j.dataset.j; renderReview(); }
+  };
+  hlFacets(r.scene_id, "quick").then((d) => { if (hl.facetsFor === r.scene_id) { chips.quick = d.chips; draw(); } }).catch(() => {});
+  const slow = async (tries) => {
+    const key = `${hlTierParam()}|${r.scene_id}|slow`;
+    let d;
+    try { d = await hlFacets(r.scene_id, "slow"); } catch { return; }
+    if (hl.facetsFor !== r.scene_id) return;
+    chips.slow = d.chips; draw();
+    if (d.pending && tries > 0 && !document.hidden) {          // still being worked out: ask again shortly
+      hl.facetCache.delete(key);
+      setTimeout(() => { if (hl.facetsFor === r.scene_id) slow(tries - 1); }, 4000);
+    }
+  };
+  slow(8);
+  const nx = rv.items[rv.i + 1];                         // the next scene's, ready before you get there
+  if (nx) { hlFacets(nx.scene_id, "quick").catch(() => {}); hlFacets(nx.scene_id, "slow").catch(() => {}); }
 }
-async function hlPivot(c, r) {
+async function hlPivot(c, r, narrow = false) {
   const v = $("#rv-v");
   const q = { kind: c.kind, tiers: hlTierParam(), scene_id: r.scene_id, ...(c.value != null ? { value: c.value } : {}) };
   if (c.kind === "moment") q.t = (v.currentTime || 0).toFixed(2);   // Highlights plays from start=0: the clock is the scene's
   let d;
   try { d = await api("/api/highlights/pivot?" + new URLSearchParams(q)); } catch (e) { return toast(e.message, true); }
-  if (!d.items.length) return toast("Nothing in your highlights for that pivot");
+  let items = d.items, label = c.kind === "moment" ? "Like that moment" : c.label;
+  if (narrow) {                                          // shift-click: the list you're on, narrowed by this pivot
+    const got = new Map(d.items.map((x) => [x.scene_id, x]));
+    items = rv.items.filter((x) => got.has(x.scene_id)).map((x) => ({ ...x, hl_start: got.get(x.scene_id).hl_start ?? x.hl_start }));
+    if (r && got.size && !items.some((x) => x.scene_id === r.scene_id) && rv.items.some((x) => x.scene_id === r.scene_id)) { /* this scene isn't in it */ }
+    label = `${rv.label} + ${label}`;
+  }
+  if (!items.length) return toast(narrow ? "Nothing in this list matches that too" : "Nothing in your highlights for that pivot");
   hl.stack.push({ items: rv.items, i: rv.i, label: rv.label });
   if (hl.stack.length > 30) hl.stack.shift();
-  Object.assign(rv, { items: d.items, i: 0, label: c.kind === "moment" ? "Like that moment" : c.label });
+  Object.assign(rv, { items, i: 0, label });
   hl.facetsFor = null; hlRender(); renderReview();
 }
 document.addEventListener("keydown", (e) => {          // Backspace: back out of a pivot
   if (e.key !== "Backspace" || rv.source !== "highlights" || !$("#review")?.classList.contains("active")) return;
   if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
   if (hl.stack.length) { e.preventDefault(); hlBack(); }
+});
+// hover a tile: a few silent seconds of where it leads
+(() => {
+  let timer = 0, cur = null;
+  const stop = () => { clearTimeout(timer); if (cur) { cur.querySelector("video.hl-prev")?.remove(); cur = null; } };
+  document.addEventListener("pointerover", (e) => {
+    const t = e.target.closest?.("#review.hl .hl-tile[data-preview]");
+    if (t === cur) return;
+    stop(); if (!t || e.pointerType === "touch") return;
+    cur = t;
+    timer = setTimeout(() => {
+      const pic = t.querySelector(".hl-pic"); if (!pic || t !== cur) return;
+      const v = document.createElement("video");
+      v.className = "hl-prev"; v.muted = true; v.playsInline = true; v.loop = true; v.src = t.dataset.preview;
+      v.onloadedmetadata = () => { try { v.currentTime = (v.duration || 0) * 0.35; } catch {} v.play().catch(() => {}); };
+      pic.append(v);
+    }, 350);
+  });
+  document.addEventListener("pointerout", (e) => {
+    if (cur && !cur.contains(e.relatedTarget)) stop();
+  });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
+})();
+// full screen in Highlights: the player fills the screen, and the rails slide in at its edges
+function hlFullscreen() {
+  const st = $("#review .hl-stage");
+  if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return true; }
+  if (rv.source !== "highlights" || !st) return false;
+  st.requestFullscreen?.().catch(() => {});
+  return true;
+}
+document.addEventListener("mousemove", (e) => {
+  const st = document.fullscreenElement;
+  if (!st || !st.classList.contains("hl-stage")) return;
+  const edge = Math.max(90, innerWidth * 0.06);
+  const inL = $("#hl-left").matches(":hover"), inR = $("#hl-right").matches(":hover");
+  st.classList.toggle("show-l", e.clientX < edge || inL);
+  st.classList.toggle("show-r", e.clientX > innerWidth - edge || inR);
 });
 
 // the picks of a scene, fetched once (the next scene's ahead of time); thumbnails preloaded
@@ -8106,6 +8308,7 @@ function setTheater(on) {
   try { localStorage.setItem("peaks_theater", on ? "1" : "0"); } catch { /* ignore */ }
 }
 function rvFullscreen() {
+  if (hlFullscreen()) return;
   const box = $(".rv-player");
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   else box?.requestFullscreen?.().catch(() => {});
