@@ -218,7 +218,7 @@ function showView(name) {
   document.querySelectorAll(".tab-b[data-tab-view]").forEach((x) => x.classList.toggle("on", x.dataset.tabView === name));
   $("#tab-more")?.classList.toggle("on", !["foryou", "review", "catalogue"].includes(name));
   const sec = name === "highlights" ? "review" : name;          // Highlights plays in the Review player
-  if (name !== "highlights" && typeof hlCancelPictures === "function") hlCancelPictures();
+  if (name !== "highlights" && typeof hlCancelPictures === "function") { hlCancelPictures(); hlLeave(); }
   document.querySelectorAll(".view").forEach((x) => x.classList.toggle("active", x.id === sec));
   $("#review")?.classList.toggle("hl", name === "highlights");
   if (name !== "lab" && typeof sxStop === "function") sxStop();
@@ -480,9 +480,10 @@ function speedWeekHTML(w) {
 }
 async function loadSpeed() {
   let d, w = null;
-  let su = null, wk = null;
-  try { [d, w, su, wk] = await Promise.all([api("/api/perf?minutes=30"), api("/api/perf/report").catch(() => null),
-    api("/api/perf/startup").catch(() => null), api("/api/perf/workers").catch(() => null)]); } catch { return; }
+  let su = null, wk = null, hg = null;
+  try { [d, w, su, wk, hg] = await Promise.all([api("/api/perf?minutes=30"), api("/api/perf/report").catch(() => null),
+    api("/api/perf/startup").catch(() => null), api("/api/perf/workers").catch(() => null),
+    api("/api/perf/hangs").catch(() => null)]); } catch { return; }
   const slow = d.routes.filter((r) => r.p95_ms >= 1000);
   const sum = $("#speed-sum");
   if (sum) sum.textContent = (slow.length ? `${slow.length} slow route${slow.length > 1 ? "s" : ""}` : "all quick") +
@@ -503,7 +504,14 @@ async function loadSpeed() {
       <b>${p.level}</b> · freed ${p.freed_mb} MB (${(p.rss_before_mb / 1024).toFixed(1)} → ${(p.rss_after_mb / 1024).toFixed(1)} GB)
       ${p.dropped.length ? "· " + esc(p.dropped.join("; ")) : ""}</li>`).join("")}</ul>`
       : '<p class="dim">None — pages kept their caches.</p>'}
-    ${speedMemHTML(d.memory)}${speedWorkersHTML(wk)}${speedStartupHTML(su)}`;
+    ${speedMemHTML(d.memory)}${speedWorkersHTML(wk)}${speedHangsHTML(hg)}${speedStartupHTML(su)}`;
+}
+// freezes Peaks caught itself in: what every part of it was doing at that moment
+function speedHangsHTML(hg) {
+  const r = (hg && hg.reports) || [];
+  if (!r.length) return "";
+  return `<h4>Freezes caught</h4><ul class="speed-p">${r.map((x) => `<li class="warn">${esc(new Date(x.at * 1000).toLocaleString())} ·
+    ${esc((x.what || "").replace(/^\S+ /, ""))} · <a href="/api/perf/hangs/${encodeURIComponent(x.name)}" download>⬇ report</a></li>`).join("")}</ul>`;
 }
 // how busy the request workers are right now — all busy means pages wait their turn
 function speedWorkersHTML(wk) {
@@ -7651,6 +7659,7 @@ async function rvMergeFresh() {
   if ($("#review")?.classList.contains("active")) renderReview();
 }
 function renderReview() {
+  if (rv.source === "highlights" && !hlShowing()) hlLeave();      // Review on screen: its own queue, never Highlights'
   const r = rv.items[rv.i];
   if (r && r.stub && rv.source === "highlights") {          // its details are still on the way
     $("#rv-title").textContent = "Loading…";
@@ -7903,6 +7912,9 @@ const hl = { tiers: (() => { try { return localStorage.getItem("peaks.hl.tiers")
   order: lsGet("peaks.hl.order", "mixed"), stack: [], saved: null, facetsFor: null, facetCache: new Map(), seen: null };
 const HL_ORDER = { mixed: "mixed", best: "best first", random: "random" };
 const hlTierParam = () => hl.tiers === "both" ? "legendaire,exceptionnelle" : hl.tiers;
+// Highlights shares the Review player: it may only touch it while Highlights is on screen
+// (an answer that lands after you've moved on is kept for when you come back)
+const hlShowing = () => !!$("#review")?.classList.contains("hl");
 // the sections, and where they sit unless you've moved them
 const HL_SECS = { people: "In this scene", lookalike: "Looks like her", studio: "Studio", grade: "Grade",
   more: "More like this", body: "Her body", concept: "Your concepts", tag: "Tags", next: "Up next" };
@@ -7948,7 +7960,7 @@ async function hlRestoreTrail() {
   const cur = unpack(t.cur); if (!cur.length) return false;
   hl.stack = (t.stack || []).map((s) => ({ items: unpack(s), i: Math.min(s.i || 0, Math.max(0, unpack(s).length - 1)), label: s.label }))
     .filter((s) => s.items.length);
-  Object.assign(rv, { items: cur, i: Math.min(t.cur.i || 0, cur.length - 1), label: t.cur.label, source: "highlights", note: "" });
+  Object.assign(hl, { items: cur, i: Math.min(t.cur.i || 0, cur.length - 1), label: t.cur.label });   // the player takes it if you're still here
   return true;
 }
 async function openHighlights() {
@@ -7960,13 +7972,19 @@ async function openHighlights() {
       Object.assign(rv, { items: hl.items, i: hl.i || 0, label: hl.label, source: "highlights", note: "" });
       hlRender(); renderReview(); return;
     }
-    if (await hlRestoreTrail()) { hlRender(); renderReview(); return; }
+    if (await hlRestoreTrail()) {
+      if (!hlShowing() || rv.source === "highlights") return;          // moved on: kept in hl for your return
+      Object.assign(rv, { items: hl.items, i: hl.i || 0, label: hl.label, source: "highlights", note: "" });
+      hlRender(); renderReview(); return;
+    }
+    if (!hlShowing()) return;
     return hlLoad();
   }
   hlRender(); renderReview();
 }
 function hlLeave() {                                   // back to Review: your queue as it was
-  if (rv.source !== "highlights") return;
+  $("#hl-bar") && ($("#hl-bar").hidden = true);
+  if (rv.source !== "highlights") { hlRails(false); return; }
   hlSaveTrail();
   Object.assign(hl, { items: rv.items, i: rv.i, label: rv.label });
   $("#hl-bar").hidden = true; hlRails(false); hl.facetsFor = null;
@@ -7980,7 +7998,9 @@ async function hlLoad() {
   try { d = await api("/api/highlights?" + new URLSearchParams({ tiers: hlTierParam(), order: hl.order })); }
   catch (e) { toast(e.message, true); return; }
   hl.stack = [];
-  Object.assign(rv, { items: d.items, i: 0, label: `${HL_NAMES[hl.tiers]} · ${HL_ORDER[hl.order]}`, source: "highlights", note: "" });
+  const label = `${HL_NAMES[hl.tiers]} · ${HL_ORDER[hl.order]}`;
+  if (!hlShowing()) { Object.assign(hl, { items: d.items, i: 0, label }); return; }   // you've moved on: kept for later
+  Object.assign(rv, { items: d.items, i: 0, label, source: "highlights", note: "" });
   if (!d.items.length) {
     $("#rv-empty").innerHTML = `<h2>No ${esc(HL_NAMES[hl.tiers])} flat scenes yet</h2><p class="muted">Grade some scenes ${esc(HL_NAMES.legendaire)} or ${esc(HL_NAMES.exceptionnelle)} and they show up here.</p>`;
   }
@@ -7988,7 +8008,8 @@ async function hlLoad() {
 }
 function hlRender() {
   const bar = $("#hl-bar"); if (!bar) return;
-  bar.hidden = rv.source !== "highlights";
+  bar.hidden = rv.source !== "highlights" || !hlShowing();
+  if (bar.hidden) return;
   bar.querySelectorAll("[data-hlt]").forEach((b) => b.classList.toggle("on", b.dataset.hlt === hl.tiers));
   bar.querySelectorAll("[data-hlo]").forEach((b) => b.classList.toggle("on", b.dataset.hlo === hl.order));
   $("#hl-back").hidden = !hl.stack.length;
@@ -8014,6 +8035,7 @@ function hlBack() {
 }
 // --- the rails: sections in your order, on your side ---
 function hlRails(on) {
+  on = on && hlShowing();
   $("#hl-left").hidden = !on; $("#hl-right").hidden = !on;
   document.querySelectorAll("#review .hl-grip").forEach((g) => (g.hidden = !on));
   const g = $("#rv-grades"); if (!g) return;
@@ -8160,6 +8182,7 @@ async function hlEnsure(from) {
   finally { ids.forEach((id) => busy.delete(id)); }
 }
 async function hlScene(r) {
+  if (!hlShowing()) return;
   hlRails(true);
   if (rv.items.slice(rv.i + 1, rv.i + 31).some((x) => x.stub)) hlEnsure(rv.i + 1).then(hlUpNext);
   hlUpNext();
@@ -8208,6 +8231,7 @@ async function hlPivot(c, r, narrow = false) {
   try { d = await api("/api/highlights/pivot?" + new URLSearchParams(q)); }
   catch (e) { return toast(e.message, true); }
   finally { clearTimeout(slow); tile?.classList.remove("busy"); }
+  if (!hlShowing() || rv.source !== "highlights") return;            // you've moved on meanwhile
   let items = d.items, label = c.kind === "moment" ? "Like that moment" : c.label;
   if (narrow) {                                          // shift-click: the list you're on, narrowed by this pivot
     const got = new Map(d.items.map((x) => [x.scene_id, x]));

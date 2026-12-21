@@ -294,3 +294,121 @@ def report() -> dict | None:
 
 def log_path() -> Path | None:
     return _state["path"]
+
+
+# --- freeze watchdog: when Peaks stops answering, write down where every thread is ---
+# The web server answers everything from one event loop and runs ordinary requests in a
+# pool of workers. A loop that stops ticking, or a pool that stays full, means pages
+# hang; then every thread's stack goes to a hang report beside crash.log (and a line in
+# crash.log), so after the restart it can be read on the Speed panel / downloaded.
+
+_hang: dict = {"beat": time.monotonic(), "limiter": None, "full_since": None, "last_dump": 0.0, "dir": None}
+HANG_LOOP_SEC = 10.0          # the event loop hasn't ticked for this long
+HANG_POOL_SEC = 20.0          # every worker busy for this long
+HANG_KEEP = 5
+
+
+HANG_HARD_SEC = 30.0          # past this, the low-level dump (works even if Python itself is stuck)
+
+
+def loop_beat() -> None:
+    _hang["beat"] = time.monotonic()
+    fh = _state.get("fh")
+    if fh is not None:
+        try:   # re-armed every beat: fires only if the loop stops beating for HANG_HARD_SEC
+            faulthandler.dump_traceback_later(HANG_HARD_SEC, repeat=False, file=fh, exit=False)
+        except (OSError, ValueError, RuntimeError):
+            pass
+
+
+def watch_pool(limiter) -> None:
+    _hang["limiter"] = limiter
+
+
+def hang_dir() -> Path | None:
+    p = _state.get("path")
+    return (Path(p).parent / "hangs") if p else None
+
+
+def _dump(reason: str) -> str | None:
+    import traceback
+
+    d = hang_dir()
+    if d is None:
+        return None
+    lines = [f"{_stamp()} Peaks stopped answering: {reason}", ""]
+    lim = _hang.get("limiter")
+    if lim is not None:
+        try:
+            lines.append(f"request workers: {int(lim.borrowed_tokens)} of {int(lim.total_tokens)} busy")
+        except Exception:  # noqa: BLE001
+            pass
+    names = {t.ident: t.name for t in threading.enumerate()}
+    for ident, frame in sys._current_frames().items():
+        lines += ["", f"--- thread {names.get(ident, ident)} ---"]
+        lines += [l.rstrip() for l in traceback.format_stack(frame)]
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / f"hang-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        for old in sorted(d.glob("hang-*.txt"))[:-HANG_KEEP]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        return None
+    _write(f"{_stamp()} [hang] {reason} — every thread's stack saved to {p.name}")
+    return p.name
+
+
+def check_hang(now: float | None = None) -> str | None:
+    """One look (the watchdog thread calls this every 2 s). Returns the report's name if
+    it wrote one. At most one report per two minutes."""
+    now = time.monotonic() if now is None else now
+    reason = None
+    if now - _hang["beat"] > HANG_LOOP_SEC:
+        reason = f"the event loop hasn't moved for {now - _hang['beat']:.0f} s (every page waits on it)"
+    lim = _hang.get("limiter")
+    if lim is not None:
+        try:
+            full = lim.borrowed_tokens >= lim.total_tokens
+        except Exception:  # noqa: BLE001
+            full = False
+        if full:
+            _hang["full_since"] = _hang["full_since"] or now
+            if now - _hang["full_since"] > HANG_POOL_SEC and reason is None:
+                reason = f"every request worker has been busy for {now - _hang['full_since']:.0f} s"
+        else:
+            _hang["full_since"] = None
+    if reason is None or now - _hang["last_dump"] < 120:
+        return None
+    _hang["last_dump"] = now
+    return _dump(reason)
+
+
+def start_hang_watch() -> None:
+    if _hang.get("thread"):
+        return
+
+    def run():
+        while True:
+            time.sleep(2.0)
+            try:
+                check_hang()
+            except Exception:  # noqa: BLE001 — a watchdog never dies
+                pass
+    t = threading.Thread(target=run, daemon=True, name="peaks-hang-watch")
+    _hang["thread"] = t
+    t.start()
+
+
+def hang_reports() -> list[dict]:
+    d = hang_dir()
+    if d is None or not d.exists():
+        return []
+    out = []
+    for p in sorted(d.glob("hang-*.txt"), reverse=True):
+        try:
+            first = p.read_text(encoding="utf-8").splitlines()[0]
+        except (OSError, IndexError):
+            first = ""
+        out.append({"name": p.name, "at": p.stat().st_mtime, "what": first})
+    return out

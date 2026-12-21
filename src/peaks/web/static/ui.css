@@ -1504,3 +1504,6 @@ body.picks-off .pick-span { display: none !important; }
   background-size: 200% 100%; animation: hlBusy 1s linear infinite; }
 @keyframes hlBusy { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { .hl-tile.busy::after { animation: none; } }
+
+/* Highlights' own parts never show on the Review queue (they share the player) */
+#review:not(.hl) #hl-bar, #review:not(.hl) #hl-left, #review:not(.hl) #hl-right, #review:not(.hl) .hl-grip { display: none !important; }

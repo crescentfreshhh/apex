@@ -538,9 +538,33 @@ def create_app(cfg=None):
         import anyio
 
         try:
-            anyio.to_thread.current_default_thread_limiter().total_tokens = 80
+            lim = anyio.to_thread.current_default_thread_limiter()
+            lim.total_tokens = 80
+            forensics.watch_pool(lim)
         except Exception:  # noqa: BLE001
             pass
+        import asyncio
+
+        async def _beat():                    # the freeze watchdog's heartbeat from the event loop
+            while True:
+                forensics.loop_beat()
+                await asyncio.sleep(1.0)
+        app.state._loop_beat = asyncio.get_running_loop().create_task(_beat())
+        forensics.start_hang_watch()
+
+    @app.get("/api/perf/hangs")
+    def perf_hangs():
+        """Freeze reports (every thread's stack when Peaks stopped answering), newest first."""
+        return {"reports": forensics.hang_reports()}
+
+    @app.get("/api/perf/hangs/{name}")
+    def perf_hang_file(name: str):
+        import re as _re
+
+        d = forensics.hang_dir()
+        if not _re.fullmatch(r"hang-\d{8}-\d{6}\.txt", name) or d is None or not (d / name).is_file():
+            raise HTTPException(404, "no such report")
+        return FileResponse(d / name, media_type="text/plain", filename=name)
 
     @app.get("/api/perf/workers")
     async def perf_workers():
