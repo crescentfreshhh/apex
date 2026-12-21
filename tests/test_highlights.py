@@ -269,3 +269,31 @@ def test_sketch_matches_the_exact_search_on_a_bigger_index():
     exact.sort(key=lambda x: -x[1])
     assert [g[0] for g in got] == [e[0] for e in exact[:20]]
     assert all(abs(g[2] - e[2]) < 1e-6 for g, e in zip(got, exact[:20]))
+
+
+def test_radio_is_a_highlights_list_of_your_taste_starting_at_the_matching_moment(svc, monkeypatch):
+    """Radio lives in Highlights: your taste across the library (graded or not, flat only),
+    each scene starting where it matched, never what's already played."""
+    from peaks.search import Hit
+
+    _index(svc, monkeypatch)
+    asked = {}
+
+    def rec(self, top_k=60, exclude=None, shuffle=None, profile=None, **kw):
+        asked.update(exclude=set(exclude or ()), shuffle=shuffle)
+        hits = [Hit("5", "k5", 14.0, .9), Hit("6", "k6", 3.0, .8), Hit("1", "k1", 8.0, .7), Hit("1", "k1", 30.0, .6),
+                Hit("2", "k2", 40.0, .5)]
+        return {"hits": [h for h in hits if h.scene_id not in (exclude or ())], "sources": 3}
+    monkeypatch.setattr(type(svc), "recommend", rec)
+    d = svc.highlights_radio(exclude=["2"])
+    assert _ids(d) == ["5", "1"]                     # unreviewed 5 is in; VR 6 isn't; 1 once; 2 already played
+    assert [x["hl_start"] for x in d["items"]] == [14.0, 8.0] and d["source"] == "radio"
+    assert asked == {"exclude": {"2"}, "shuffle": True}
+    assert all(x["stream"] for x in d["items"])
+
+
+def test_radio_never_loads_the_index(svc, monkeypatch):
+    svc._index = {}
+    monkeypatch.setattr(type(svc), "recommend", lambda *a, **k: (_ for _ in ()).throw(AssertionError("loaded")))
+    d = svc.highlights_radio()
+    assert d["items"] == [] and "loading" in d["note"]

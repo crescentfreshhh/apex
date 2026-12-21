@@ -1507,3 +1507,92 @@ body.picks-off .pick-span { display: none !important; }
 
 /* Highlights' own parts never show on the Review queue (they share the player) */
 #review:not(.hl) #hl-bar, #review:not(.hl) #hl-left, #review:not(.hl) #hl-right, #review:not(.hl) .hl-grip { display: none !important; }
+
+/* --- the five-area shell (phase 1 of the revamp) ------------------------------------------
+   A slim rail of areas on the left; the area's pages are tabs in the top bar; the job
+   tray sits in the top bar too — so every pixel below it goes to the page. */
+.app { grid-template-columns: 78px minmax(0, 1fr); }
+.side { padding: 12px 6px 12px; align-items: stretch; gap: 4px; }
+.side .brand { padding: 2px 0 12px; justify-content: center; }
+.side .brand span { display: none; }
+.areas { display: flex; flex-direction: column; gap: 4px; }
+.area { position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 10px 2px 8px;
+  border: 0; border-radius: 10px; background: none; color: #b4b4be; cursor: pointer; font-size: 11px; letter-spacing: .2px; }
+.area .ic { font-size: 19px; line-height: 1; opacity: .8; }
+.area:hover { background: var(--panel2); color: var(--fg); }
+.area.active { background: var(--panel2); color: var(--fg); box-shadow: inset 3px 0 0 var(--gold); }
+.area.active .ic { opacity: 1; color: var(--gold); }
+.area .ab { position: absolute; top: 4px; right: 6px; min-width: 16px; padding: 0 4px; border-radius: 999px;
+  background: var(--gold); color: var(--gold-ink); font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
+.area .ab[hidden] { display: none; }
+.side .conn { flex-direction: column; padding: 8px 0 0; font-size: 10px; text-align: center; gap: 4px; }
+.side .conn #conn { overflow-wrap: anywhere; }
+
+.top { gap: 14px; padding: 0 18px; }
+.subtabs { display: flex; align-items: stretch; gap: 2px; height: 100%; min-width: 0; overflow-x: auto; scrollbar-width: none; flex: 0 1 auto; }
+.subtabs::-webkit-scrollbar { display: none; }
+.subtabs .nav { width: auto; white-space: nowrap; border-radius: 0; padding: 0 14px; height: 100%; gap: 8px;
+  font-size: 13.5px; box-shadow: none; background: none; }
+.subtabs .nav[hidden] { display: none; }
+.subtabs .nav:hover { background: none; color: var(--fg); }
+.subtabs .nav.active { background: none; color: var(--fg); box-shadow: inset 0 -2px 0 var(--gold); }
+.subtabs .nav .ct { margin-left: 2px; }
+.top .cmd { flex: 0 1 380px; }
+
+.subbar { display: flex; align-items: center; gap: 6px; padding: 6px 18px; border-bottom: 1px solid var(--line); flex: none;
+  overflow-x: auto; scrollbar-width: none; }
+.subbar[hidden] { display: none; }
+.subbar .sub-grp { padding: 0 6px 0 0; white-space: nowrap; }
+.subbar .side-views { flex-direction: row; gap: 4px; }
+.subbar .side-views .cat-chip, .subbar .side-view { width: auto; padding: 4px 10px; white-space: nowrap; border-radius: 999px; }
+.subbar .side-views .cat-chip.on, .subbar .side-view.on { background: var(--panel2); }
+.subbar .side-views .cat-chip .n, .subbar .side-view .n { margin-left: 6px; }
+
+.top .tray { flex-direction: row; align-items: center; gap: 14px; padding: 5px 12px; border-radius: 10px; min-width: 0;
+  max-width: min(46vw, 900px); overflow: hidden; }
+.top .tray-job { width: 210px; flex: none; }
+.top .tray-job .small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.top .tray-job .bar { margin-top: 3px; height: 3px; }
+@media (max-width: 1700px) { .top .tray-job { width: 170px; } .top .tray-job:nth-child(n+3) { display: none; } #btn-hold, #btn-top-ingest { padding-inline: 8px; } }
+@media (max-width: 1350px) { .top .tray-job:nth-child(n+2) { display: none; } .top .cmd span { display: none; } }
+
+/* phones and small windows: the rail becomes a drawer of areas, the tabs scroll */
+@media (max-width: 860px) {
+  .app { grid-template-columns: 1fr; }
+  .side { width: 220px; padding: 16px 10px; }
+  .area { flex-direction: row; justify-content: flex-start; gap: 12px; padding: 11px 12px; font-size: 14px; }
+  .area .ab { position: static; margin-left: auto; }
+  .side .brand span { display: inline; }
+  .side .brand { justify-content: flex-start; padding: 4px 12px 14px; }
+  .side .conn { flex-direction: row; text-align: left; padding: 10px 12px 0; font-size: 11.5px; }
+  .top { gap: 8px; padding: 0 10px; }
+  .subtabs .nav { padding: 0 10px; font-size: 13px; }
+  .subtabs .nav .ic { display: none; }
+  .top .tray, #btn-hold, #btn-top-ingest { display: none !important; }
+}
+
+/* --- big screens: pages use the whole width (they were capped at 1480 px) --------------- */
+.view { max-width: none; }
+#dashboard.view, #taste #swipe-stage { max-width: 1480px; }            /* forms read better narrow */
+@media (min-width: 2400px) {                                             /* 4K at 100–150 %: two lists side by side */
+  .cat-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cat-list .cat-card { border-bottom: 1px solid var(--line); }
+  .cat-list .cat-card:nth-child(odd) { border-right: 1px solid var(--line); }
+  .cat-card { grid-template-columns: 200px minmax(0, 1fr) minmax(200px, 300px) 176px; }
+  .cat-cover { width: 200px; }
+  .act-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 22px; }
+  .content { padding: 26px 36px 60px; }
+}
+/* Highlights: the source switch, Auto and thumbs */
+.hl-bar .hl-auto.on { color: var(--gold-ink); background: var(--gold); border-color: var(--gold); }
+.hl-bar .hl-thumbs { display: inline-flex; gap: 2px; }
+.hl-bar.radio .hl-tiers, .hl-bar.radio .hl-order { display: none; }
+/* For You: the way into everything you watch */
+.watch-go { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 4px 0 16px; }
+.wg { display: flex; align-items: center; gap: 14px; padding: 14px 18px; border-radius: 12px; cursor: pointer; text-align: left;
+  background: var(--panel); border: 1px solid var(--line); color: var(--fg); }
+.wg:hover { border-color: var(--gold); background: var(--panel2); }
+.wg-ic { font-size: 24px; width: 34px; text-align: center; color: var(--gold); }
+.wg b { display: block; font-size: 15px; }
+.wg small { color: var(--dim); font-size: 12.5px; }
+@media (max-width: 860px) { .watch-go { grid-template-columns: 1fr; gap: 8px; } .wg { padding: 10px 14px; } }

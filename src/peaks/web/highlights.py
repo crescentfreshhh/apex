@@ -104,6 +104,29 @@ class HighlightsMixin:
             rows = [r for _, r in sorted(zip(keys, best), key=lambda kr: -kr[0])]
         return {"items": self._hl_items(rows), "total": len(rows), "tiers": list(self._hl_tiers(tiers)), "order": order}
 
+    def highlights_radio(self, exclude=(), count: int = 30, profile: str | None = None) -> dict:
+        """Radio, as a Highlights list: your taste across the whole library (graded or not),
+        a fresh rank-weighted deal each time, each scene starting at the moment that matched.
+        `exclude`: scenes already played, so the stream never repeats itself. Only from the
+        index already in memory — a page never loads it."""
+        if self._hl_loaded(self._model_name()) is None:
+            return {"items": [], "total": 0, "source": "radio",
+                    "note": "Radio needs the scene index in memory — it's still loading, try again shortly"}
+        r = self.recommend(top_k=max(1, min(int(count), 60)), exclude={str(x) for x in exclude},
+                           shuffle=True, profile=profile)
+        by = {row["scene_id"]: row for row in self._catalogue_all()}
+        rows, starts = [], {}
+        for h in r.get("hits") or []:
+            sid = str(h.scene_id or "")
+            if sid in by and sid not in starts and not by[sid].get("vr"):
+                rows.append(by[sid])
+                starts[sid] = round(float(h.time or 0.0), 2)
+        out = {"items": self._hl_items(rows, starts), "total": len(rows), "source": "radio"}
+        if not rows:
+            out["note"] = ("No taste yet — 👍 or save (⚑) a few moments first" if not r.get("sources")
+                           else "You've heard everything for now — starting over")
+        return out
+
     # --- what's in memory (a pivot never loads it) ------------------------------------------
 
     def _hl_loaded(self, model: str):

@@ -2593,6 +2593,13 @@ def create_app(cfg=None):
         except Exception as exc:  # noqa: BLE001 — Stash unreachable
             raise HTTPException(503, f"Couldn't read your library: {exc}")
 
+    @app.get("/api/highlights/radio")
+    async def highlights_radio(exclude: str = "", count: int = 30, profile: str | None = None):
+        """Highlights' Radio source: the next batch of your taste across the library,
+        minus the scenes already played (comma-separated `exclude`)."""
+        seen = [x for x in exclude.split(",") if x][:5000]
+        return await _side("hl", 4, service.highlights_radio, seen, count=count, profile=profile)
+
     @app.get("/api/highlights/items")
     async def highlights_items(ids: str):
         """The next batch of a Highlights list's scenes, with their details."""

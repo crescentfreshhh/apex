@@ -219,8 +219,47 @@ document.addEventListener("play", (e) => {
   if ((m instanceof HTMLMediaElement) && !mediaVisible(m)) m.pause();
 }, true);
 // show a page without side effects (used when another action lands on it)
+// the five areas on the rail; each area's pages are the tabs in the top bar
+const AREAS = {
+  watch: ["foryou", "highlights", "board"],
+  library: ["explore", "catalogue", "performers", "studios"],
+  curate: ["review", "perfreview", "dupes", "floor", "upgrades"],
+  understand: ["statistics", "taste", "lab"],
+  system: ["activity", "seedbox", "dashboard"],
+};
+const areaOf = (view) => Object.keys(AREAS).find((a) => AREAS[a].includes(view)) || "watch";
+const areaLast = {};
+try { Object.assign(areaLast, JSON.parse(localStorage.getItem("peaks.areaLast") || "{}")); } catch { /* fresh */ }
+function showArea(area) {
+  document.querySelectorAll(".area[data-area]").forEach((x) => x.classList.toggle("active", x.dataset.area === area));
+  document.querySelectorAll("#subtabs .nav[data-area]").forEach((x) => { x.hidden = x.dataset.area !== area; });
+}
+// an area's badge: what's waiting in its pages (reviews, duplicates, floor, upgrades, jobs…)
+function areaBadges() {
+  for (const a of Object.keys(AREAS)) {
+    let n = 0;
+    document.querySelectorAll(`#subtabs .nav[data-area="${a}"] .ct.alert`).forEach((c) => {
+      if (!c.hidden) n += parseInt((c.textContent || "0").replace(/\D/g, ""), 10) || 0;
+    });
+    const b = document.querySelector(`.area[data-area="${a}"] .ab`);
+    if (b) { b.hidden = !n; b.textContent = n > 999 ? `${Math.floor(n / 1000)}k` : String(n || ""); }
+  }
+}
+new MutationObserver(() => areaBadges()).observe(document.getElementById("subtabs") || document.body,
+  { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["hidden"] });
+document.querySelectorAll(".area[data-area]").forEach((b) => b.addEventListener("click", () => {
+  const a = b.dataset.area, v = areaLast[a] && AREAS[a].includes(areaLast[a]) ? areaLast[a] : AREAS[a][0];
+  if (v === "review") rv.fromNav = true;
+  go(v);
+}));
 function showView(name) {
   if (!VIEWS.includes(name)) name = "foryou";
+  const area = areaOf(name);
+  showArea(area);
+  if (areaLast[area] !== name) {
+    areaLast[area] = name;
+    try { localStorage.setItem("peaks.areaLast", JSON.stringify(areaLast)); } catch { /* private window */ }
+  }
   if (name !== "taste" && typeof stopPicVideos === "function") stopPicVideos();   // the comparison's two streams
   document.querySelectorAll(".nav[data-view]").forEach((x) => x.classList.toggle("active", x.dataset.view === name));
   document.querySelectorAll(".tab-b[data-tab-view]").forEach((x) => x.classList.toggle("on", x.dataset.tabView === name));
@@ -1834,7 +1873,6 @@ function openViewer(hit) {
 }
 function closeViewer() {
   const V = $("#viewer"), v = $("#viewer-v");
-  if (typeof stopRadio === "function") stopRadio();
   try { v.pause(); } catch {}
   v.removeAttribute("src"); v.load(); V.hidden = true;
 }
@@ -5048,6 +5086,7 @@ $("#btn-foryou-board")?.addEventListener("click", () => {
     + (PROFILE.isDefault() ? "" : "&profile=" + encodeURIComponent(PROFILE.name)), "_blank");
 });
 $("#btn-foryou-radio")?.addEventListener("click", () => startRadio());
+$("#wg-radio")?.addEventListener("click", () => startRadio());
 
 // --- Taste Picker: a random-frame collage you tap to build your taste --------
 let pickItems = [], selectedPicks = new Set();
@@ -5118,77 +5157,13 @@ async function addPicks() {
 $("#btn-pick-shuffle")?.addEventListener("click", () => loadPicks());
 $("#btn-pick-add")?.addEventListener("click", () => addPicks());
 
-// --- Taste Radio: endless, auto-advancing, live-adapting personal stream -----
-let radioOn = false, radioQueue = [], radioPos = 0, radioSeen = new Set();
-let radioTick = null, radioClipStart = -1, radioThumbs = 0, radioCurrentHit = null;
-const RADIO_CLIP_SECS = 20;
-
-async function radioFetch() {
-  const ex = encodeURIComponent([...radioSeen].join(","));
-  const d = await api("/api/radio?" + new URLSearchParams(pparam({ count: 30 })) + "&exclude=" + ex);
-  return (d.items || []).filter((h) => h.scene_id && h.stream);
-}
-async function startRadio() {
-  radioSeen = new Set(); radioThumbs = 0;
-  let q;
-  try { q = await radioFetch(); } catch (e) { return toast(e.message, true); }
-  if (!q.length) return toast("No taste yet — save (⚑) or 👍 some moments first.");
-  q.forEach((h) => radioSeen.add(String(h.scene_id)));
-  radioQueue = q; radioOn = true; lastHits = radioQueue;
-  toast("📻 Taste Radio — lean back");
-  radioShow(0);
-}
-function radioShow(i) {
-  radioPos = i;
-  openViewerAt(i);              // reuse the viewer (stream, volume, heat)
-  radioCurrentHit = currentHit;
-  radioClipStart = -1;         // captured on the first playing tick
-  bindRadioControls();
-  const badge = $("#viewer-radio"); if (badge) badge.hidden = false;
-  if (!radioTick) radioTick = setInterval(radioTickFn, 1000);
-}
-function radioTickFn() {
-  if (!radioOn) return;
-  if ($("#viewer").hidden || currentHit !== radioCurrentHit) { stopRadio(); return; }
-  const v = $("#viewer-v");
-  if (v.paused || !v.duration) return;   // pausing the video pauses the stream
-  if (radioClipStart < 0) radioClipStart = v.currentTime;
-  if (v.ended || v.currentTime - radioClipStart >= RADIO_CLIP_SECS) radioNext();
-}
-async function radioNext() {
-  if (!radioOn) return;
-  radioPos++;
-  if (radioPos >= radioQueue.length - 2) {
-    try {
-      const more = await radioFetch();
-      if (more.length) {
-        more.forEach((h) => radioSeen.add(String(h.scene_id)));
-        radioQueue = radioQueue.concat(more); lastHits = radioQueue;
-      } else { radioSeen = new Set(); }   // seen it all → loop your taste again
-    } catch {}
-  }
-  if (radioPos >= radioQueue.length) radioPos = 0;
-  radioShow(radioPos);
-}
-function radioPrev() { if (radioOn) radioShow(Math.max(0, radioPos - 1)); }
-function bindRadioControls() {
-  const v = $("#viewer-v");
-  const up = $("#viewer-up"), down = $("#viewer-down");
-  const next = $("#viewer-next"), prev = $("#viewer-prev");
-  if (up) up.onclick = (e) => { thumb(currentHit.key, v.currentTime, 1, currentHit.scene_id, e.currentTarget); radioThumbs++; radioMaybeTrimTail(); };
-  if (down) down.onclick = (e) => { thumb(currentHit.key, v.currentTime, 0, currentHit.scene_id, e.currentTarget); radioThumbs++; radioNext(); };
-  if (next) next.onclick = radioNext;
-  if (prev) prev.onclick = radioPrev;
-}
-function radioMaybeTrimTail() {
-  // every few thumbs, drop the unplayed tail so the next refill re-ranks against
-  // the freshly auto-retrained model (👍/👎 already hit /api/label → autotrain)
-  if (radioThumbs % 6 === 0) radioQueue = radioQueue.slice(0, radioPos + 1);
-}
-function stopRadio() {
-  radioOn = false;
-  if (radioTick) { clearInterval(radioTick); radioTick = null; }
-  const badge = $("#viewer-radio"); if (badge) badge.hidden = true;
+// --- Taste Radio lives in Highlights now (source "Radio" + Auto) ------------------------
+function startRadio() {
+  hl.source = "radio"; lsSet("peaks.hl.source", "radio");
+  hlAutoSet(true);
+  hl.items = null; hl.stack = [];
+  if (hlShowing()) return hlLoad();
+  go("highlights");
 }
 $("#btn-swipe-yes")?.addEventListener("click", () => swipeRate(1));
 $("#btn-swipe-no")?.addEventListener("click", () => swipeRate(0));
@@ -7464,7 +7439,9 @@ const CMDS = [
   ["Find duplicates", "run", () => { go("dupes"); $("#btn-dupe-scan").click(); }],
   ["Train tier model on my grades", "run", () => { go("catalogue"); $("#btn-cat-train").click(); }],
   ["Rebuild For You", "run", () => { go("foryou"); $("#btn-foryou-rebuild").click(); }],
-  ["Taste Radio", "run", () => startRadio()],
+  ["Radio — your taste, hands-free", "run", () => startRadio()],
+  ["Highlights", "page", () => go("highlights")],
+  ["Auto-play on / off", "run", () => { hlAutoSet(!hlAuto.on); if (!hlShowing()) go("highlights"); }],
   ["Check tier tags…", "run", () => { go("dashboard"); showSettingsSection("tiers"); $("#btn-tag-sync").click(); }],
   ["Back up grades now", "run", () => { go("activity"); $("#btn-backup-now").click(); }],
   ["Delete rejected scenes…", "run", () => openDeleteDialog(null)],
@@ -7770,7 +7747,10 @@ function renderReview() {
   const nx = rv.items[rv.i + 1]; if (nx) { rvPicksGet(nx.scene_id).catch(() => {}); critPrefetch(nx.scene_id); }   // the next one, ready
   rvSettleBanner(r);
   rvCritRow(r);
-  if (rv.source === "highlights") hlScene(r);
+  if (rv.source === "highlights") {
+    hlScene(r);
+    if (hl.source === "radio" && !hl.stack.length && rv.items.length - rv.i <= 4) hlRadioMore();   // more before it runs out
+  }
   // grades: current one outlined, the model's pick highlighted
   const cur = r.tier === "rejected" ? "reject" : r.tier;
   const probs = (r.pred || {}).probs || {};
@@ -7930,7 +7910,67 @@ const HL_NAMES = { legendaire: "Légendaire", exceptionnelle: "Exceptionnelle", 
 const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } };
 const hl = { tiers: (() => { try { return localStorage.getItem("peaks.hl.tiers") || "both"; } catch { return "both"; } })(),
-  order: lsGet("peaks.hl.order", "mixed"), stack: [], saved: null, facetsFor: null, facetCache: new Map(), seen: null };
+  order: lsGet("peaks.hl.order", "mixed"), stack: [], saved: null, facetsFor: null, facetCache: new Map(), seen: null,
+  source: lsGet("peaks.hl.source", "best") === "radio" ? "radio" : "best", radioSeen: new Set(), radioBusy: false, thumbs: 0 };
+// --- Auto: each scene's best moment for a while, then the next — hands-free ------------------
+const HL_AUTO_SECS = 25;
+const hlAuto = { on: !!lsGet("peaks.hl.auto", false), sid: null, t0: -1, last: -1 };
+function hlAutoSet(on) {
+  hlAuto.on = !!on; hlAuto.sid = null; lsSet("peaks.hl.auto", hlAuto.on);
+  const b = $("#hl-auto"); if (b) { b.classList.toggle("on", hlAuto.on); b.textContent = hlAuto.on ? "⏸ Auto on" : "▶ Auto"; }
+}
+function hlAutoTick() {
+  if (!hlAuto.on || document.hidden || !hlShowing() || rv.source !== "highlights") return;
+  const v = $("#rv-v"), cur = rv.items[rv.i];
+  if (!v || !cur || v.paused || !v.duration) return;              // pausing the video pauses Auto
+  if (hlAuto.sid !== cur.scene_id) { hlAuto.sid = cur.scene_id; hlAuto.t0 = -1; }
+  const t = v.currentTime;
+  if (hlAuto.t0 < 0 || t < hlAuto.last - 0.5 || t > hlAuto.last + 3) hlAuto.t0 = t;   // started, or jumped to a moment: count from here
+  hlAuto.last = t;
+  if (v.ended || t - hlAuto.t0 >= HL_AUTO_SECS) { hlAuto.sid = null; hlAutoNext(); }
+}
+setInterval(hlAutoTick, 1000);
+async function hlAutoNext() {
+  if (rv.i < rv.items.length - 1) return rvMove(1);
+  if (hl.source === "radio" && !hl.stack.length) { await hlRadioMore(); if (rv.i < rv.items.length - 1) return rvMove(1); }
+  rv.i = 0; renderReview();                                        // the end of the list: round again
+}
+// Radio: the next batch of your taste across the library, never what's already played
+async function hlRadioMore() {
+  if (hl.radioBusy || hl.source !== "radio") return;
+  hl.radioBusy = true;
+  try {
+    const ex = [...hl.radioSeen].slice(-1500).join(",");
+    const d = await apiSoon("/api/highlights/radio?" + new URLSearchParams(pparam({ exclude: ex, count: 30 })));
+    if (rv.source !== "highlights" || hl.source !== "radio" || hl.stack.length) return;
+    const add = (d.items || []).filter((x) => !hl.radioSeen.has(x.scene_id));
+    if (!add.length) { hl.radioSeen = new Set(rv.items.slice(-5).map((x) => x.scene_id)); return; }   // heard it all: round again
+    add.forEach((x) => hl.radioSeen.add(x.scene_id));
+    rv.items = rv.items.concat(add);
+    if (typeof rvNavButtons === "function") rvNavButtons();
+  } catch { /* the next scene asks again */ }
+  finally { hl.radioBusy = false; }
+}
+// 👍/👎 on what's playing: Radio learns as you go (every few, the rest of the list is dealt again)
+async function hlThumb(label) {
+  const cur = rv.items[rv.i], v = $("#rv-v"); if (!cur || !v) return;
+  const t = v.currentTime || 0;
+  try {
+    await api("/api/label?" + new URLSearchParams(pparam({ scene_id: cur.scene_id, t: t.toFixed(2), label })), { method: "POST" });
+    toast(label ? "👍 More like this — noted" : "👎 Less like this — noted");
+  } catch (e) {
+    try { await api("/api/label/pending?" + new URLSearchParams(pparam({ scene_id: cur.scene_id, t: t.toFixed(2), label })), { method: "POST" });
+      toast("Noted — it counts once Peaks has processed this scene"); }
+    catch { toast(e.message, true); return; }
+  }
+  hl.thumbs++;
+  if (hl.source === "radio" && !hl.stack.length && hl.thumbs % 6 === 0 && rv.items.length > rv.i + 2) {
+    rv.items.slice(rv.i + 1).forEach((x) => hl.radioSeen.delete(x.scene_id));
+    rv.items = rv.items.slice(0, rv.i + 1);                       // re-dealt with what you just taught it
+    hlRadioMore();
+  }
+  if (!label) hlAutoNext();
+}
 const HL_ORDER = { mixed: "mixed", best: "best first", random: "random" };
 const hlTierParam = () => hl.tiers === "both" ? "legendaire,exceptionnelle" : hl.tiers;
 // Highlights shares the Review player: it may only touch it while Highlights is on screen
@@ -7972,6 +8012,7 @@ function hlSaveTrail() {
 }
 async function hlRestoreTrail() {
   const t = lsGet("peaks.hl.trail", null);
+  if (hl.source === "radio") return false;
   if (!t || t.tiers !== hl.tiers || !t.cur || !t.cur.ids || !t.cur.ids.length) return false;
   if (!(t.stack || []).length && hl.order !== "best") return false;   // the plain list: a fresh deal each time
   let d;
@@ -8014,6 +8055,7 @@ function hlLeave() {                                   // back to Review: your q
   $("#review")?.classList.remove("hl");
 }
 async function hlLoad() {
+  if (hl.source === "radio") return hlLoadRadio();
   $("#rv-title").textContent = "Loading your highlights…";
   let d;
   try { d = await api("/api/highlights?" + new URLSearchParams({ tiers: hlTierParam(), order: hl.order })); }
@@ -8027,10 +8069,26 @@ async function hlLoad() {
   }
   hlRender(); renderReview();
 }
+async function hlLoadRadio() {
+  $("#rv-title").textContent = "Tuning Radio to your taste…";
+  hl.radioSeen = new Set(); hl.stack = [];
+  let d;
+  try { d = await apiSoon("/api/highlights/radio?" + new URLSearchParams(pparam({ count: 30 }))); }
+  catch (e) { toast(e.message, true); return; }
+  (d.items || []).forEach((x) => hl.radioSeen.add(x.scene_id));
+  const label = "📻 Radio · your taste across the library";
+  if (!hlShowing()) { Object.assign(hl, { items: d.items, i: 0, label }); return; }
+  Object.assign(rv, { items: d.items || [], i: 0, label, source: "highlights", note: "" });
+  if (!rv.items.length) $("#rv-empty").innerHTML = `<h2>Radio is quiet</h2><p class="muted">${esc(d.note || "Nothing to play yet.")}</p>`;
+  hlRender(); renderReview();
+}
 function hlRender() {
   const bar = $("#hl-bar"); if (!bar) return;
   bar.hidden = rv.source !== "highlights" || !hlShowing();
   if (bar.hidden) return;
+  bar.querySelectorAll("[data-hls]").forEach((b) => b.classList.toggle("on", b.dataset.hls === hl.source));
+  bar.classList.toggle("radio", hl.source === "radio");
+  hlAutoSet(hlAuto.on);
   bar.querySelectorAll("[data-hlt]").forEach((b) => b.classList.toggle("on", b.dataset.hlt === hl.tiers));
   bar.querySelectorAll("[data-hlo]").forEach((b) => b.classList.toggle("on", b.dataset.hlo === hl.order));
   $("#hl-back").hidden = !hl.stack.length;
@@ -8039,6 +8097,11 @@ function hlRender() {
   hlSaveTrail();
 }
 $("#hl-bar")?.addEventListener("click", (e) => {
+  const sb = e.target.closest("[data-hls]");
+  if (sb) { if (sb.dataset.hls !== hl.source) { hl.source = sb.dataset.hls; lsSet("peaks.hl.source", hl.source); hl.facetsFor = null; return hlLoad(); } return; }
+  if (e.target.closest("#hl-auto")) return hlAutoSet(!hlAuto.on);
+  if (e.target.closest("#hl-up")) return hlThumb(1);
+  if (e.target.closest("#hl-down")) return hlThumb(0);
   const t = e.target.closest("[data-hlt]");
   if (t) { hl.tiers = t.dataset.hlt; try { localStorage.setItem("peaks.hl.tiers", hl.tiers); } catch {} hl.facetsFor = null; hl.facetCache.clear(); return hlLoad(); }
   const o = e.target.closest("[data-hlo]");
@@ -8545,6 +8608,7 @@ document.addEventListener("keydown", (e) => {
       });
     });
   } else if (k === "t") { e.preventDefault(); setTheater(!$("#rv").classList.contains("theater")); }
+  else if (k === "a" && rv.source === "highlights") { e.preventDefault(); hlAutoSet(!hlAuto.on); toast(hlAuto.on ? "▶ Auto on — each scene's best moment, then the next" : "Auto off"); }
   else if (k === "f") { e.preventDefault(); rvFullscreen(); }
   else if (k === "escape") {
     e.preventDefault();
