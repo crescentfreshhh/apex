@@ -8175,8 +8175,13 @@ async function hlPivot(c, r, narrow = false) {
   const v = $("#rv-v");
   const q = { kind: c.kind, tiers: hlTierParam(), scene_id: r.scene_id, ...(c.value != null ? { value: c.value } : {}) };
   if (c.kind === "moment") q.t = hlMomentT(c, v.currentTime || 0).toFixed(2);   // the playhead's nearest frame (start=0: the clock is the scene's)
+  const tile = document.querySelector(`#review .hl-tile[data-k]`) && [...document.querySelectorAll("#review .hl-tile[data-k]")].find((t) => t._chip === c);
+  tile?.classList.add("busy");
+  const slow = setTimeout(() => toast(c.kind === "moment" ? `Finding moments like ${fmt(+q.t || 0)}…` : `Finding “${c.label}”…`), 350);
   let d;
-  try { d = await api("/api/highlights/pivot?" + new URLSearchParams(q)); } catch (e) { return toast(e.message, true); }
+  try { d = await api("/api/highlights/pivot?" + new URLSearchParams(q)); }
+  catch (e) { return toast(e.message, true); }
+  finally { clearTimeout(slow); tile?.classList.remove("busy"); }
   let items = d.items, label = c.kind === "moment" ? "Like that moment" : c.label;
   if (narrow) {                                          // shift-click: the list you're on, narrowed by this pivot
     const got = new Map(d.items.map((x) => [x.scene_id, x]));

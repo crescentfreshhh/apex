@@ -1498,3 +1498,9 @@ body.picks-off .pick-span { display: none !important; }
 .rv-nav-b small:empty { display: none; }
 .rv-player:fullscreen .rv-nav, .hl-stage:fullscreen .rv-nav { padding: 20px; }
 @media (max-width: 700px) { .rv-nav-b .tx { display: none; } .rv-nav-b { min-height: 44px; padding: 4px 12px; } }
+
+.hl-tile.busy { border-color: var(--gold); }
+.hl-tile.busy::after { content: ""; position: absolute; inset: 0; z-index: 2; background: linear-gradient(90deg, transparent, rgba(212, 174, 85, .25), transparent);
+  background-size: 200% 100%; animation: hlBusy 1s linear infinite; }
+@keyframes hlBusy { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .hl-tile.busy::after { animation: none; } }

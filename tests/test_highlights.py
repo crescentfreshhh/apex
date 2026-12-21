@@ -224,3 +224,48 @@ def test_the_list_is_dealt_afresh_but_still_favours_your_best(svc, stash):
     firsts = [x for d in deals for x in d[:8]]
     assert sum(x in top for x in firsts) > sum(x in bottom for x in firsts)    # …and your best come up early more often
     assert sorted(_ids(svc.highlights(order="random", seed=1))) == sorted(best)
+
+
+def test_the_quick_search_finds_the_same_moments_and_is_kept_for_the_next_start(svc, monkeypatch):
+    import peaks.web.service as svc_mod
+
+    _index(svc, monkeypatch)
+    exact = svc.highlights_pivot("moment", scene_id="1", t=10.0)        # before the sketch exists
+    built = svc._hl_sketch_build(svc._model_name(), wait=True)
+    assert built is not None
+    fast = svc.highlights_pivot("moment", scene_id="1", t=10.0)
+    assert [(x["scene_id"], x["hl_start"]) for x in fast["items"]][:1] == [(x["scene_id"], x["hl_start"]) for x in exact["items"]][:1]
+    assert fast["items"][0]["scene_id"] == "3" and fast["items"][0]["hl_start"] == 22.0
+
+    fresh = svc_mod.Service(svc.cfg)                                     # a restart
+    fresh._index = dict(svc._index)
+    monkeypatch.setattr(type(fresh), "_hl_sketch_build", lambda self, m, wait=False: (_ for _ in ()).throw(AssertionError("rebuilt")))
+    assert fresh._hl_sketch(fresh._model_name()) is not None             # loaded from disk
+
+
+def test_sketch_matches_the_exact_search_on_a_bigger_index():
+    from peaks.search import SearchIndex
+    from peaks.sketch import Sketch
+
+    rng = np.random.default_rng(2)
+    S, F, D = 60, 200, 64
+    base = rng.standard_normal((S, 4, D)).astype(np.float32)
+    m = base[:, np.repeat(np.arange(4), F // 4)].reshape(S * F, D) + 0.5 * rng.standard_normal((S * F, D)).astype(np.float32)
+    q = rng.standard_normal(D).astype(np.float32); q /= np.linalg.norm(q)
+    for k in range(20):                                                   # 20 scenes with a look-alike stretch
+        a = (k + 5) * F + 40 + 5 * k
+        m[a:a + 6] = q + (0.03 + 0.005 * k) * rng.standard_normal((6, D)).astype(np.float32)
+    m /= np.linalg.norm(m, axis=1, keepdims=True)
+    idx = SearchIndex(None, "m")
+    idx.matrix, idx.times = m, np.tile(np.arange(F, dtype=np.float32) * 2.0, S)
+    idx._key_rows = {f"k{i}": (i * F, (i + 1) * F) for i in range(S)}
+    idx.key_meta = {f"k{i}": {"scene_id": str(i)} for i in range(S)}
+    sk = Sketch.build(idx, "s", dim=32)
+    got = sk.best_per_scene(idx, q, [str(i) for i in range(S)], top=20)
+    exact = []
+    for i in range(S):
+        sc = m[i * F:(i + 1) * F] @ q
+        exact.append((str(i), float(sc.max()), float(idx.times[i * F + int(sc.argmax())])))
+    exact.sort(key=lambda x: -x[1])
+    assert [g[0] for g in got] == [e[0] for e in exact[:20]]
+    assert all(abs(g[2] - e[2]) < 1e-6 for g, e in zip(got, exact[:20]))

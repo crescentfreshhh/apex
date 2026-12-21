@@ -212,6 +212,9 @@ class HighlightsMixin:
         def run():
             done = {"concepts": 0, "body": 0}
             try:
+                for m in (self._model_name(), self._clip_name_safe()):   # the quick search, before the rest
+                    if m and self._hl_loaded(m) is not None and self._hl_sketch(m, build=False) is None:
+                        self._hl_sketch_build(m, wait=True)
                 skip = set()
                 for slug, _ in self._hl_concepts():
                     sig = self._hl_concept_sig(slug)
@@ -254,6 +257,90 @@ class HighlightsMixin:
             return {"started": True, **run()}
         threading.Thread(target=run, daemon=True, name="peaks-highlights-warm").start()
         return {"started": True}
+
+    # --- the quick-search sketch (peaks.sketch): built behind, kept beside the index ----------
+
+    def _hl_sketch_paths(self, model: str):
+        from .. import index_snapshot as snap
+        from ..cache import EmbeddingCache
+
+        d = snap.snap_dir(EmbeddingCache(self.cfg.embedding.cache_dir), model)
+        return d, d / "manifest.json"
+
+    def _hl_sketch(self, model: str, build: bool = True):
+        """The sketch for the loaded `model` index when it matches it — from memory,
+        else from disk; otherwise None (and, with `build`, it's made in the background)."""
+        from .. import sketch as sk
+
+        idx = self._hl_loaded(model)
+        if idx is None:
+            return None
+        d, man = self._hl_sketch_paths(model)
+        sig = sk.index_sig(idx, model, man)
+        mem = self.__dict__.setdefault("_hl_sketches", {})
+        got = mem.get(model)
+        if got is not None and got.sig == sig:
+            return got
+        got = sk.Sketch.load(d / f"sketch-{sig}.npz", sig)
+        if got is not None:
+            mem[model] = got
+            return got
+        if build:
+            self._hl_sketch_build(model)
+        return None
+
+    def _hl_sketch_build(self, model: str, wait: bool = False):
+        from .. import sketch as sk
+
+        lk = self.__dict__.setdefault("_hl_sketch_lk", threading.Lock())
+        if not lk.acquire(blocking=wait):               # one build at a time (waiting: for that one)
+            return None
+
+        def run():
+            try:
+                idx = self._hl_loaded(model)
+                if idx is None:
+                    return None
+                d, man = self._hl_sketch_paths(model)
+                sig = sk.index_sig(idx, model, man)
+                have = self.__dict__.get("_hl_sketches", {}).get(model)
+                if have is not None and have.sig == sig:
+                    return have                         # the build we waited for made it
+                got = sk.Sketch.build(idx, sig, stop=lambda: self._hl_loaded(model) is not idx)
+                if got is None:
+                    return None
+                self.__dict__.setdefault("_hl_sketches", {})[model] = got
+                try:
+                    for old in d.glob("sketch-*.npz"):
+                        old.unlink(missing_ok=True)
+                    got.save(d / f"sketch-{sig}.npz")
+                except OSError:
+                    pass
+                return got
+            except Exception:  # noqa: BLE001 — the exact search stands in
+                return None
+            finally:
+                lk.release()
+        if wait:
+            return run()
+        threading.Thread(target=run, daemon=True, name="peaks-sketch").start()
+        return None
+
+    def _hl_rank(self, model: str, v, sids: list[str], top: int) -> tuple[list[str], dict]:
+        """The best moment of each scene in `sids` for vector `v`, best first: the sketch
+        when it's ready (milliseconds), else the exact pass over every frame."""
+        sk = self._hl_sketch(model)
+        if sk is not None:
+            got = sk.best_per_scene(self._hl_loaded(model), v, sids, top=top)
+            return [s for s, _, _ in got], {s: round(t, 2) for s, _, t in got}
+        hits = self._ranked_moments_for_scenes(sids, v, per_scene=1, model=model)[:top]
+        return [h.scene_id for h in hits], {h.scene_id: round(h.time, 2) for h in hits}
+
+    def _clip_name_safe(self) -> str | None:
+        try:
+            return self._clip_name()
+        except Exception:  # noqa: BLE001
+            return None
 
     def highlights_forget(self) -> None:
         """The index changed (new embeds): finished pivot lists are re-made as asked."""
@@ -305,17 +392,15 @@ class HighlightsMixin:
             v = idx.vector_at(key, float(t or 0)) if key else None
             if v is None:
                 raise LookupError("this moment isn't ready yet — the scene needs embedding first")
-            hits = self._ranked_moments_for_scenes([s for s in by if s != sid], v, per_scene=1, model=model)
-            rows = [by[h.scene_id] for h in hits[:RANK_TOP] if h.scene_id in by]
-            starts = {h.scene_id: round(h.time, 2) for h in hits[:RANK_TOP]}
+            ids, starts = self._hl_rank(model, v, [s for s in by if s != sid], RANK_TOP)
+            rows = [by[s] for s in ids if s in by]
         elif kind == "body":
             clip = self._clip_name()
             if self._hl_loaded(clip) is None:
                 raise LookupError("body words need the text-search model loaded")
             q = self._clip_query_vector(value or "")
-            hits = self._ranked_moments_for_scenes(list(by), q, per_scene=1, model=clip)
-            rows = [by[h.scene_id] for h in hits[:RANK_TOP] if h.scene_id in by]
-            starts = {h.scene_id: round(h.time, 2) for h in hits[:RANK_TOP]}
+            ids, starts = self._hl_rank(clip, q, list(by), RANK_TOP)
+            rows = [by[s] for s in ids if s in by]
         else:
             raise ValueError(f"no pivot called {kind!r}")
         rows = [r for r in rows if r["scene_id"] != sid]              # somewhere new — not the one on screen
