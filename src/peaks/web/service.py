@@ -7533,6 +7533,53 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
     def scene_cover(self, scene_id: str):
         return self.client().scene_screenshot(scene_id)
 
+    # --- covers kept small on the SSD: every tile used to fetch Stash's full-size
+    # screenshot each time (a slow Stash then held the page's workers) ------------------
+    COVER_DAYS = 7
+
+    def _cover_path(self, scene_id: str, size: int):
+        safe = "".join(c for c in str(scene_id) if c.isalnum() or c in "-_")
+        return self._state_dir() / "covers" / f"{safe}-{int(size)}.jpg"
+
+    def scene_cover_small(self, scene_id: str, size: int = 480) -> tuple[bytes, str] | None:
+        """The cover at `size` px wide (0 = as Stash has it), from the SSD when kept;
+        else fetched once through the quick client, shrunk and kept for a week."""
+        import time as _t
+
+        if not size:
+            return self._meta_client().scene_screenshot(scene_id)
+        p = self._cover_path(scene_id, size)
+        try:
+            if _t.time() - p.stat().st_mtime < self.COVER_DAYS * 86400:
+                return p.read_bytes(), "image/jpeg"
+        except OSError:
+            pass
+        got = self._meta_client().scene_screenshot(scene_id)
+        if not got:
+            try:                                  # Stash didn't answer: an older copy beats nothing
+                return p.read_bytes(), "image/jpeg"
+            except OSError:
+                return None
+        try:
+            from PIL import Image
+
+            img = Image.open(BytesIO(got[0])).convert("RGB")
+            img.thumbnail((int(size), int(size) * 2))
+            buf = BytesIO()
+            img.save(buf, format="JPEG", quality=84)
+            data = buf.getvalue()
+        except Exception:  # noqa: BLE001 — not an image we can shrink: pass it on as is
+            return got
+        try:
+            from .. import atomic
+
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with atomic.temp_for(p) as tmp:
+                tmp.write_bytes(data)
+        except OSError:
+            pass
+        return data, "image/jpeg"
+
     # --- thumbnails ----------------------------------------------------------
 
     def frame_jpeg(self, path: str, time: float, size: int = 320) -> bytes:

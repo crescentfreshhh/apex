@@ -382,6 +382,41 @@ class PerformersMixin:
             pass
         return path.read_bytes() if self._build_performer_photo(pid) else None
 
+    def performer_photo_nowait(self, pid: str) -> bytes | None:
+        """Her cached picture, or None at once — a missing one is built in the
+        background (one at a time) instead of while a page waits: building can
+        mean decoding a frame from a video on the array."""
+        path = self._photo_path(pid)
+        try:
+            return path.read_bytes()
+        except OSError:
+            pass
+        q = self.__dict__.setdefault("_photo_q", {"want": [], "busy": False, "tried": {}})
+        lk = self.__dict__.setdefault("_photo_q_lk", threading.Lock())
+        with lk:
+            if time.time() - q["tried"].get(str(pid), 0) < 3600:        # tried within the hour: no picture to make
+                return None
+            if str(pid) not in q["want"]:
+                q["want"].append(str(pid))
+            if q["busy"]:
+                return None
+            q["busy"] = True
+
+        def run():
+            while True:
+                with lk:
+                    if not q["want"]:
+                        q["busy"] = False
+                        return
+                    p = q["want"].pop(0)
+                    q["tried"][p] = time.time()
+                try:
+                    self._build_performer_photo(p)
+                except Exception:  # noqa: BLE001 — no picture for her this time
+                    pass
+        threading.Thread(target=run, daemon=True, name="peaks-photo-builds").start()
+        return None
+
     def _her_scenes(self, pid: str) -> list[dict]:
         from ..tier_model import who_of
 

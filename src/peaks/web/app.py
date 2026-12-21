@@ -531,6 +531,28 @@ def create_app(cfg=None):
             forensics.note_duration(request.method, p, secs, route=route, stash=st, stash_calls=sn)
         return resp
 
+    @app.on_event("startup")
+    async def _more_workers():
+        """The shared pool every ordinary request runs in: 80, not the default 40, so a
+        burst of slow ones (Stash taking its time) can't leave the rest waiting."""
+        import anyio
+
+        try:
+            anyio.to_thread.current_default_thread_limiter().total_tokens = 80
+        except Exception:  # noqa: BLE001
+            pass
+
+    @app.get("/api/perf/workers")
+    async def perf_workers():
+        """How busy the request workers are right now (Speed panel): the shared pool
+        and the picture lanes."""
+        import anyio
+
+        lim = anyio.to_thread.current_default_thread_limiter()
+        return {"shared": {"busy": int(lim.borrowed_tokens), "of": int(lim.total_tokens)},
+                "lanes": {**{k: {"busy": int(v.borrowed_tokens), "of": int(v.total_tokens)} for k, v in _pic_lanes.items()},
+                          "covers": {"busy": len(_cover_pool.get("inflight") or {}), "of": 6}}}
+
     @app.on_event("shutdown")
     def _clean_exit():
         forensics.mark_clean_exit()
@@ -1604,12 +1626,15 @@ def create_app(cfg=None):
         return Response(content=body, media_type="application/json", headers={"ETag": etag})
 
     @app.get("/api/performer/{pid}/photo")
-    def performer_photo(pid: str, v: int = 0):
-        """Her picture, cached on disk (built once on a miss). The URL's `v`
-        changes with the picture, so the browser may keep it for a week."""
-        data = service.performer_photo(pid)
+    async def performer_photo(pid: str, v: int = 0):
+        """Her picture, cached on disk. A missing one answers at once (the page shows a
+        cover instead) and is built in the background. The URL's `v` changes with
+        the picture, so the browser may keep it for a week."""
+        import anyio
+
+        data = await anyio.to_thread.run_sync(service.performer_photo_nowait, pid, limiter=_lane("photos", 4))
         if not data:
-            raise HTTPException(404, "no picture")
+            raise HTTPException(404, "no picture yet")
         return Response(content=data, media_type="image/jpeg",
                         headers={"Cache-Control": "private, max-age=604800"})
 
@@ -2942,10 +2967,43 @@ def create_app(cfg=None):
             raise HTTPException(404, str(exc))
         return _library_job(lambda j: service.backup_restore_apply(j, name, confirm=True))
 
+    _pic_lanes: dict = {}
+
+    def _lane(name: str, n: int):
+        """Pictures get their own few workers, so a burst of them (a page of tiles, a
+        slow Stash) can never take the ones every other page needs."""
+        import anyio
+
+        lim = _pic_lanes.get(name)
+        if lim is None:
+            lim = _pic_lanes[name] = anyio.CapacityLimiter(n)
+        return lim
+
+    _cover_pool: dict = {}
+    COVER_WAIT = 2.0
+
     @app.get("/api/scene/{scene_id}/cover")
-    def scene_cover(scene_id: str):
+    async def scene_cover(scene_id: str, size: int = Query(480, ge=0, le=1920)):
+        """The scene's cover, small (kept on the SSD after the first ask); size=0: as Stash
+        has it. A cover Stash is slow to give answers "not yet" after COVER_WAIT seconds and
+        keeps coming in behind (the page asks again shortly): a browser has only a few
+        connections to Peaks, and a held one makes every other page wait behind it."""
+        import asyncio
+        from concurrent.futures import ThreadPoolExecutor
+
+        pool = _cover_pool.get("pool")
+        if pool is None:
+            pool = _cover_pool["pool"] = ThreadPoolExecutor(6, thread_name_prefix="peaks-cover")
+        inflight = _cover_pool.setdefault("inflight", {})
+        key = (str(scene_id), int(size))
+        fut = inflight.get(key)
+        if fut is None:
+            fut = inflight[key] = pool.submit(service.scene_cover_small, scene_id, size)
+            fut.add_done_callback(lambda _f, k=key: inflight.pop(k, None))
         try:
-            got = service.scene_cover(scene_id)
+            got = await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(fut)), COVER_WAIT)
+        except asyncio.TimeoutError:
+            raise HTTPException(503, "cover on its way", headers={"Retry-After": "3"})
         except Exception:  # noqa: BLE001
             got = None
         if not got:

@@ -121,6 +121,8 @@ def parse_showinfo_times(stderr_text: str) -> list[float]:
 
 
 
+GRAB_TIMEOUT = 30.0        # a single-frame decode (thumbnails, photos) — killed past this
+
 # --- one decode at a time while you watch ------------------------------------------------
 # Every decoder a job starts registers here (lower_priority). While a Peaks player is
 # playing (set_watching), a job waits before starting another decoder if one is already
@@ -591,10 +593,13 @@ class FrameSampler:
             "-vcodec", "mjpeg",
             "-",
         ]
-        try:
-            out = subprocess.run(cmd, capture_output=True, check=True)
+        try:            # one frame never takes long: a stalled read (a drive spinning up, an
+            out = subprocess.run(cmd, capture_output=True, check=True,   # odd file) must not hold a page's worker forever
+                                 timeout=GRAB_TIMEOUT)
         except FileNotFoundError as exc:
             raise SamplerError(f"{self.ffmpeg} not found on PATH") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise SamplerError(f"frame grab took over {GRAB_TIMEOUT:.0f}s for {path}@{time}s — gave up") from exc
         except subprocess.CalledProcessError as exc:
             raise SamplerError(
                 f"ffmpeg frame grab failed for {path}@{time}s: {exc.stderr[:200]}"

@@ -218,6 +218,7 @@ function showView(name) {
   document.querySelectorAll(".tab-b[data-tab-view]").forEach((x) => x.classList.toggle("on", x.dataset.tabView === name));
   $("#tab-more")?.classList.toggle("on", !["foryou", "review", "catalogue"].includes(name));
   const sec = name === "highlights" ? "review" : name;          // Highlights plays in the Review player
+  if (name !== "highlights" && typeof hlCancelPictures === "function") hlCancelPictures();
   document.querySelectorAll(".view").forEach((x) => x.classList.toggle("active", x.id === sec));
   $("#review")?.classList.toggle("hl", name === "highlights");
   if (name !== "lab" && typeof sxStop === "function") sxStop();
@@ -479,9 +480,9 @@ function speedWeekHTML(w) {
 }
 async function loadSpeed() {
   let d, w = null;
-  let su = null;
-  try { [d, w, su] = await Promise.all([api("/api/perf?minutes=30"), api("/api/perf/report").catch(() => null),
-    api("/api/perf/startup").catch(() => null)]); } catch { return; }
+  let su = null, wk = null;
+  try { [d, w, su, wk] = await Promise.all([api("/api/perf?minutes=30"), api("/api/perf/report").catch(() => null),
+    api("/api/perf/startup").catch(() => null), api("/api/perf/workers").catch(() => null)]); } catch { return; }
   const slow = d.routes.filter((r) => r.p95_ms >= 1000);
   const sum = $("#speed-sum");
   if (sum) sum.textContent = (slow.length ? `${slow.length} slow route${slow.length > 1 ? "s" : ""}` : "all quick") +
@@ -502,7 +503,15 @@ async function loadSpeed() {
       <b>${p.level}</b> · freed ${p.freed_mb} MB (${(p.rss_before_mb / 1024).toFixed(1)} → ${(p.rss_after_mb / 1024).toFixed(1)} GB)
       ${p.dropped.length ? "· " + esc(p.dropped.join("; ")) : ""}</li>`).join("")}</ul>`
       : '<p class="dim">None — pages kept their caches.</p>'}
-    ${speedMemHTML(d.memory)}${speedStartupHTML(su)}`;
+    ${speedMemHTML(d.memory)}${speedWorkersHTML(wk)}${speedStartupHTML(su)}`;
+}
+// how busy the request workers are right now — all busy means pages wait their turn
+function speedWorkersHTML(wk) {
+  if (!wk || !wk.shared) return "";
+  const lane = (k, x) => `${esc({ covers: "covers", photos: "performer photos" }[k] || k)} ${x.busy}/${x.of}`;
+  const full = wk.shared.busy >= wk.shared.of;
+  return `<h4>Workers</h4><p class="dim">Page requests: <b class="${full ? "bad" : wk.shared.busy > wk.shared.of * 0.7 ? "warn" : ""}">${wk.shared.busy} of ${wk.shared.of}</b> busy${full ? " — every one is busy, so pages wait" : ""}
+    ${Object.keys(wk.lanes || {}).length ? ` · ${Object.entries(wk.lanes).map(([k, x]) => lane(k, x)).join(" · ")}` : ""}</p>`;
 }
 // the start-up timeline: what Peaks did in its first minutes after the container started
 function speedStartupHTML(su) {
@@ -8075,13 +8084,28 @@ function hlBuildRails(reset = false) {
     hlSaveLayout(g.dataset.side === "l" ? { wl: 0 } : { wr: 0 });
   });
 })();
+// a cover Stash was slow to give comes back "not yet": ask again once it's had a moment
+function picRetry(im, fallback) {
+  if (!im.dataset.r && /\/cover/.test(im.src)) {
+    im.dataset.r = "1";
+    const src = im.src;
+    setTimeout(() => { if (im.isConnected) im.src = src + (src.includes("?") ? "&" : "?") + "r=1"; }, 3000);
+    return;
+  }
+  if (fallback && !im.dataset.f) { im.dataset.f = "1"; im.dataset.r = ""; im.src = fallback; return; }
+  im.remove();
+}
 function hlTile(c, k) {
-  const pic = c.thumb ? `<img src="${esc(c.thumb)}" alt="" loading="lazy" onerror="${c.fallback ? `if(this.dataset.f){this.remove()}else{this.dataset.f=1;this.src='${esc(c.fallback)}'}` : "this.remove()"}" />` : "";
+  const pic = c.thumb ? `<img src="${esc(c.thumb)}" alt="" loading="lazy" onerror="picRetry(this${c.fallback ? `, '${esc(c.fallback)}'` : ""})" />` : "";
   const shape = c.kind === "performer" || c.kind === "lookalike" ? "face" : c.kind === "body" ? "word" : "wide";
   const tip = `${c.label}${c.n != null ? ` — ${c.n} more` : ""} · shift-click: narrow the list you're on`;
   return `<button class="hl-tile ${shape} k-${c.kind}" data-k="${k}" title="${esc(tip)}"${c.preview ? ` data-preview="${esc(c.preview)}"` : ""}>
       ${shape === "word" ? "" : `<span class="hl-pic">${pic}</span>`}
       <span class="hl-cap"><span class="hl-nm">${esc(c.label)}</span>${c.n != null ? `<span class="hl-n">${c.n.toLocaleString()}</span>` : ""}</span></button>`;
+}
+function hlDropPics(el) {                               // pictures still on the way: cancel them before redrawing
+  el.querySelectorAll("img").forEach((im) => { if (!im.complete) im.removeAttribute("src"); });
+  el.querySelectorAll("video.hl-prev").forEach((v) => { v.pause(); v.removeAttribute("src"); v.load(); });
 }
 function hlFill(chips, all, kinds) {                   // each section gets its tiles; empty ones hide
   const by = {};
@@ -8089,6 +8113,7 @@ function hlFill(chips, all, kinds) {                   // each section gets its 
   for (const k of kinds) {
     const sec = document.getElementById("hl-sec-" + k); if (!sec) continue;
     const list = by[k] || [];
+    hlDropPics(sec.querySelector(".hl-grid"));
     sec.querySelector(".hl-grid").innerHTML = list.map((c) => hlTile(c, all.indexOf(c))).join("");
     sec.hidden = !list.length;
   }
@@ -8096,8 +8121,9 @@ function hlFill(chips, all, kinds) {                   // each section gets its 
 function hlUpNext() {
   const sec = $("#hl-sec-next"); if (!sec) return;
   const list = rv.items.slice(rv.i + 1, rv.i + 5);
+  hlDropPics(sec.querySelector(".hl-grid"));
   sec.querySelector(".hl-grid").innerHTML = list.map((x, k) => `<button class="hl-tile wide" data-j="${rv.i + 1 + k}" title="${esc(x.title || "")}"
-      ${x.stream ? `data-preview="${esc(x.stream)}"` : ""}><span class="hl-pic"><img src="/api/scene/${encodeURIComponent(x.scene_id)}/cover" alt="" loading="lazy" onerror="this.remove()" /></span>
+      ${x.stream ? `data-preview="${esc(x.stream)}"` : ""}><span class="hl-pic"><img src="/api/scene/${encodeURIComponent(x.scene_id)}/cover" alt="" loading="lazy" onerror="picRetry(this)" /></span>
       <span class="hl-cap"><span class="hl-nm">${esc(x.title || "")}</span></span></button>`).join("");
   sec.hidden = !list.length;
 }
@@ -8226,10 +8252,28 @@ document.addEventListener("keydown", (e) => {          // Backspace: back out of
   if (e.target.closest?.("input, textarea, select, [contenteditable]")) return;
   if (hl.stack.length) { e.preventDefault(); hlBack(); }
 });
+// leaving Highlights: drop its pictures still on the way, so the next page's requests
+// aren't queued behind them (a browser opens only a few connections to one server)
+function hlCancelPictures() {
+  const rails = document.querySelectorAll("#hl-left img, #hl-right img");
+  if (!rails.length) return;
+  rails.forEach((im) => { if (!im.complete) im.removeAttribute("src"); });
+  document.querySelectorAll("#review video.hl-prev").forEach((v) => { v.pause(); v.removeAttribute("src"); v.load(); v.remove(); });
+  hl.facetsFor = null;                                    // back on Highlights, the rails are drawn afresh
+}
 // hover a tile: a few silent seconds of where it leads
 (() => {
   let timer = 0, cur = null;
-  const stop = () => { clearTimeout(timer); if (cur) { cur.querySelector("video.hl-prev")?.remove(); cur = null; } };
+  const stop = () => {
+    clearTimeout(timer);
+    if (cur) {
+      // close its connection to Stash, not just hide it — a removed <video> keeps
+      // downloading, and a handful of them used up the browser's connections to
+      // Stash, so the main player couldn't load its next video
+      cur.querySelectorAll("video.hl-prev").forEach((v) => { v.pause(); v.removeAttribute("src"); v.load(); v.remove(); });
+      cur = null;
+    }
+  };
   document.addEventListener("pointerover", (e) => {
     const t = e.target.closest?.("#review.hl .hl-tile[data-preview]");
     if (t === cur) return;
