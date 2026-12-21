@@ -555,7 +555,8 @@ def create_app(cfg=None):
     @app.get("/api/perf/hangs")
     def perf_hangs():
         """Freeze reports (every thread's stack when Peaks stopped answering), newest first."""
-        return {"reports": forensics.hang_reports()}
+        d = forensics.hang_dir()
+        return {"reports": forensics.hang_reports(), "dir": str(d) if d else None}
 
     @app.get("/api/perf/hangs/{name}")
     def perf_hang_file(name: str):
@@ -1348,9 +1349,9 @@ def create_app(cfg=None):
         return service.list_labels(profile, limit=limit, offset=offset)
 
     @app.get("/api/scene/{scene_id}/clock")
-    def scene_clock(scene_id: str, clock: float = 0.0, start: float | None = None, vdur: float | None = None):
+    async def scene_clock(scene_id: str, clock: float = 0.0, start: float | None = None, vdur: float | None = None):
         """Any player's right-click: where its clock is on the scene's own timeline."""
-        return service.scene_clock(scene_id, clock, start=start, vdur=vdur)
+        return await _side("scene-side", 6, service.scene_clock, scene_id, clock, start=start, vdur=vdur)
 
     @app.post("/api/label/pending")
     def add_pending_label(scene_id: str, t: float, label: int, profile: str | None = None):
@@ -2486,7 +2487,10 @@ def create_app(cfg=None):
         return _snap("moments", service.moment_insights, stale_for=1800)
 
     @app.get("/api/scene/{scene_id}/picks")
-    def scene_picks(scene_id: str):
+    async def scene_picks(scene_id: str):
+        return await _side("scene-side", 6, _scene_picks, scene_id)
+
+    def _scene_picks(scene_id: str):
         done = service.answered_picks(scene_id)
         return [{"t": p["t"], "score": p.get("score"), "thumb": p.get("thumb"),
                  **({"start": p["start"], "end": p["end"], "shape": p.get("shape")} if "start" in p else {}),
@@ -2590,17 +2594,19 @@ def create_app(cfg=None):
             raise HTTPException(503, f"Couldn't read your library: {exc}")
 
     @app.get("/api/highlights/items")
-    def highlights_items(ids: str):
+    async def highlights_items(ids: str):
         """The next batch of a Highlights list's scenes, with their details."""
-        return service.highlights_details([i for i in ids.split(",") if i][:200])
+        return await _side("hl", 4, service.highlights_details, [i for i in ids.split(",") if i][:200])
 
     @app.get("/api/highlights/facets")
-    def highlights_facets(scene_id: str, t: float | None = None, tiers: str | None = None,
-                          part: str = Query("all", pattern="^(all|quick|slow)$")):
-        try:
-            return service.highlights_facets(scene_id, t=t, tiers=tiers, part=part)
-        except LookupError as exc:
-            raise HTTPException(404, str(exc))
+    async def highlights_facets(scene_id: str, t: float | None = None, tiers: str | None = None,
+                                part: str = Query("all", pattern="^(all|quick|slow)$")):
+        def run():
+            try:
+                return service.highlights_facets(scene_id, t=t, tiers=tiers, part=part)
+            except LookupError as exc:
+                raise HTTPException(404, str(exc))
+        return await _side("hl", 4, run)
 
     @app.post("/api/highlights/warm")
     def highlights_warm():
@@ -2608,14 +2614,16 @@ def create_app(cfg=None):
         return service.highlights_warm()
 
     @app.get("/api/highlights/pivot")
-    def highlights_pivot(kind: str, value: str | None = None, scene_id: str | None = None,
-                         t: float | None = None, tiers: str | None = None):
-        try:
-            return service.highlights_pivot(kind, value=value, scene_id=scene_id, t=t, tiers=tiers)
-        except LookupError as exc:
-            raise HTTPException(409, str(exc))
-        except ValueError as exc:
-            raise HTTPException(400, str(exc))
+    async def highlights_pivot(kind: str, value: str | None = None, scene_id: str | None = None,
+                               t: float | None = None, tiers: str | None = None):
+        def run():
+            try:
+                return service.highlights_pivot(kind, value=value, scene_id=scene_id, t=t, tiers=tiers)
+            except LookupError as exc:
+                raise HTTPException(409, str(exc))
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+        return await _side("hl-pivot", 4, run)
 
     @app.get("/api/notes")
     def notes_list():
@@ -2934,8 +2942,8 @@ def create_app(cfg=None):
         return service.criteria_summary()
 
     @app.get("/api/scene/{scene_id}/criteria")
-    def scene_criteria(scene_id: str):
-        return service.criteria_for_scene(scene_id)
+    async def scene_criteria(scene_id: str):
+        return await _side("scene-side", 6, service.criteria_for_scene, scene_id)
 
     @app.post("/api/scene/{scene_id}/criteria")
     def scene_criteria_set(scene_id: str, body: dict = Body(...)):
@@ -3029,6 +3037,31 @@ def create_app(cfg=None):
         if lim is None:
             lim = _pic_lanes[name] = anyio.CapacityLimiter(n)
         return lim
+
+    SIDE_WAIT = 2.0
+
+    async def _side(lane: str, n: int, fn, *args, **kw):
+        """Run a player side-request (picks, criteria, facets, pivots…) in its own lane of
+        `n` workers. They're asked for again and again as you move between scenes; on a busy
+        machine (an Embed running) they once took every worker, and every page hung. When
+        the lane stays full for SIDE_WAIT seconds this answers 503 "busy" — the page tries
+        again later — instead of holding a browser connection."""
+        import functools
+
+        import anyio
+
+        lim = _lane(lane, n)
+        got = False
+        with anyio.move_on_after(SIDE_WAIT):
+            await lim.acquire()
+            got = True
+        if not got:
+            raise HTTPException(503, "busy — try again shortly", headers={"Retry-After": "3"})
+        try:
+            return await anyio.to_thread.run_sync(functools.partial(fn, *args, **kw),
+                                                  limiter=_lane("side-threads", 24))
+        finally:
+            lim.release()
 
     _cover_pool: dict = {}
     COVER_WAIT = 2.0
@@ -3538,7 +3571,7 @@ def create_app(cfg=None):
         if stop is not None:
             stop.set()
 
-    _start_memwatch(app, service)
+    _start_memwatch(app, service, jobs)
     forensics.set_index_probe(service.index_health)
     forensics.set_gpu_lease(service.gpu)
     _start_heartbeat(app, jobs)
@@ -3712,7 +3745,7 @@ def _start_heartbeat(app, jobs) -> None:
     _HEARTBEAT["stop"] = forensics.start_heartbeat(jobs, every=every)
 
 
-def _start_memwatch(app, service: Service) -> None:
+def _start_memwatch(app, service: Service, jobs: JobManager | None = None) -> None:
     """Watch RSS against a soft limit (auto from the cgroup, or PEAKS_MEM_LIMIT_MB)
     and shed caches/idle indexes when it's exceeded, before the OOM killer fires."""
     from . import memwatch
@@ -3724,12 +3757,17 @@ def _start_memwatch(app, service: Service) -> None:
 
     stop = threading.Event()
     policy = memwatch.PurgePolicy(limit)
+    guard = memwatch.Runaway(policy.soft)
 
     def _loop():
-        while not stop.wait(interval):
+        while not stop.wait(min(interval, 5.0) if guard.watching else interval):
             try:
                 watch_once(service, policy)
             except Exception:  # noqa: BLE001 — a watchdog must never crash the app
+                pass
+            try:
+                runaway_once(service, jobs, guard)
+            except Exception:  # noqa: BLE001
                 pass
 
     threading.Thread(target=_loop, daemon=True, name="peaks-memwatch").start()
@@ -3749,6 +3787,48 @@ def watch_once(service: Service, policy) -> dict | None:
     dropped = (["idle indexes: " + ", ".join(dropped)] if dropped else []) + \
         (["metadata, board & taste scores, page snapshots"] if level == "hard" else [])
     return policy.record(level, r.get("before", 0), r.get("after", 0), dropped)
+
+
+RUNAWAY_FOR = "memory running out"
+
+
+def runaway_once(service: Service, jobs: JobManager | None, guard, exit_fn=None) -> list[str]:
+    """One look for a runaway (see memwatch.Runaway): write down where every thread is,
+    pause the background jobs, and as the last resort exit so the container restarts —
+    never let memory grow until the whole server runs out."""
+    from . import forensics, memwatch
+
+    rss = memwatch.rss_bytes()
+    acts = guard.step(rss)
+    if "report" in acts:
+        running = ", ".join(sorted(jobs.running_kinds())) if jobs is not None else "?"
+        forensics._dump(f"memory still {rss / 1073741824:.1f} GB after a purge (line "
+                        f"{guard.line / 1073741824:.1f} GB) · jobs: {running or '-'}")
+    if "pause-jobs" in acts and jobs is not None:
+        paused = _hold_jobs(service, jobs, minutes=30, why=RUNAWAY_FOR)
+        forensics._write(f"{forensics._stamp()} [memory] paused for 30 min: {', '.join(paused) or 'nothing was running'}")
+    if "exit" in acts:
+        forensics._write(f"{forensics._stamp()} [memory] still climbing ({rss / 1073741824:.1f} GB) with the jobs "
+                         "paused — Peaks is restarting itself before the server runs out of memory")
+        (exit_fn or _exit_now)()
+    return acts
+
+
+def _exit_now() -> None:
+    import os
+    import signal
+
+    try:
+        os.kill(os.getpid(), signal.SIGTERM)       # a normal shutdown first…
+    except OSError:
+        pass
+
+    def hard():
+        import time as _t
+
+        _t.sleep(20)
+        os._exit(70)                                # …and out regardless if that hangs
+    threading.Thread(target=hard, daemon=True, name="peaks-exit").start()
 
 
 def _start_dupe_drain(service: Service, jobs: JobManager):
@@ -4226,20 +4306,20 @@ HOLD_STOPS = ("ingest", "embed", "fix", "taste-measure", "upgrades", "discover",
 HOLD_RESTART = ("ingest", "embed", "fix")
 
 
-def _hold_jobs(service: Service, jobs: JobManager, minutes: float = 60) -> list[str]:
+def _hold_jobs(service: Service, jobs: JobManager, minutes: float = 60, why: str = HOLD_FOR) -> list[str]:
     """Pause all background work for `minutes`: the senses wait on the usual waiting
     list (and resume in order afterwards); Ingest / Embed / Fix and the other heavy
     passes stop and the library ones start again when the pause ends. What you
     started that changes Stash or files mid-way (bulk grades, deletes, restore,
     sync, seedbox transfers) finishes. Returns what it paused."""
     jobs.hold(minutes * 60)
-    paused = _make_way(jobs, HOLD_FOR)
+    paused = _make_way(jobs, why)
     for k in HOLD_STOPS:
         j = jobs.running(k)
         if j is None or j.cancelled:
             continue
-        j.paused_for = HOLD_FOR
-        j.log(f"paused for {HOLD_FOR} — {'starts again' if k in HOLD_RESTART else 'runs again on schedule'} when it ends")
+        j.paused_for = why
+        j.log(f"paused for {why} — {'starts again' if k in HOLD_RESTART else 'runs again on schedule'} when it ends")
         j.request_cancel()
         if k in HOLD_RESTART and k not in jobs.held_restart:
             jobs.held_restart.append(k)

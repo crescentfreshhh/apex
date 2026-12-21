@@ -382,8 +382,36 @@ def _dump(reason: str) -> str | None:
             old.unlink(missing_ok=True)
     except OSError:
         return None
-    _write(f"{_stamp()} [hang] {reason} — every thread's stack saved to {p.name}")
+    _write(f"{_stamp()} [hang] {reason} — every thread's stack saved to {p.name} (in {d})")
+    for line in compact_stacks():                 # …and the gist in crash.log itself, the file
+        _write(f"  {line}", echo=False)           # that's always there to send
     return p.name
+
+
+def compact_stacks(limit: int = 120) -> list[str]:
+    """Every thread's stack, short: only Peaks' own frames (plus where it's waiting),
+    threads with the same stack counted together, the most common first."""
+    import traceback
+    from collections import Counter as _C
+
+    names = {t.ident: t.name for t in threading.enumerate()}
+    groups: _C = _C()
+    who: dict = {}
+    for ident, frame in sys._current_frames().items():
+        fs = traceback.extract_stack(frame)
+        mine = [f for f in fs if "/peaks/" in f.filename.replace("\\", "/")]
+        keep = (mine[-6:] + ([fs[-1]] if fs and (not mine or fs[-1] is not mine[-1]) else [])) if fs else []
+        key = tuple(f"{f.filename.rsplit('/', 1)[-1]}:{f.lineno} {f.name}" for f in keep)
+        groups[key] += 1
+        who.setdefault(key, names.get(ident, str(ident)))
+    out: list[str] = []
+    for key, n in groups.most_common():
+        out.append(f"×{n} thread{'s' if n > 1 else ''} (e.g. {who[key]}):")
+        out += [f"    {k}" for k in key]
+        if len(out) >= limit:
+            out.append("…")
+            break
+    return out
 
 
 def check_hang(now: float | None = None) -> str | None:

@@ -417,6 +417,18 @@ class HighlightsMixin:
                                      tuple(r.get("tags") or ())) for r in pool),
                              self._hl_index_sig(self._model_name()))
 
+    def _hl_pool_sig_memo(self, rows: list[dict], pool: list[dict], tiers: str | None) -> str:
+        """The pool's signature, worked out once per catalogue version (it sorts and
+        hashes the whole pool: too much to redo for every scene you move to)."""
+        ck = (id(rows), len(rows), self.__dict__.get("_cat_ver", 0), self._hl_tiers(tiers),
+              self._hl_index_sig(self._model_name()))
+        hit = self.__dict__.get("_hl_psig_memo")
+        if hit is not None and hit[0] == ck:
+            return hit[1]
+        sig = self._hl_pool_sig(pool)
+        self._hl_psig_memo = (ck, sig)
+        return sig
+
     def highlights_facets(self, scene_id: str, t: float | None = None, tiers: str | None = None,
                           part: str = "all") -> dict:
         """Pivots worth offering for this scene, each with a picture (her photo, a
@@ -432,7 +444,7 @@ class HighlightsMixin:
         pool = self._hl_pool_rows(tiers)
         out: dict = {"scene_id": sid, "chips": [], "pending": False}
         if part in ("quick", "all"):
-            psig = self._hl_pool_sig(pool)
+            psig = self._hl_pool_sig_memo(rows, pool, tiers)
             fc = self._hl_disk()["facets"]
             key = f"{','.join(self._hl_tiers(tiers))}:{sid}"
             hit = fc.get(key)

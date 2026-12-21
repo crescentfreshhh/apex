@@ -525,12 +525,14 @@ function speedHangsHTML(hg) {
   const r = (hg && hg.reports) || [];
   if (!r.length) return "";
   return `<h4>Freezes caught</h4><ul class="speed-p">${r.map((x) => `<li class="warn">${esc(new Date(x.at * 1000).toLocaleString())} ·
-    ${esc((x.what || "").replace(/^\S+ /, ""))} · <a href="/api/perf/hangs/${encodeURIComponent(x.name)}" download>⬇ report</a></li>`).join("")}</ul>`;
+    ${esc((x.what || "").replace(/^\S+ /, ""))} · <a href="/api/perf/hangs/${encodeURIComponent(x.name)}" download>⬇ report</a></li>`).join("")}</ul>`
+    + (hg.dir ? `<p class="faint small">Kept in ${esc(hg.dir)} inside the container (the folder your settings.json is in), and summed up in crash.log.</p>` : "");
 }
 // how busy the request workers are right now — all busy means pages wait their turn
 function speedWorkersHTML(wk) {
   if (!wk || !wk.shared) return "";
-  const lane = (k, x) => `${esc({ covers: "covers", photos: "performer photos" }[k] || k)} ${x.busy}/${x.of}`;
+  const lane = (k, x) => `${esc({ covers: "covers", photos: "performer photos", "scene-side": "player extras", hl: "Highlights panels",
+    "hl-pivot": "Highlights pivots", "side-threads": "extras in all" }[k] || k)} ${x.busy}/${x.of}`;
   const full = wk.shared.busy >= wk.shared.of;
   return `<h4>Workers</h4><p class="dim">Page requests: <b class="${full ? "bad" : wk.shared.busy > wk.shared.of * 0.7 ? "warn" : ""}">${wk.shared.busy} of ${wk.shared.of}</b> busy${full ? " — every one is busy, so pages wait" : ""}
     ${Object.keys(wk.lanes || {}).length ? ` · ${Object.entries(wk.lanes).map(([k, x]) => lane(k, x)).join(" · ")}` : ""}</p>`;
@@ -8223,11 +8225,15 @@ async function hlScene(r) {
   $("#hl-left").onclick = $("#hl-right").onclick = (e) => {
     const j = e.target.closest("[data-j]"); if (j) { rv.i = +j.dataset.j; renderReview(); }
   };
-  hlFacets(r.scene_id, "quick").then((d) => { if (hl.facetsFor === r.scene_id) { chips.quick = d.chips; draw(); } }).catch(() => {});
+  const quick = (tries) => hlFacets(r.scene_id, "quick")
+    .then((d) => { if (hl.facetsFor === r.scene_id) { chips.quick = d.chips; draw(); } })
+    .catch(() => { if (tries > 0 && hl.facetsFor === r.scene_id) setTimeout(() => { if (hl.facetsFor === r.scene_id) quick(tries - 1); }, 3000); });
+  quick(3);                                              // "busy" (Peaks is loaded): ask again shortly
   const slow = async (tries) => {
     const key = `${hlTierParam()}|${r.scene_id}|slow`;
     let d;
-    try { d = await hlFacets(r.scene_id, "slow"); } catch { return; }
+    try { d = await hlFacets(r.scene_id, "slow"); }
+    catch { if (tries > 0) setTimeout(() => { if (hl.facetsFor === r.scene_id) slow(tries - 1); }, 4000); return; }
     if (hl.facetsFor !== r.scene_id) return;
     chips.slow = d.chips; draw();
     if (d.pending && tries > 0 && !document.hidden) {          // still being worked out: ask again shortly

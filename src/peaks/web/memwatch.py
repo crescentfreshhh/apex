@@ -176,3 +176,38 @@ class PurgePolicy:
                  "dropped": list(dropped or [])}
         PURGES.append(entry)
         return entry
+
+
+# --- a runaway: memory still climbing after the purges --------------------------------
+#
+# A purge sheds caches; it can't free what something is still allocating. Once memory
+# stays over the purge line after a purge, Peaks writes down where every thread is,
+# pauses its background jobs, and — if memory keeps rising anyway — exits so the
+# container restarts, instead of growing until the kernel's OOM killer takes the
+# whole server with it.
+
+class Runaway:
+    def __init__(self, line: int, exit_after: float = 60.0, rise: int = 256 * MB, clock=_time.monotonic):
+        self.line, self.exit_after, self.rise, self.clock = line, exit_after, rise, clock
+        self.over_checks = 0
+        self.stage = 0                  # 0 fine · 1 reported + jobs paused · 2 exiting
+        self.t_stop = 0.0
+        self.rss_stop = 0
+
+    @property
+    def watching(self) -> bool:
+        return self.over_checks > 0 or self.stage > 0
+
+    def step(self, rss: int) -> list[str]:
+        """What to do after this check: "report", "pause-jobs", "exit"."""
+        if rss < self.line:
+            self.over_checks, self.stage = 0, 0 if self.stage < 2 else 2
+            return []
+        self.over_checks += 1
+        if self.stage == 0 and self.over_checks >= 2:          # a purge ran in between and didn't get it back
+            self.stage, self.t_stop, self.rss_stop = 1, self.clock(), rss
+            return ["report", "pause-jobs"]
+        if self.stage == 1 and self.clock() - self.t_stop >= self.exit_after and rss > self.rss_stop + self.rise:
+            self.stage = 2
+            return ["exit"]
+        return []
