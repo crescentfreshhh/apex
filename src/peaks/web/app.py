@@ -26,10 +26,10 @@ JOB_LABELS = {"embed": "Embedding", "ingest": "Ingest", "score": "Writing marker
               "library": "Updating Stash", "dupes": "Finding duplicates", "train": "Training taste",
               "taste-measure": "Measuring taste", "warmup": "Starting up", "backup": "Backing up",
               "restore": "Restoring", "perf-photos": "Performer photos", "hear": "Hearing", "motion": "Motion",
-              "zoom": "Moment zoom", "pickmarkers": "Pick markers", "lab": "Model trial", "faces": "Faces", "discover": "Discover", "perf-grab": "Her 4K scenes", "picture": "Picture quality",
+              "zoom": "Moment zoom", "pickmarkers": "Pick markers", "lab": "Model trial", "faces": "Faces", "discover": "Discover", "cxgroups": "Finding patterns", "perf-grab": "Her 4K scenes", "picture": "Picture quality",
               "picture-dupes": "Picture: duplicates", "upgrades": "Upgrades search", "seedbox": "Seedbox"}
 JOB_FAMILY = {"pickmarkers": "stash", "ingest": "ingest", "embed": "embed", "fix": "embed", "warmup": "embed", "hear": "hear",
-              "motion": "motion", "zoom": "zoom", "faces": "picture", "discover": "upgrades", "perf-grab": "upgrades", "lab": "zoom", "library": "stash", "dupes": "stash",
+              "motion": "motion", "zoom": "zoom", "faces": "picture", "discover": "upgrades", "cxgroups": "taste", "perf-grab": "upgrades", "lab": "zoom", "library": "stash", "dupes": "stash",
               "score": "stash", "sync": "sync", "backup": "sync", "restore": "sync", "train": "taste",
               "taste-measure": "taste", "playlist": "taste", "reel": "taste", "picture": "picture",
               "picture-dupes": "picture", "perf-photos": "picture", "upgrades": "upgrades", "seedbox": "upgrades"}
@@ -2867,6 +2867,50 @@ def create_app(cfg=None):
             return service.concept_label_many(str(body.get("name") or ""), items)
         except (ValueError, KeyError) as exc:
             raise HTTPException(400, str(exc))
+
+    # Discover: groups of look-alike frames to name (peaks.web.cxgroups)
+    @app.get("/api/concept-groups")
+    def concept_groups(n: int = Query(24, ge=6, le=96)):
+        out = service.concept_groups(n)
+        job = next((j for j in jobs.list() if j.kind == "cxgroups"), None)
+        out["job"] = None if job is None else {"status": job.status, "stage": (job.progress or {}).get("stage"),
+                                               "error": job.error, "started": job.started}
+        return out
+
+    @app.post("/api/concept-groups/find")
+    def concept_groups_find():
+        def busy():
+            k = next((k for k in LIBRARY_WORK if jobs.running(k)), None)
+            return JOB_LABELS.get(k, k) if k else None
+
+        try:
+            return jobs.start("cxgroups", lambda j: service.run_concept_groups(j, wait_on=busy)).as_dict(log_tail=1)
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc))
+
+    @app.post("/api/concept-groups/{act}")
+    def concept_groups_act(act: str, body: dict = Body(default={})):
+        """name {id, name, no: [[key, t]], n} · round {slug, items} · skip {id} · split {id} · undo"""
+        try:
+            if act == "name":
+                return service.concept_group_name(str(body.get("id")), str(body.get("name") or ""),
+                                                  no=body.get("no") or [], n=max(6, min(int(body.get("n") or 24), 96)))
+            if act == "round":
+                items = body.get("items")
+                if not isinstance(items, list) or not items:
+                    raise ValueError("no frames to mark")
+                return service.concept_group_round(str(body.get("slug")), items)
+            if act == "skip":
+                return service.concept_group_skip(str(body.get("id")))
+            if act == "split":
+                return service.concept_group_split(str(body.get("id")))
+            if act == "undo":
+                return service.concept_group_undo()
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, str(exc))
+        raise HTTPException(404, "no such step")
 
     @app.get("/api/concepts/{name}/teach")
     def concepts_teach(name: str, n: int = Query(12, ge=1, le=48)):

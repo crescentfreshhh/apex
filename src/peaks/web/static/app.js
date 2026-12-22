@@ -4165,7 +4165,7 @@ function labShow(t) {
   labCur = t;
   if (t === "sound" || t === "motion") sxOpen(t);
   else { sxStop(); }
-  if (t === "concepts") loadConcepts(true);
+  if (t === "concepts") { loadConcepts(true); cgLoad(); }
   if (t === "moments") openMoments();
   if (t === "models") openLab();
   if (t === "settle") loadSettleCard();
@@ -5566,6 +5566,119 @@ document.addEventListener("click", async (e) => {
       cxBrowse();                                          // a fresh set: keep going, or switch names
     } catch (err) { toast(err.message, true); }
   }
+});
+
+// --- Discover: Peaks finds the pattern, you name it ---------------------------------------
+const cg = { d: null, no: new Set(), name: "", round: null, busy: false, timer: null };
+const cgN = () => (innerWidth >= 3000 ? 40 : 24);
+const cgOpen = () => $("#lab")?.classList.contains("active") && labCur === "concepts";
+const cgPost = (act, body = {}) => api(`/api/concept-groups/${act}`, { method: "POST",
+  headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+async function cgLoad() {
+  clearTimeout(cg.timer);
+  if (!cg.d) $("#cg").innerHTML = '<p class="dim">Loading…</p>';
+  let d;
+  try { d = await api(`/api/concept-groups?n=${cgN()}`); }
+  catch (e) { if (!cg.d) $("#cg").innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
+  const was = cg.d?.group?.id, ran = cg.d?.job?.status === "running";
+  cg.d = d;
+  if (d.group?.id !== was) { cg.no.clear(); cg.name = ""; }
+  const on = d.job?.status === "running";
+  if (ran && !on && d.job?.status === "error") toast(String(d.job.error || "").replace(/^\w+Error: /, ""), true);
+  if (!cg.round) cgRender();
+  if (on) cg.timer = setTimeout(cgPoll, 1500);
+}
+function cgPoll() {                                    // only while you're looking at it
+  if (!cgOpen()) return;
+  if (document.hidden) return document.addEventListener("visibilitychange", cgPoll, { once: true });
+  cgLoad();
+}
+const cgCell = (x, i, cls) => `<button type="button" class="cx-cell cg-cell ${cls}" data-cg="${i}"><img data-lsrc="${x.thumb}" alt="Frame ${i + 1}" /></button>`;
+function cgRender() {
+  const box = $("#cg"), d = cg.d, g = d?.group; if (!box || !d) return;
+  const run = d.job?.status === "running", typing = document.activeElement?.id === "cg-name";
+  const find = `<button class="btn sm ${d.at || run ? "ghost" : "pri"}" data-cg-find ${run ? "disabled" : ""}>${run ? "Working…" : d.at ? "Look again" : "Find patterns"}</button>`;
+  const undo = d.undo ? `<button class="btn sm ghost" data-cg-undo>Undo ${esc(d.undo)}</button>` : "";
+  if (cg.round) {
+    const r = cg.round;
+    box.innerHTML = `<div class="cx-teach-h"><h3>Which of these are also “${esc(r.name)}”?</h3>
+        <span class="faint small">Click the ones that are. The rest count as no.</span><span class="grow"></span>${undo}</div>
+      <div class="cg-grid">${r.items.map((x, i) => cgCell(x, i, r.yes.has(i) ? "yes" : "")).join("")}</div>
+      <div class="row cg-bar"><button class="btn pri" data-cg-round>Save: ${r.yes.size} yes, ${r.items.length - r.yes.size} no</button>
+        <button class="btn ghost" data-cg-later>Not now</button></div>`;
+    return;
+  }
+  const head = `<div class="cx-teach-h"><h3>Discover</h3>
+      <span class="faint small">${run ? esc(d.job.stage || "starting") + "…" : d.at ? `${plural(d.left, "pattern")} to look at` : ""}</span>
+      <span class="grow"></span>${undo}${find}</div>`;
+  if (!g) {
+    box.innerHTML = head + `<p class="cap">${d.at ? "That's all of them. Look again after you've added scenes, and new patterns will show up here."
+      : "Peaks looks through your Légendaire and Exceptionnelle scenes for frames that look alike, and you say what they are."}</p>`;
+    return;
+  }
+  box.innerHTML = head + `<div class="cg-ask"><b>What do these have in common?</b>
+      <span class="faint small">Seen in ${plural(g.scenes, "scene")}${g.why ? ` · ${esc(g.why)}` : ""}. Click any that don't belong.</span></div>
+    <div class="cg-grid">${g.items.map((x, i) => cgCell(x, i, cg.no.has(i) ? "no" : "")).join("")}</div>
+    <div class="row cg-bar"><input id="cg-name" list="cg-names" value="${esc(cg.name)}" maxlength="60" placeholder="Name it: a new concept, or one you have" />
+      <datalist id="cg-names">${cxList.filter((c) => (c.kind || "visual") === "visual").map((c) => `<option value="${esc(c.name)}">`).join("")}</datalist>
+      <button class="btn pri" data-cg-save>Save ${g.items.length - cg.no.size} as yes${cg.no.size ? `, ${cg.no.size} as no` : ""}</button>
+      ${g.can_split ? `<button class="btn" data-cg-split title="It's a mix: break it into smaller groups (X)">Split it</button>` : ""}
+      <button class="btn ghost" data-cg-skip title="Don't show me this one again (S)">Skip</button>
+      ${g.names.length ? `<span class="cg-sug"><span class="faint small">Maybe</span>${g.names.map((n) => `<button class="btn sm ghost" data-cg-sug="${esc(n)}">${esc(n)}</button>`).join("")}</span>` : ""}</div>`;
+  if (typing) { const i = $("#cg-name"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+}
+async function cgDo(fn) {
+  if (cg.busy) return;
+  cg.busy = true; $("#cg").classList.add("busy");
+  try { await fn(); } catch (e) { toast(e.message, true); if (/any more/.test(e.message)) await cgLoad(); }
+  finally { cg.busy = false; $("#cg").classList.remove("busy"); }
+}
+const cgSave = () => cgDo(async () => {
+  const g = cg.d?.group, name = ($("#cg-name")?.value || "").trim(); if (!g) return;
+  if (!name) { toast("Give it a name first", true); $("#cg-name")?.focus(); return; }
+  const r = await cgPost("name", { id: g.id, name, n: g.items.length, no: [...cg.no].map((i) => [g.items[i].key, g.items[i].t]) });
+  toast(`“${r.name}”: ${r.yes} yes · ${r.no} no`);
+  cg.round = r.round.length ? { slug: r.slug, name: r.name, items: r.round, yes: new Set() } : null;
+  await Promise.all([cgLoad(), loadConcepts(true)]);
+  cgRender();
+  $("#cg").scrollIntoView({ block: "nearest" });
+});
+const cgRound = () => cgDo(async () => {
+  const r = cg.round;
+  const o = await cgPost("round", { slug: r.slug, items: r.items.map((x, i) => ({ key: x.key, t: x.t, scene_id: x.scene_id, label: r.yes.has(i) ? 1 : 0 })) });
+  toast(`“${o.name}”: ${o.yes} yes · ${o.no} no${o.report?.trained ? `, ${o.report.reliability}` : ""}`);
+  cg.round = null;
+  await Promise.all([cgLoad(), loadConcepts(true)]);
+});
+const cgSkip = () => cgDo(async () => { if (cg.d?.group) { await cgPost("skip", { id: cg.d.group.id }); await cgLoad(); } });
+const cgSplit = () => cgDo(async () => { if (cg.d?.group?.can_split) { const r = await cgPost("split", { id: cg.d.group.id }); toast(`Split into ${r.parts}`); await cgLoad(); } });
+$("#cg")?.addEventListener("input", (e) => { if (e.target.id === "cg-name") cg.name = e.target.value; });
+$("#cg")?.addEventListener("click", (e) => {
+  const on = (s) => e.target.closest(s), cell = on("[data-cg]");
+  if (cell) {
+    const i = +cell.dataset.cg, set = cg.round ? cg.round.yes : cg.no;
+    set.has(i) ? set.delete(i) : set.add(i);
+    cgRender();
+    $(`#cg [data-cg="${i}"]`)?.focus({ preventScroll: true });
+    return;
+  }
+  if (on("[data-cg-sug]")) { cg.name = on("[data-cg-sug]").dataset.cgSug; cgRender(); $("#cg-name").focus(); return; }
+  if (on("[data-cg-save]")) return cgSave();
+  if (on("[data-cg-round]")) return cgRound();
+  if (on("[data-cg-later]")) { cg.round = null; return cgRender(); }
+  if (on("[data-cg-skip]")) return cgSkip();
+  if (on("[data-cg-split]")) return cgSplit();
+  if (on("[data-cg-find]")) return cgDo(async () => { await cgPost("find"); await cgLoad(); });
+  if (on("[data-cg-undo]")) return cgDo(async () => { await cgPost("undo"); cg.round = null; await Promise.all([cgLoad(), loadConcepts(true)]); });
+});
+document.addEventListener("keydown", (e) => {            // Enter saves · S skips · X splits
+  if (!cgOpen() || !$("#viewer").hidden || !$("#cmdk").hidden || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  if (e.target.id === "cg-name") { if (e.key === "Enter") { e.preventDefault(); cgSave(); } return; }
+  if (e.target.closest("input, select, textarea") || !(cg.round || cg.d?.group)) return;
+  const k = e.key.toLowerCase();
+  if (k === "enter" && !e.target.closest("button, a, summary")) { e.preventDefault(); cg.round ? cgRound() : cgSave(); }
+  else if (k === "s") { e.preventDefault(); if (cg.round) { cg.round = null; cgRender(); } else cgSkip(); }
+  else if (k === "x" && !cg.round) { e.preventDefault(); cgSplit(); }
 });
 
 function cfParams(f = cat.f) {

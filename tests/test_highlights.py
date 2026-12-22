@@ -297,3 +297,12 @@ def test_radio_never_loads_the_index(svc, monkeypatch):
     monkeypatch.setattr(type(svc), "recommend", lambda *a, **k: (_ for _ in ()).throw(AssertionError("loaded")))
     d = svc.highlights_radio()
     assert d["items"] == [] and "loading" in d["note"]
+
+
+def test_a_concept_pivot_opens_where_the_concept_is(svc, monkeypatch):
+    idx = _index(svc, monkeypatch)
+    w = idx.matrix[2 * 20 + 11]                                          # scene 3 at 22 s is the concept
+    monkeypatch.setattr(type(svc), "_cx_probe", lambda self, slug: (w, 0.0))
+    monkeypatch.setattr(type(svc), "_hl_concept_scores", lambda self, slug, compute=False: {"3": 0.9, "7": 0.8})
+    d = svc.highlights_pivot("concept", "heels", scene_id="1")
+    assert _ids(d) == ["3", "7"] and d["items"][0]["hl_start"] == 22.0

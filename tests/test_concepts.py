@@ -153,3 +153,31 @@ def test_name_random_frames_to_start_a_concept(tmp_path, monkeypatch):
     assert r2["slug"] == "golden-hour" and r2["yes"] == 7                               # adds to the one you have
     assert c.post("/api/concepts-mark", json={"name": "x", "items": []}).status_code == 400
     assert c.post("/api/concepts-mark", json={"name": " ", "items": [fr[0]]}).status_code == 400
+
+
+def test_accuracy_is_only_measured_on_scenes_it_never_learned_from():
+    import numpy as np
+    from sklearn.linear_model import LogisticRegression
+
+    from peaks.web.concepts import _unseen_accuracy
+
+    rng = np.random.default_rng(0)
+    scenes = np.repeat(np.arange(12), 6)                    # each scene is its own look, yes/no by scene at random
+    X = rng.standard_normal((12, 30))[scenes] * 3 + 0.1 * rng.standard_normal((72, 30))
+    y = np.array([0, 1] * 6)[scenes]
+    seen = []
+
+    class Spy(LogisticRegression):
+        def fit(self, A, b):
+            seen.append({tuple(np.round(r, 6)) for r in A})
+            return super().fit(A, b)
+
+        def predict(self, A):
+            idx = [int(np.argmin(((X - r) ** 2).sum(1))) for r in A]
+            learned = {int(scenes[i]) for i in range(72) if tuple(np.round(X[i], 6)) in seen[-1]}
+            assert not learned & {int(scenes[i]) for i in idx}
+            return super().predict(A)
+
+    acc = _unseen_accuracy(Spy(max_iter=500), X, y, scenes)
+    assert acc is not None and acc < 0.9                    # frames of a known scene would have made it look perfect
+    assert _unseen_accuracy(Spy(), X[:12], y[:12], scenes[:12]) is None      # one scene each: can't tell

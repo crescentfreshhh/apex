@@ -201,6 +201,17 @@ class HighlightsMixin:
         self._hl_disk()["concepts"][slug] = {"sig": sig, "scores": scores, "at": time.time()}
         return scores
 
+    def _hl_concept_starts(self, slug: str, sids: list[str]) -> dict[str, float]:
+        """Where each scene shows a visual concept most — so the pivot opens there."""
+        probe = None if slug.split(":", 1)[0] in ("sound", "motion") else self._cx_probe(slug)
+        model = self._model_name()
+        if probe is None or not sids or self._hl_loaded(model) is None:
+            return {}
+        try:
+            return self._hl_rank(model, probe[0], sids, len(sids))[1]
+        except Exception:  # noqa: BLE001 — the scene's best moment stands in
+            return {}
+
     def _hl_concepts(self) -> list[tuple[str, str]]:
         try:
             return list(self.trained_concepts()) + \
@@ -401,6 +412,7 @@ class HighlightsMixin:
                 raise LookupError("that concept is still being worked out — try again in a moment")
             rows = sorted((r for r in pool if scores.get(r["scene_id"], 0) >= CONCEPT_MIN and r["scene_id"] != sid),
                           key=lambda r: -scores[r["scene_id"]])[:RANK_TOP]
+            starts = self._hl_concept_starts(value or "", [r["scene_id"] for r in rows])
         elif kind == "look":
             means = self._hl_scene_means()
             me = (means or {}).get(sid)

@@ -1910,3 +1910,18 @@ html.hide-nums #stats-body .pd-stat b .num { display: none; }
 
 /* three grades (Merveilleuse retired): Reject gets a row, the two keepers share the next */
 .g3 #hl-sec-grade .rv-grades .g-reject:not(.g-nl) { grid-column: 1 / -1; }
+
+/* Discover: a wall of look-alike frames, and what they are */
+.cg-ask { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 4px 0 12px; font-size: 16px; }
+.cg-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+.cg-cell { padding: 0; cursor: pointer; display: block; width: 100%; font: inherit; }
+.cg-cell:hover { border-color: var(--line); } .cg-cell.yes, .cg-cell.yes:hover { border-color: var(--ok); }
+.cg-cell.no, .cg-cell.no:hover { border-color: var(--rej); opacity: 1; } .cg-cell.no img { opacity: .3; }
+.cg-cell.no::after { content: "Not it"; position: absolute; left: 8px; bottom: 8px; color: var(--rej); font-weight: 600; font-size: 13px; }
+.cg-cell.yes::after { content: "Yes"; position: absolute; left: 8px; bottom: 8px; padding: 1px 8px; border-radius: 99px; background: #000a; color: var(--ok); font-weight: 600; font-size: 13px; }
+.cg-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cg-bar { position: sticky; bottom: 0; z-index: 2; margin-top: 12px; padding: 12px 0; gap: 10px; flex-wrap: wrap; align-items: center; background: var(--panel); }
+#cg-name { flex: 0 1 340px; min-width: 220px; } .cg-sug { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+#cg.busy { pointer-events: none; } #cg.busy .cg-grid { opacity: .5; }
+@media (min-width: 3000px) { .cg-grid { grid-template-columns: repeat(8, minmax(0, 1fr)); } }
+@media (max-width: 800px) { .cg-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } #cg-name { flex: 1 1 100%; } }

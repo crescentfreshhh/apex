@@ -27,6 +27,7 @@ import numpy as np
 
 MIN_EACH = 3              # yes and no marks each before a concept is trained
 SEED_N = 12               # frames offered per teaching round
+WARM_AFTER = 60.0         # seconds after your last mark before the pivots are refreshed
 
 
 def _slug(name: str) -> str:
@@ -46,6 +47,26 @@ def reliability(acc: float | None, n: int) -> str:
     if acc >= 0.7:
         return "getting there"
     return "needs more examples"
+
+
+def _unseen_accuracy(clf, X, y, groups) -> float | None:
+    """How often it's right on scenes it never learned from: yes and no count the
+    same, so many yes marks and few no marks can't flatter it. None = too few scenes."""
+    from sklearn.base import clone
+    from sklearn.model_selection import StratifiedGroupKFold
+
+    k = min(5, len(set(groups[y == 1])), len(set(groups[y == 0])))
+    if k < 2:
+        return None
+    right: dict[int, list] = {0: [], 1: []}
+    for tr, te in StratifiedGroupKFold(k, shuffle=True, random_state=0).split(X, y, groups):
+        if len(set(y[tr])) < 2:
+            continue
+        for a, b in zip(y[te], clone(clf).fit(X[tr], y[tr]).predict(X[te])):
+            right[int(a)].append(a == b)
+    if not right[0] or not right[1]:
+        return None
+    return float((np.mean(right[0]) + np.mean(right[1])) / 2)
 
 
 class ConceptsMixin:
@@ -252,27 +273,27 @@ class ConceptsMixin:
 
     def concept_train(self, name_or_slug: str) -> dict:
         from sklearn.linear_model import LogisticRegression
-        from sklearn.model_selection import StratifiedKFold, cross_val_score
 
         slug = self._cx_slug_of(name_or_slug)
         model = self._model_name()
         idx = self.index(model)
-        X, y = [], []
+        X, y, groups = [], [], []
         for lab in self._cx_store().for_profile(slug):
             v = idx.vector_at(lab.key, lab.time)
             if v is not None:
                 X.append(v)
                 y.append(int(lab.label))
+                groups.append(str(lab.scene_id or lab.key))
         pos, neg = sum(y), len(y) - sum(y)
         if pos < MIN_EACH or neg < MIN_EACH:
             rep = {"trained": False, "yes": pos, "no": neg,
                    "reason": f"mark at least {MIN_EACH} yes and {MIN_EACH} no"}
+            (self._cx_dir() / f"{slug}.npz").unlink(missing_ok=True)      # marks were taken back: forget it
         else:
             X = np.stack(X).astype(np.float32)
             y = np.asarray(y)
             clf = LogisticRegression(C=2.0, class_weight="balanced", max_iter=3000)
-            k = max(2, min(5, pos, neg))
-            acc = float(np.mean(cross_val_score(clf, X, y, cv=StratifiedKFold(k, shuffle=True, random_state=0))))
+            acc = _unseen_accuracy(clf, X, y, np.asarray(groups))
             clf.fit(X, y)
             p = self._cx_dir()
             p.mkdir(parents=True, exist_ok=True)
@@ -281,7 +302,7 @@ class ConceptsMixin:
             with atomic.temp_for(p / f"{slug}.npz", ".npz") as tmp, open(tmp, "wb") as fh:   # never half-written
                 np.savez(fh, w=clf.coef_[0].astype(np.float32), b=np.float32(clf.intercept_[0]),
                          model=np.array(model))
-            rep = {"trained": True, "yes": pos, "no": neg, "accuracy": round(acc, 3),
+            rep = {"trained": True, "yes": pos, "no": neg, "accuracy": None if acc is None else round(acc, 3),
                    "reliability": reliability(acc, pos + neg), "at": time.time(), "model": model}
         with self._cx_lock():
             reg = self._cx_reg()
@@ -289,7 +310,21 @@ class ConceptsMixin:
                 reg[slug]["report"] = rep
                 self._cx_save_reg(reg)
             self.__dict__.setdefault("_cx_cache", {}).pop(slug, None)
+        if rep["trained"]:
+            self._cx_warm_soon()
         return rep
+
+    def _cx_warm_soon(self) -> None:
+        """The Watch pivots score a freshly taught concept shortly after your last
+        mark — once, however many marks came in a row (each pass reads every frame)."""
+        old = self.__dict__.pop("_cx_warm_t", None)
+        if old is not None:
+            old.cancel()
+        if self._hl_loaded(self._model_name()) is None:
+            return
+        t = self._cx_warm_t = threading.Timer(WARM_AFTER, self.highlights_warm)
+        t.daemon = True
+        t.start()
 
     def _cx_probe(self, slug: str):
         """(w, b) for the active model, or None (untrained, or trained on another model)."""
