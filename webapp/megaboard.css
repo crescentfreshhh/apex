@@ -184,6 +184,8 @@ html, body {
 }
 .tile:hover .label { opacity: 1; }
 
+/* the empty-board message fills the screen: the bar stays above it, so you can pick another channel */
+body:has(#error:not([hidden])) #bar { position: relative; z-index: 10; }
 #error[hidden] { display: none; } /* keep [hidden] from being overridden below */
 
 #error {
