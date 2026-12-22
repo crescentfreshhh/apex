@@ -181,3 +181,44 @@ def test_accuracy_is_only_measured_on_scenes_it_never_learned_from():
     acc = _unseen_accuracy(Spy(max_iter=500), X, y, scenes)
     assert acc is not None and acc < 0.9                    # frames of a known scene would have made it look perfect
     assert _unseen_accuracy(Spy(), X[:12], y[:12], scenes[:12]) is None      # one scene each: can't tell
+
+
+def test_the_list_shows_what_you_taught_and_a_mark_can_be_taken_back(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import peaks.labels as labels
+    import peaks.web.app as app_mod
+    from peaks.web.concepts import MIN_EACH
+
+    svc, _ = _triage_svc(tmp_path, monkeypatch)
+    svc.concept_create("Golden look")
+    svc.concept_create("Never taught")
+    leg, exc = _frames(svc, 18), _frames(svc, 17)
+    _teach(svc, "Golden look", leg[::10][:MIN_EACH], exc[::10][:MIN_EACH])
+    c = TestClient(app_mod.create_app(svc.cfg))
+    monkeypatch.setattr(app_mod, "Service", lambda cfg=None: svc)
+    c = TestClient(app_mod.create_app(svc.cfg))
+    before = svc._cx_labels_path().read_bytes()
+    reads = []
+    real = labels.LabelStore.load
+    monkeypatch.setattr(labels.LabelStore, "load", lambda self: (reads.append(1), real(self))[1])
+    d = {x["slug"]: x for x in c.get("/api/concepts").json()}
+    assert len(reads) == 1                                            # one read, however many concepts
+    g = d["golden-look"]
+    yes = {(k, round(t, 2)) for k, t, _ in leg[::10][:MIN_EACH]}
+    assert g["frames"] and {(f["key"], round(f["t"], 2)) for f in g["frames"]} <= yes   # only what you said yes to
+    assert g["last"] >= d["never-taught"]["last"] > 0 and d["never-taught"]["frames"] == []
+    assert svc._cx_labels_path().read_bytes() == before               # looking changes nothing
+
+    # "More" never shows a scene you've just been shown
+    first = c.get("/api/concepts/golden-look/teach?n=4").json()
+    more = c.get("/api/concepts/golden-look/teach", params={"n": 4, "skip": ",".join(x["scene_id"] for x in first)}).json()
+    assert more and not {x["scene_id"] for x in first} & {x["scene_id"] for x in more}
+
+    # the same answer again takes it back; below the least it needs, it stops claiming to know
+    k, t, sid = leg[0]
+    r = c.post("/api/concepts/golden-look/label", json={"key": k, "t": t, "label": None, "scene_id": sid}).json()
+    assert (r["yes"], r["no"]) == (MIN_EACH - 1, MIN_EACH) and not r["report"]["trained"]
+    now = next(x for x in svc.concepts() if x["slug"] == "golden-look")
+    assert not now["trained"] and svc._cx_probe("golden-look") is None
+    assert c.post("/api/concepts/golden-look/label", json={"key": k, "t": t, "label": 3}).status_code == 400

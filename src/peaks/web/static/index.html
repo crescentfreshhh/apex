@@ -416,8 +416,8 @@
   <!-- DUPLICATES -->
   <!-- RANGE: the library as a mountain range, and what Peaks is doing (static/range/) -->
   <section id="range" class="view">
-    <canvas id="rg-sky"></canvas><canvas id="rg-aurora" width="480" height="100"></canvas>
-    <canvas id="rg-land" role="img" aria-label="Your library as a mountain range, by release date"></canvas><canvas id="rg-fx"></canvas>
+    <canvas id="rg-sky" width="2" height="256"></canvas><canvas id="rg-stars"></canvas><canvas id="rg-sun"></canvas><canvas id="rg-moon"></canvas><canvas id="rg-aurora" width="480" height="100"></canvas>
+    <canvas id="rg-hills"></canvas><canvas id="rg-land" role="img" aria-label="Your library as a mountain range, by release date"></canvas><canvas id="rg-fx"></canvas>
     <div class="rg-top">
       <div><h1 id="rg-head"></h1><p id="rg-sub"></p><div id="rg-nums"></div></div>
       <div class="rg-right"><div id="rg-clock"></div><button id="rg-need" class="btn" data-rg="review"></button>
@@ -472,6 +472,7 @@
     <div class="seg tabs" id="labx-tabs"><span class="on" data-tab="sound">Sound</span><span data-tab="motion">Motion</span><span data-tab="concepts">Concepts</span><span data-tab="moments">Moments</span><span data-tab="models">Models &amp; senses</span><span data-tab="settle">Settle</span></div>
     <div id="sx-sound" class="sx" data-pane="sound"><p class="dim">Loading…</p></div>
     <div id="sx-motion" class="sx" data-pane="motion" hidden><p class="dim">Loading…</p></div>
+    <div data-pane="concepts" hidden><div id="cx-teach" class="panel cx-teach" hidden></div></div>   <!-- teaching takes the top; Discover steps aside -->
     <div class="panel" id="cg" data-pane="concepts" hidden></div>
     <div class="panel" id="cx-panel" data-pane="concepts" hidden>
       <h3>Your concepts</h3>
@@ -482,8 +483,9 @@
         <button id="cx-add" class="btn pri sm">Teach it</button>
         <button id="cx-browse" class="btn sm" title="Random frames from your library — pick the ones that show something and name it">🎲 Browse random frames</button></div>
       <div id="cx-rand" class="cx-rand" hidden></div>
+      <div id="cx-tools" class="row cx-tools" hidden><input id="cx-find" type="search" placeholder="Find a concept…" aria-label="Find a concept" />
+        <div class="seg" id="cx-order"><span data-o="last">Last taught</span><span data-o="need">Needs teaching</span><span data-o="az">A–Z</span></div></div>
       <div id="cx-list" class="cx-list"></div>
-      <div id="cx-teach" class="cx-teach" hidden></div>
     </div>
     <div id="moments-body" data-pane="moments" hidden><p class="dim">Checking Peaks' picks…</p></div>
     <div id="lab-body" data-pane="models" hidden><p class="dim">Opening the Lab…</p></div>

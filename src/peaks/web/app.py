@@ -2897,7 +2897,7 @@ def create_app(cfg=None):
 
     @app.post("/api/concept-groups/{act}")
     def concept_groups_act(act: str, body: dict = Body(default={})):
-        """name {id, name, no: [[key, t]], n} · round {slug, items} · skip {id} · split {id} · undo"""
+        """name {id, name, no: [[key, t]], n} · round {slug, items} · later {id} · blacklist {id} · unskip · undo"""
         try:
             if act == "name":
                 return service.concept_group_name(str(body.get("id")), str(body.get("name") or ""),
@@ -2907,10 +2907,12 @@ def create_app(cfg=None):
                 if not isinstance(items, list) or not items:
                     raise ValueError("no frames to mark")
                 return service.concept_group_round(str(body.get("slug")), items)
-            if act == "skip":
-                return service.concept_group_skip(str(body.get("id")))
-            if act == "split":
-                return service.concept_group_split(str(body.get("id")))
+            if act == "later":
+                return service.concept_group_later(str(body.get("id")))
+            if act == "blacklist":
+                return service.concept_group_blacklist(str(body.get("id")))
+            if act == "unskip":
+                return service.concept_group_unskip()
             if act == "undo":
                 return service.concept_group_undo()
         except LookupError as exc:
@@ -2920,17 +2922,17 @@ def create_app(cfg=None):
         raise HTTPException(404, "no such step")
 
     @app.get("/api/concepts/{name}/teach")
-    def concepts_teach(name: str, n: int = Query(12, ge=1, le=48)):
+    def concepts_teach(name: str, n: int = Query(12, ge=1, le=48), skip: str = ""):
         try:
-            return service.concept_candidates(name, n=n)
+            return service.concept_candidates(name, n=n, skip=[s for s in skip.split(",") if s][:600])
         except LookupError as exc:
             raise HTTPException(404, str(exc))
 
     @app.post("/api/concepts/{name}/label")
     def concepts_label(name: str, body: dict = Body(...)):
         try:
-            return service.concept_label(name, str(body["key"]), float(body["t"]), int(body["label"]),
-                                         scene_id=body.get("scene_id"))
+            return service.concept_label(name, str(body["key"]), float(body["t"]),
+                                         None if body["label"] is None else int(body["label"]), scene_id=body.get("scene_id"))
         except LookupError as exc:
             raise HTTPException(404, str(exc))
         except (KeyError, TypeError, ValueError) as exc:

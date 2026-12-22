@@ -27,6 +27,7 @@ import numpy as np
 
 MIN_EACH = 3              # yes and no marks each before a concept is trained
 SEED_N = 12               # frames offered per teaching round
+SHOW_YES = 8                   # yes frames sent with each concept, to recognise it by
 WARM_AFTER = 60.0         # seconds after your last mark before the pivots are refreshed
 
 
@@ -126,15 +127,27 @@ class ConceptsMixin:
 
     def _visual_concepts(self) -> list[dict]:
         reg = self._cx_reg()
-        store = self._cx_store()
+        marks: dict[str, list] = {}                       # one pass over the marks, however many concepts
+        for lab in self._cx_store():
+            if lab.source == "explicit":
+                marks.setdefault(lab.profile, []).append(lab)
         out = []
         for slug, v in sorted(reg.items(), key=lambda kv: kv[1].get("created", 0)):
-            pos, neg = store.counts(slug)
+            mine = sorted(marks.get(slug, []), key=lambda x: -(x.ts or 0.0))
+            pos = sum(1 for x in mine if x.label == 1)
+            neg = len(mine) - pos
+            seen: dict = {}                               # its latest yes frames, one a scene
+            for x in mine:
+                if x.label == 1:
+                    seen.setdefault(x.scene_id or x.key, x)
             rep = v.get("report") or {}
             out.append({"slug": slug, "name": v.get("name", slug), "kind": "visual", "yes": pos, "no": neg,
                         "trained": bool(rep.get("trained")), "accuracy": rep.get("accuracy"),
                         "reliability": rep.get("reliability") or reliability(None, pos + neg),
-                        "trained_at": rep.get("at")})
+                        "trained_at": rep.get("at"),
+                        "last": max([x.ts or 0.0 for x in mine] + [v.get("created", 0) or 0]),
+                        "frames": [{"key": x.key, "t": x.time, "thumb": f"/api/frame?key={x.key}&t={x.time:g}"}
+                                   for x in list(seen.values())[:SHOW_YES]]})
         return out
 
     def concept_create(self, name: str) -> dict:
@@ -167,10 +180,11 @@ class ConceptsMixin:
 
     # --- teaching ------------------------------------------------------------------------
 
-    def concept_candidates(self, name_or_slug: str, n: int = SEED_N) -> list[dict]:
+    def concept_candidates(self, name_or_slug: str, n: int = SEED_N, skip=()) -> list[dict]:
         """Frames to mark yes/no. Before a concept is trained: half from a CLIP
         text match on its name (when CLIP is embedded), half deliberately varied.
-        After: mostly the frames it's least sure about, plus a few it's sure of."""
+        After: mostly the frames it's least sure about, plus a few it's sure of.
+        `skip`: scenes already shown this sitting, so "More" is always new ones."""
         slug = self._cx_slug_of(name_or_slug)
         idx = self.index(self._model_name())
         if idx.size == 0:
@@ -178,25 +192,26 @@ class ConceptsMixin:
         done = self._cx_store().labeled_ids(slug)
         rng = np.random.default_rng()
         picked: list[int] = []
-        seen_scene: set = set()
+        seen_scene: set = {str(s) for s in skip}
+        deep = max(400, n * 20) if not seen_scene else 20000          # past the ones already shown
 
         def take(rows, k):
             for i in rows:
                 i = int(i)
                 sid = idx.scene_ids[i]
-                if (idx.keys[i], round(float(idx.times[i]), 2)) in done or sid in seen_scene:
+                if str(sid) in seen_scene or (idx.keys[i], round(float(idx.times[i]), 2)) in done:
                     continue
                 picked.append(i)
-                seen_scene.add(sid)
+                seen_scene.add(str(sid))
                 if len(picked) >= k:
                     return
 
         probe = self._cx_probe(slug)
         if probe is not None:
             p = self._cx_frame_probs(slug)
-            order = np.argsort(np.abs(p - 0.5))[: max(400, n * 20)]          # least sure first
+            order = np.argsort(np.abs(p - 0.5))[:deep]          # least sure first
             take(order, n - n // 3)
-            take(np.argsort(-p)[: max(400, n * 20)], n)                      # a few it's sure of
+            take(np.argsort(-p)[:deep], n)                      # a few it's sure of
         else:
             try:
                 if self.has_clip_index():
@@ -212,7 +227,7 @@ class ConceptsMixin:
                     take(rows, n // 2)
             except Exception:  # noqa: BLE001 — CLIP is a seed, not a requirement
                 pass
-            take(rng.permutation(idx.size)[: n * 40], n)
+            take(rng.permutation(idx.size)[: n * 40 if not seen_scene else 20000], n)
         return [{"key": idx.keys[i], "t": round(float(idx.times[i]), 2), "scene_id": idx.scene_ids[i],
                  "thumb": f"/api/frame?key={idx.keys[i]}&t={float(idx.times[i]):g}"} for i in picked[:n]]
 
@@ -254,18 +269,23 @@ class ConceptsMixin:
             out["report"] = self.concept_train(slug)
         return out
 
-    def concept_label(self, name_or_slug: str, key: str, t: float, label: int,
+    def concept_label(self, name_or_slug: str, key: str, t: float, label: int | None,
                       scene_id: str | None = None) -> dict:
+        """One mark: 1 yes, 0 no, None takes it back."""
         from ..labels import LabelStore
 
-        if int(label) not in (0, 1):
-            raise ValueError("label is 1 (yes) or 0 (no)")
+        if label is not None and int(label) not in (0, 1):
+            raise ValueError("label is 1 (yes), 0 (no) or null (take it back)")
         slug = self._cx_slug_of(name_or_slug)
         with LabelStore.editing(self._cx_labels_path()) as store:
-            store.add(key, float(t), int(label), slug, scene_id=scene_id)
+            if label is None:
+                store.remove_one(key, float(t), slug)
+            else:
+                store.add(key, float(t), int(label), slug, scene_id=scene_id)
             pos, neg = store.counts(slug)
         out = {"slug": slug, "yes": pos, "no": neg}
-        if pos >= MIN_EACH and neg >= MIN_EACH:
+        was = ((self._cx_reg().get(slug) or {}).get("report") or {}).get("trained")
+        if (pos >= MIN_EACH and neg >= MIN_EACH) or (label is None and was):   # taken back below the least: it forgets
             out["report"] = self.concept_train(slug)             # small: retrain on every mark
         return out
 

@@ -63,7 +63,7 @@ def test_look_alikes_come_together_one_frame_a_scene_from_the_pool_only(svc):
         assert len({look_of(x) for x in g["items"]}) == 1 and len(g["items"]) == 24
         s = [x["scene_id"] for x in g["items"]]
         assert len(set(s)) == len(s) and not {"u", "r", "v"} & set(s)
-        svc.concept_group_skip(g["id"])
+        svc.concept_group_blacklist(g["id"])
     assert svc.concept_groups()["group"] is None
 
 
@@ -81,12 +81,12 @@ def test_naming_teaches_and_the_round_shows_where_it_ends(svc):
     assert done["report"]["trained"] and done["yes"] + done["no"] == 36
 
 
-def test_named_and_skipped_groups_stay_gone_after_looking_again(svc):
+def test_named_and_blacklisted_groups_stay_gone_after_looking_again(svc):
     svc.run_concept_groups()
     a = svc.concept_groups()["group"]
     svc.concept_group_name(a["id"], "one")
     b = svc.concept_groups()["group"]
-    svc.concept_group_skip(b["id"])
+    svc.concept_group_blacklist(b["id"])
     assert svc.run_concept_groups()["groups"] == LOOKS - 2
     left = {look_of(x) for g in svc._cg_state()["groups"] for x in svc._cg_frames(g["items"])}
     assert not left & {look_of(a["items"][0]), look_of(b["items"][0])}
@@ -112,17 +112,38 @@ def test_undo_takes_back_only_its_own_marks(svc):
         svc.concept_group_undo()
 
 
-def test_split_breaks_a_mix_and_undo_puts_it_back(svc, monkeypatch):
+def test_new_batch_moves_on_without_losing_the_pattern(svc):
     svc.run_concept_groups()
-    st = svc._cg_state()
-    a, b = st["groups"][:2]
-    mix = {**a, "id": "mix", "items": a["items"][:14] + b["items"][:14]}
-    st["groups"].insert(0, mix)
-    assert svc.concept_group_split("mix")["parts"] == 2
-    for g in st["groups"][:2]:
-        assert len({look_of(x) for x in svc._cg_frames(g["items"])}) == 1
+    a = svc.concept_groups()
+    svc.concept_group_later(a["group"]["id"])
+    b = svc.concept_groups()
+    assert b["group"]["id"] != a["group"]["id"] and b["left"] == a["left"] == LOOKS      # another one; nothing lost
     svc.concept_group_undo()
-    assert svc.concept_groups()["group"]["id"] == "mix" and st["groups"][1]["id"] == a["id"]
+    assert svc.concept_groups()["group"]["id"] == a["group"]["id"] and not svc.concept_groups()["group"]["again"]
+    for _ in range(LOOKS):                                            # all the way round: it comes back, and says so
+        svc.concept_group_later(svc.concept_groups()["group"]["id"])
+    assert svc.concept_groups()["group"]["id"] == a["group"]["id"] and svc.concept_groups()["group"]["again"]
+
+
+def test_passed_on_batches_stay_at_the_back_after_looking_again(svc):
+    svc.run_concept_groups()
+    g = svc.concept_groups()["group"]
+    svc.concept_group_later(g["id"])
+    assert svc.run_concept_groups()["groups"] == LOOKS
+    st = svc._cg_state()["groups"]
+    assert look_of(svc._cg_frames(st[-1]["items"])[0]) == look_of(g["items"][0])
+    assert [x["again"] for x in st] == [False] * (LOOKS - 1) + [True]
+
+
+def test_what_the_old_skip_hid_can_come_back_but_not_the_blacklist(svc):
+    svc.run_concept_groups()
+    a, b = svc._cg_state()["groups"][:2]
+    svc.concept_group_blacklist(a["id"])
+    svc.concept_group_blacklist(b["id"])
+    del svc._cg_state()["seen"][-1]["black"]                          # as the old Skip saved it
+    assert svc.concept_groups()["skipped"] == 1
+    assert svc.concept_group_unskip() == {"back": 1}
+    assert svc.concept_groups()["skipped"] == 0 and svc.run_concept_groups()["groups"] == LOOKS - 1
 
 
 def test_one_performers_group_goes_to_the_back(svc):
@@ -144,7 +165,7 @@ def test_the_page_only_reads(svc, monkeypatch, tmp_path):
     monkeypatch.setattr(type(svc), "index", lambda self, model=None: (_ for _ in ()).throw(AssertionError("built the index")))
     d = c.get("/api/concept-groups").json()
     assert d["group"] is None and d["at"] is None and not svc._cg_path().exists()
-    assert c.post("/api/concept-groups/skip", json={"id": "nope"}).status_code == 404
+    assert c.post("/api/concept-groups/blacklist", json={"id": "nope"}).status_code == 404
     assert c.post("/api/concept-groups/name", json={"id": "nope", "name": " "}).status_code == 400
     assert c.post("/api/concept-groups/undo").status_code == 404
     svc._index = {}

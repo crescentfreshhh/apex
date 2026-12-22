@@ -5,14 +5,15 @@
 // deleted one goes out. Never a title, a file name or a picture — it's made to be
 // left on a screen. Read-only.
 //
-// Four stacked layers, so a 4K screen stays easy: the sky (redrawn as the clock
-// moves), a tiny aurora the browser stretches, the mountains with every light at
-// rest (redrawn only when the library changes), and what's moving right now.
+// Stacked layers, so a 4K screen stays easy: the sky and the aurora are tiny and
+// stretched, the sun and moon are drawn once and slid along, the far hills only
+// change colour, the mountains with every light at rest are redrawn when the
+// library changes, and on top is what's moving right now.
 "use strict";
 
 const RG = {
   on: false, W: 0, H: 0, u: 1, dpr: 1, scenes: null, v: null, pts: [], at: new Map(), ridge: null, base: 0,
-  live: null, day: null, timers: [], raf: 0, last: 0, moves: [], lanes: new Map(), replay: null, sky: "", busy: 0, gen: 0,
+  live: null, day: null, timers: [], raf: 0, last: 0, moves: [], lanes: new Map(), replay: null, busy: 0, gen: 0,
 };
 const RG_TIER = ["legendaire", "exceptionnelle", "merveilleuse", "anomaly", "unreviewed", "rejected"];
 const RG_COL = { legendaire: "#e6c15a", exceptionnelle: "#b889ff", merveilleuse: "#6ea8fe", anomaly: "#e8a14d", unreviewed: "#dfe3ee", rejected: "#e0604d" };
@@ -149,41 +150,75 @@ const RG_SKY = [
   [24, "#060a18", "#101c36", "#2b3a5c", "#5d5470", "#33415f", "#212c49", "#8290b4", 1],
 ];
 function rgSky(t = RG.replay ? RG.replay.t * 1000 : Date.now()) {
-  const d = new Date(t), h = d.getHours() + d.getMinutes() / 60;
+  const d = new Date(t), h = d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600 + d.getMilliseconds() / 3.6e6;
   let i = 0; while (i < RG_SKY.length - 2 && RG_SKY[i + 1][0] <= h) i++;
   const a = RG_SKY[i], b = RG_SKY[i + 1], k = (h - a[0]) / (b[0] - a[0]), c = (n) => rgMix(a[n], b[n], k);
   return { h, s: [c(1), c(2), c(3), c(4)], far: c(5), mid: c(6), haze: c(7), stars: a[8] + (b[8] - a[8]) * k };
 }
+const rgFade = (k, edge) => { const e = Math.min(1, Math.max(0, Math.min(k, 1 - k) / edge)); return e * e * (3 - 2 * e); };
+// the clock's colours: a sliver of canvas the browser stretches, so it can change as often as it likes
 function rgDrawSky(p = rgSky()) {
-  const { W, H, u } = RG, x = rgCtx("rg-sky", 1), g = x.createLinearGradient(0, 0, 0, RG.base);
-  [0, 0.45, 0.8, 1].forEach((at, i) => g.addColorStop(at, p.s[i])); x.fillStyle = g; x.fillRect(0, 0, W, H);
-  if (p.stars > 0.02) for (let i = 0; i < 520; i++) {
+  RG.skyAt = p.h;
+  if (!RG.replay) {                                      // live: sky and stars in one picture, one layer less to put together
+    const x = rgCtx("rg-stars", 1), g = x.createLinearGradient(0, 0, 0, RG.base);
+    [0, 0.45, 0.8, 1].forEach((at, i) => g.addColorStop(at, p.s[i])); x.fillStyle = g; x.fillRect(0, 0, RG.W, RG.H);
+    rgStars(x, p.stars); rgEl("rg-stars").style.opacity = 1;
+    return;
+  }
+  const c = rgEl("rg-sky"), x = c.getContext("2d"), g = x.createLinearGradient(0, 0, 0, (RG.base / RG.H) * c.height);
+  [0, 0.45, 0.8, 1].forEach((at, i) => g.addColorStop(at, p.s[i])); x.fillStyle = g; x.fillRect(0, 0, c.width, c.height);
+  rgEl("rg-stars").style.opacity = p.stars;
+}
+function rgStars(x, k) {
+  const { W, u } = RG; if (k < 0.02) return;
+  for (let i = 0; i < 520; i++) {
     const y = rgHash("y" + i) ** 1.6 * RG.base * 0.75;
-    rgDot(x, rgHash("x" + i) * W, y, (rgHash("r" + i) * 0.9 + 0.25) * u, "#ffffff", (0.15 + rgHash("a" + i) * 0.6) * (1 - y / RG.base) * p.stars);
+    rgDot(x, rgHash("x" + i) * W, y, (rgHash("r" + i) * 0.9 + 0.25) * u, "#ffffff", (0.15 + rgHash("a" + i) * 0.6) * (1 - y / RG.base) * k);
   }
-  const night = p.h >= 19.5 ? (p.h - 19.5) / 10.5 : p.h < 6 ? (p.h + 4.5) / 10.5 : -1;
-  if (night >= 0) {
-    const mx = W * (W < 700 ? 0.12 + 0.3 * night : 0.42 + 0.32 * night), my = W < 700 ? H * 0.37 : H * (0.17 - 0.07 * Math.sin(night * Math.PI)), r = (W < 700 ? 15 : 27) * u;
-    rgGlow(x, mx, my, r * 7, "#e8ecff", 0.3);
-    x.save(); x.translate(mx, my); x.scale(r, r); x.fillStyle = "#eef0fa"; x.beginPath(); x.arc(0, 0, 1, -1.9, 2.2); x.quadraticCurveTo(0.48, -0.13, -0.32, -0.946); x.fill(); x.restore();
-  } else if (p.h > 6.4 && p.h < 18.8) {
-    const k = (p.h - 6.4) / 12.4;
-    rgGlow(x, W * (0.12 + 0.76 * k), RG.base * (0.72 - 0.5 * Math.sin(k * Math.PI)), 330 * u, "#ffe2b8", 0.42);
-  }
-  RG.sky = Math.floor(p.h * 6);
+}
+function rgDrawDiscs() {                                // drawn once per size: the sun and the moon
+  const { W, u } = RG;
+  const disc = (id, half, dpr, draw) => {
+    const c = rgEl(id), n = Math.ceil(half * 2 * dpr); c.width = c.height = n; c.style.width = c.style.height = half * 2 + "px";
+    const q = c.getContext("2d"); q.scale(dpr, dpr); q.translate(half, half); draw(q); RG[id] = half;
+  };
+  disc("rg-sun", 330 * u, 0.5, (q) => rgGlow(q, 0, 0, 330 * u, "#ffe2b8", 0.42));
+  const r = (W < 700 ? 15 : 27) * u;
+  disc("rg-moon", r * 7, Math.max(1, RG.dpr), (q) => {
+    rgGlow(q, 0, 0, r * 7, "#e8ecff", 0.3); q.scale(r, r); q.fillStyle = "#eef0fa";
+    q.beginPath(); q.arc(0, 0, 1, -1.9, 2.2); q.quadraticCurveTo(0.48, -0.13, -0.32, -0.946); q.fill();
+  });
+}
+// where they are: slid by the browser, nothing is redrawn. They come and go at the horizon
+function rgOrbs(h = rgSky().h) {
+  const { W, H, base } = RG, put = (id, on, x, y, a) => { const s = rgEl(id).style, r = RG[id]; s.display = on ? "" : "none"; s.opacity = on ? a : 0; if (on) s.transform = `translate3d(${(x - r).toFixed(2)}px,${(y - r).toFixed(2)}px,0)`; };
+  const d = (h - 6.2) / 12.8, n = ((h + 24 - 18.8) % 24) / 11.6, up = Math.sin(Math.max(0, Math.min(1, n)) * Math.PI) ** 0.6;
+  put("rg-sun", d > 0 && d < 1, W * (0.1 + 0.8 * d), base * (0.74 - 0.52 * Math.sin(d * Math.PI)), rgFade(d, 0.09));
+  put("rg-moon", n < 1, W * (W < 700 ? 0.12 + 0.76 * n : 0.38 + 0.46 * n), W < 700 ? H * (0.48 - 0.12 * up) : H * (0.42 - 0.32 * up), rgFade(n, 0.09));
+}
+// the far hills: part of the mountains' picture, except in a replay, where only they change colour
+function rgDrawHills(p = rgSky(), x = rgCtx("rg-hills", 1)) {
+  const { W, H, u, base } = RG, top = base - H * 0.24, hi = base - top * 0.2;
+  const layer = (i, y0, a, w, col) => {
+    const key = `${W}x${H}`;                             // the outline is worked out once; only its colour changes
+    if (!RG.hill || RG.hill.key !== key) RG.hill = { key };
+    if (!RG.hill[i]) {
+      const s = RG.hill[i] = new Path2D(); s.moveTo(0, H);
+      for (let q = 0; q <= W + 2; q += 2) s.lineTo(q, y0 - rgNoise.fb(q / (w * u) + i * 300) * a);
+      s.lineTo(W, H);
+    }
+    x.fillStyle = col; x.fill(RG.hill[i]);
+    const m = x.createLinearGradient(0, y0 - a * 0.8, 0, base); m.addColorStop(0, rgA(p.haze, 0)); m.addColorStop(1, rgA(p.haze, 0.3));
+    x.fillStyle = m; x.fill(RG.hill[i]);
+  };
+  layer(0, hi, top * 0.52, 190, rgMix(p.far, p.s[1], 0.35 * p.stars));
+  layer(1, hi + (base - hi) * 0.35, top * 0.46, 115, rgMix(p.mid, "#0a0711", 0.5 * p.stars));   // at night a dark outline, or it melts into the sky
 }
 function rgDrawLand(p = rgSky()) {
   const { W, H, u, base, ridge } = RG, x = rgCtx("rg-land");
-  const far = (y0, a, w, col, k) => {
-    x.fillStyle = col; x.beginPath(); x.moveTo(0, H);
-    for (let i = 0; i <= W + 2; i += 2) x.lineTo(i, y0 - rgNoise.fb(i / (w * u) + k * 300) * a);
-    x.lineTo(W, H); x.fill();
-    const m = x.createLinearGradient(0, y0 - a * 0.8, 0, base); m.addColorStop(0, rgA(p.haze, 0)); m.addColorStop(1, rgA(p.haze, 0.3));
-    x.fillStyle = m; x.fill();
-  };
-  const hi = base - (base - H * 0.24) * 0.2;
-  far(hi, (base - H * 0.24) * 0.52, 190, rgMix(p.far, p.s[1], 0.35 * p.stars), 0);
-  far(hi + (base - hi) * 0.35, (base - H * 0.24) * 0.46, 115, rgMix(p.mid, "#0a0711", 0.5 * p.stars), 1);   // at night a dark outline, or it melts into the sky
+  RG.landAt = Math.floor(p.h * 6); rgEl("rg-hills").style.display = RG.replay ? "" : "none";
+  if (!RG.replay) rgDrawHills(p, x);
+  if (!RG.scenes) return;
   const body = new Path2D(); body.moveTo(0, H); ridge.forEach((y, i) => body.lineTo(i, y)); body.lineTo(W, H);
   const mg = x.createLinearGradient(0, H * 0.24, 0, base); mg.addColorStop(0, rgMix("#1c1228", p.s[1], 0.35)); mg.addColorStop(0.6, "#120a18"); mg.addColorStop(1, "#08070b");
   x.fillStyle = mg; x.fill(body);
@@ -235,19 +270,36 @@ const rgLane = (id) => {                                 // a download's way in,
   const { W, u, base } = RG, k = rgHash("l" + id), x = W * (0.8 + 0.12 * k), y = base - (10 + 60 * k) * u;
   return [W + 4, base - (60 + 170 * k) * u, W * 0.97, base - (190 + 90 * k) * u, x + W * 0.05, y - 20 * u, x, y];
 };
+// the moving lights' canvas covers only where they are: on a 4K screen, a light in one
+// corner mustn't make the browser put the whole picture together again
+function rgFx() {
+  const c = rgEl("rg-fx"), d = Math.min(RG.dpr, 1920 / RG.W), pad = 60 * RG.u, xs = [], ys = [];   // soft glows: half size looks the same at 4K
+  for (const p of [...[...RG.lanes.keys()].map(rgLane), ...RG.moves.map((m) => m.path || [m.x, m.y])]) p.forEach((v, i) => (i % 2 ? ys : xs).push(v));
+  const snap = (v, f) => f(v / 128) * 128;
+  const b = xs.length ? [snap(Math.max(0, Math.min(...xs) - pad), Math.floor), snap(Math.max(0, Math.min(...ys) - pad), Math.floor),
+    Math.min(RG.W, snap(Math.max(...xs) + pad, Math.ceil)), Math.min(RG.H, snap(Math.max(...ys) + pad, Math.ceil))] : RG.fxBox || [0, 0, 1, 1];
+  if (String(b) !== String(RG.fxBox)) {
+    RG.fxBox = b; c.width = Math.max(1, Math.round((b[2] - b[0]) * d)); c.height = Math.max(1, Math.round((b[3] - b[1]) * d));
+    Object.assign(c.style, { left: b[0] + "px", top: b[1] + "px", width: b[2] - b[0] + "px", height: b[3] - b[1] + "px" });
+  }
+  const x = c.getContext("2d"); x.setTransform(d, 0, 0, d, -b[0] * d, -b[1] * d); x.clearRect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+  return x;
+}
 function rgFrame(ts) {
   RG.raf = 0;
   if (!RG.on) return;
   if (!rgStill()) RG.raf = requestAnimationFrame(rgFrame);
-  if (ts - RG.last < 31) return;                         // 30 a second is plenty for drifting lights
+  const gap = Math.min(200, ts - (RG.seen || ts)); RG.seen = ts; RG.pace = (RG.pace || 16) * 0.95 + gap * 0.05;
+  if (RG.replay) rgOrbs(rgSky((RG.replay.t + Math.min(0.1, (ts - RG.last) / 1000) * RG_FAST) * 1000).h);
+  // lights on the move get every frame, unless this machine is struggling; the rest is happy with 30 a second
+  if (ts - RG.last < (RG.moves.length && RG.pace < 24 ? 12 : 31)) return;
   const dt = Math.min(0.1, (ts - RG.last) / 1000) || 0.03; RG.last = ts;
   RG.frames = (RG.frames || 0) + 1;
   if (RG.replay) rgReplayStep(dt);
   if (RG.busy && ts - (RG.auAt || 0) > 90) { RG.auAt = ts; rgAurora(ts); }
   const drift = [...RG.lanes.values()].some((l) => l.gone || Math.abs(l.pct - l.at) > 0.0015);
   if (!RG.moves.length && !drift && !RG.dirty) return;   // nothing moving: nothing redrawn
-  const x = rgCtx("rg-fx", Math.min(RG.dpr, 1920 / RG.W)),   // soft glows: half size on a 4K screen looks the same
-        u = RG.u; RG.dirty = false;
+  const x = rgFx(), u = RG.u; RG.dirty = false;
   for (const [id, l] of RG.lanes) {
     l.at += (l.pct - l.at) * Math.min(1, dt * 1.5);
     if (l.gone) { l.at += dt * 0.6; if (l.at >= 1) { RG.lanes.delete(id); RG.dirty = true; continue; } }
@@ -368,10 +420,14 @@ async function rgLib() {
 async function rgDay() { try { const d = await api("/api/floor/day"); if (RG.on) { RG.day = d; rgWords(); } } catch { /* next time */ } }
 function rgMinute() {
   rgClock();
-  if (!RG.replay && RG.scenes && Math.floor(rgSky().h * 6) !== RG.sky) { rgDrawSky(); rgDrawLand(); }
+  if (RG.replay || !RG.W) return;
+  const p = rgSky(); rgOrbs(p.h);
+  if (Math.abs(p.h - RG.skyAt) > 0.015) rgDrawSky(p);          // about once a minute: too little to see
+  if (Math.floor(p.h * 6) !== RG.landAt) rgDrawLand(p);
 }
 
 // --- the last 24 hours in 45 seconds ------------------------------------------------------------------------
+const RG_FAST = 86400 / 45;
 async function rgReplay() {
   if (RG.replay) return rgReplayEnd();
   if (rgStill()) { toast("Replay is all movement, and your device asks for less of it"); return; }
@@ -382,10 +438,12 @@ async function rgReplay() {
   const now = Date.now() / 1000;
   RG.saved = RG.live; RG.lanes.clear(); RG.moves = [];
   RG.replay = { ev, i: 0, t: now - 86400, end: now, hot: {}, say: "", id: 0 };
+  rgStars(rgCtx("rg-stars", 1), 1);                      // the layers come apart: each can now change by itself
+  rgDrawSky(); rgDrawHills(); rgDrawLand();
 }
 const RG_SAY = { pull: "Files arriving", purge: "Seedbox purge", ingest: "Ingest", library: "Grading", dupes: "Clearing copies", upgrades: "Upgrades", backup: "Backup", report: "Seedbox report" };
 function rgReplayStep(dt) {
-  const r = RG.replay, u = RG.u; r.t += (86400 / 45) * dt;
+  const r = RG.replay, u = RG.u; r.t += RG_FAST * dt;
   while (r.i < r.ev.length && r.ev[r.i].at <= r.t) {
     const e = r.ev[r.i++]; r.hot[e.station] = r.t + 2600; r.say = (RG_SAY[e.station] || "Working") + (e.ok ? "" : " failed");
     if (e.station === "pull") for (let k = 0; k < Math.min(4, e.n || 1); k++) RG.moves.push({ path: rgLane("r" + r.id++), col: RG_ROSE, t: -k * 0.12, dur: 1.5 });
@@ -394,12 +452,13 @@ function rgReplayStep(dt) {
   if (!Object.values(st).some((x) => x.state === "running")) r.say = "";
   RG.live = { now: r.t, stations: st, lanes: [], other: [] };
   const step = Math.floor(r.t / 900);
-  if (step !== r.step) { r.step = step; rgClock(); rgWords(); if (step % 2 === 0) rgDrawSky(); }
+  if (step !== r.step) { r.step = step; rgClock(); rgWords(); }
+  const p = rgSky(), off = Math.abs(p.h - (RG.skyAt ?? 99)); if (off > 0.05) { rgDrawSky(p); if (Math.floor(p.h * 8) !== r.hills) { r.hills = Math.floor(p.h * 8); rgDrawHills(p); } }
   if (r.t >= r.end) rgReplayEnd();
 }
 function rgReplayEnd() {
   RG.replay = null; RG.live = RG.saved; RG.moves = []; RG.dirty = true;
-  rgClock(); rgDrawSky(); if (RG.scenes) { rgLayout(); rgDrawLand(); } rgWords(); rgLive();
+  rgClock(); rgDrawSky(); rgOrbs(); if (RG.scenes) rgLayout(); rgDrawLand(); rgWords(); rgLive();
 }
 
 // --- open and close --------------------------------------------------------------------------------------------
@@ -409,9 +468,10 @@ function rgSize() {
   RG.dpr = Math.min(window.devicePixelRatio || 1, 2, 3840 / RG.W);
   rgEl("range").style.setProperty("--u", RG.u);
   RG.base = RG.H - (RG.W < 700 ? 176 : 212 * RG.u);
-  RG.moves = []; RG.dirty = true;
+  RG.moves = []; RG.dirty = true; RG.fxBox = null;
   if (RG.scenes) rgLayout();
-  rgDrawSky(); if (RG.scenes) rgDrawLand();
+  rgDrawDiscs(); if (RG.replay) { rgStars(rgCtx("rg-stars", 1), 1); rgDrawHills(); }
+  rgDrawSky(); rgOrbs(); rgDrawLand();
 }
 function openRange() {
   stopRange(true);

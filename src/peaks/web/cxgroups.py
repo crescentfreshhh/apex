@@ -11,8 +11,8 @@ index is never loaded for it. Grouping runs as a background job you start; a
 page only reads what it kept.
 
 State: state/concept_groups.json — the groups still to look at, what you named
-or skipped (recognised by likeness, so it stays gone after a refresh), and the
-last step for Undo.
+or blacklisted (recognised by likeness, so it stays gone after a refresh), what
+you passed on for now (back of the line), and the last step for Undo.
 """
 
 from __future__ import annotations
@@ -27,8 +27,8 @@ SAMPLE = 60_000            # frames looked at, spread evenly over the scenes
 GROUPS = 400               # at most this many groups …
 FRAMES_PER_GROUP = 40      # … and about this many frames in each when the library is small
 MIN_SCENES = 12            # a pattern shows up in at least this many scenes
-SPLIT_MIN = 6              # …or this many in a piece of a group you split
-KEEP_FRAMES = 96           # frames kept per group (one a scene): what's shown, and what Split works on
+LATER = 400                # batches you passed on that stay at the back after looking again
+KEEP_FRAMES = 96           # frames kept per group (one a scene)
 SHOW = 24
 ROUND_EDGE, ROUND_FAR = 8, 4   # the short round after naming: borderline frames, then clearly different ones
 SAME = 0.85                # two groups this alike are the same pattern
@@ -62,7 +62,7 @@ class ConceptGroupsMixin:
                 d = {}
             if not isinstance(d, dict):
                 d = {}
-            for k, v in (("groups", []), ("seen", []), ("mean", None), ("at", None), ("last", None)):
+            for k, v in (("groups", []), ("seen", []), ("later", []), ("mean", None), ("at", None), ("last", None)):
                 d.setdefault(k, v)
             self._cg_d = d
         return d
@@ -147,7 +147,7 @@ class ConceptGroupsMixin:
                 continue
             centre = _unit(X[mem].mean(axis=0))
             if gone is not None and float((gone @ centre).max()) >= SAME:
-                continue                               # you named or skipped this one before
+                continue                               # you named or blacklisted this one before
             sim = X @ centre
             order = mem[np.argsort(-sim[mem])]
             best = one_per_scene(order, KEEP_FRAMES)
@@ -171,10 +171,15 @@ class ConceptGroupsMixin:
         stage("checking them against your concepts")
         self._cg_covered(idx, found)
         self._cg_names(found)
-        # the clearest patterns in the most scenes first; the doubtful ones at the back
-        found.sort(key=lambda x: (bool(x["why"]), -x["tight"] * np.log(x["scenes"])))
         with self._cg_lock():
-            # named or skipped while this ran: still gone
+            passed = state["later"][:]
+        for f in found:
+            f["again"] = self._cg_is_seen(f["centre"], passed, mean)
+        # new ones first, then those you passed on; the clearest patterns in the most
+        # scenes first, the doubtful ones at the back
+        found.sort(key=lambda x: (x["again"], bool(x["why"]), -x["tight"] * np.log(x["scenes"])))
+        with self._cg_lock():
+            # named or blacklisted while this ran: still gone
             seen_now = state["seen"][:]
             fresh = [f for f in found if not self._cg_is_seen(f["centre"], seen_now, mean)]
             state.update(groups=fresh, mean=[round(float(x), 5) for x in mean], at=time.time(), last=None)
@@ -283,11 +288,12 @@ class ConceptGroupsMixin:
         with self._cg_lock():
             st = self._cg_state()
             out = {"at": st["at"], "left": len(st["groups"]), "group": None,
-                   "undo": (st["last"] or {}).get("label")}
+                   "undo": (st["last"] or {}).get("label"),
+                   "skipped": sum(self._cg_old_skip(s) for s in st["seen"])}
             if st["groups"]:
                 g = st["groups"][0]
                 out["group"] = {"id": g["id"], "scenes": g["scenes"], "why": g["why"], "names": g["names"][:5],
-                                "can_split": len(g["items"]) >= 2 * SPLIT_MIN,
+                                "again": bool(g.get("again")),
                                 "items": self._cg_frames(g["items"][:n])}
             return out
 
@@ -297,66 +303,43 @@ class ConceptGroupsMixin:
                 return i, g
         raise LookupError("that group isn't in the list any more — here's the next one")
 
-    def concept_group_skip(self, gid: str) -> dict:
+    def concept_group_later(self, gid: str) -> dict:
+        """Another batch, please: this one goes to the back and may come round again."""
+        with self._cg_lock():
+            st = self._cg_state()
+            i, g = self._cg_get(gid)
+            st["groups"].append(st["groups"].pop(i))
+            g["again"] = True
+            st["later"] = (st["later"] + [{"centre": g["centre"]}])[-LATER:]
+            st["last"] = {"kind": "later", "label": "new batch", "group": g}
+            self._cg_save()
+        return {"later": gid, "left": len(st["groups"])}
+
+    def concept_group_blacklist(self, gid: str) -> dict:
+        """Never show this pattern again, not even after looking again."""
         with self._cg_lock():
             st = self._cg_state()
             i, g = self._cg_get(gid)
             st["groups"].pop(i)
-            st["seen"].append({"id": gid, "centre": g["centre"], "at": time.time()})
-            st["last"] = {"kind": "skip", "label": "skip", "group": g}
+            st["seen"].append({"id": gid, "centre": g["centre"], "black": True, "at": time.time()})
+            st["last"] = {"kind": "blacklist", "label": "blacklist", "group": g}
             self._cg_save()
-        return {"skipped": gid}
+        return {"blacklisted": gid}
 
-    def concept_group_split(self, gid: str) -> dict:
-        """Break a mixed group into 2–4 smaller ones, looked at next."""
-        from sklearn.cluster import KMeans
-        from sklearn.metrics import silhouette_score
+    @staticmethod
+    def _cg_old_skip(s: dict) -> bool:
+        """Hidden by the old Skip button: neither named nor blacklisted on purpose."""
+        return not s.get("slug") and not s.get("black")
 
-        with self._cg_lock():
-            g = dict(self._cg_get(gid)[1])
-        idx = self._hl_loaded(self._model_name())
-        if idx is None:
-            raise ValueError("Peaks is still loading your library's frames — try again in a few minutes")
-        have = [(it, v) for it in g["items"] if (v := idx.vector_at(it[0], it[1])) is not None]
-        if len(have) < 2 * SPLIT_MIN:
-            raise ValueError("this group is too small to split")
-        X = np.stack([v for _, v in have])
-        X = _unit(X - X.mean(axis=0))
-        best = None
-        for k in range(2, min(4, len(have) // SPLIT_MIN) + 1):
-            lab = KMeans(k, n_init=4, random_state=0).fit_predict(X)
-            if np.bincount(lab, minlength=k).min() < SPLIT_MIN:
-                continue
-            s = float(silhouette_score(X, lab))
-            if best is None or s > best[0]:
-                best = (s, k, lab)
-        if best is None:
-            raise ValueError("no clean way to split this one — click out what doesn't belong instead")
-        _, k, lab = best
-        proj = None
-        sk = self._hl_sketch(self._model_name(), build=False)
-        if sk is not None:
-            proj = sk.proj
-        parts = []
-        for j in range(k):
-            m = np.flatnonzero(lab == j)
-            c = _unit(X[m].mean(axis=0))
-            m = m[np.argsort(-(X[m] @ c))]
-            rest = np.flatnonzero(lab != j)
-            rest = rest[np.argsort(-(X[rest] @ c))]
-            centre = (_unit(np.stack([have[i][1] for i in m]) @ proj).mean(axis=0) if proj is not None
-                      else np.asarray(g["centre"]))
-            parts.append({**g, "id": f"{gid}.{j}", "scenes": len(m), "items": [have[i][0] for i in m],
-                          "edge": [have[i][0] for i in rest[:ROUND_EDGE]],
-                          "centre": [round(float(x), 5) for x in centre]})
-        parts.sort(key=lambda p: -p["scenes"])
+    def concept_group_unskip(self) -> dict:
+        """Forget what the old Skip hid. The patterns return the next time Peaks looks."""
         with self._cg_lock():
             st = self._cg_state()
-            i, whole = self._cg_get(gid)
-            st["groups"][i:i + 1] = parts
-            st["last"] = {"kind": "split", "label": "split", "group": whole, "parts": [p["id"] for p in parts]}
+            keep = [s for s in st["seen"] if not self._cg_old_skip(s)]
+            n = len(st["seen"]) - len(keep)
+            st["seen"] = keep
             self._cg_save()
-        return {"parts": k}
+        return {"back": n}
 
     # --- naming -----------------------------------------------------------------------------------
 
@@ -384,7 +367,7 @@ class ConceptGroupsMixin:
             i, g = self._cg_get(gid)
             items = [{**f, "label": 0 if (f["key"], f["t"]) in off else 1} for f in self._cg_frames(g["items"][:n])]
             if not any(x["label"] for x in items):
-                raise ValueError("every frame is marked as not it — skip the group instead")
+                raise ValueError("every frame is marked as not it — blacklist the batch instead")
             slug = _slug(name)
             new = slug not in self._cx_reg()
             out, was = self._cg_mark(name, items)
@@ -413,7 +396,7 @@ class ConceptGroupsMixin:
         return out
 
     def concept_group_undo(self) -> dict:
-        """Take back the last name, skip or split — only what that step did."""
+        """Take back the last name, new batch or blacklist — only what that step did."""
         from ..labels import LabelStore
 
         with self._cg_lock():
@@ -422,8 +405,11 @@ class ConceptGroupsMixin:
             if not last:
                 raise LookupError("nothing to undo")
             g = last["group"]
-            if last["kind"] == "split":
-                st["groups"] = [x for x in st["groups"] if x["id"] not in last["parts"]]
+            if last["kind"] in ("later", "split"):       # (split: a step kept from before that button went)
+                st["groups"] = [x for x in st["groups"] if x["id"] not in {g["id"], *last.get("parts", [])}]
+                if last["kind"] == "later" and st["later"]:
+                    st["later"].pop()
+                    g = {**g, "again": False}
             else:
                 st["seen"] = [s for s in st["seen"] if s.get("id") != g["id"]]
             if last["kind"] == "name" and last["slug"] in self._cx_reg():
