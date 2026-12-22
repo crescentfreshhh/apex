@@ -5457,8 +5457,31 @@ async function loadConcepts(render = false) {
 }
 loadConcepts();
 const CX_ICON = { sound: "🔊 ", motion: "〰 " };
-// a frame's picture at the size it's shown (n across the screen): sharp on 4K, light elsewhere
-const cxPic = (x, n) => `${x.thumb}&size=${(innerWidth / n) * Math.min(devicePixelRatio || 1, 3) > 1000 ? 1280 : 960}`;
+// a frame's picture, sharp at the width it's shown
+const cxPic = (x, w) => `${x.thumb}&size=${w * Math.min(devicePixelRatio || 1, 3) > 960 ? 1280 : 960}`;
+// Frames that fill the space there is, without scrolling: how many across and down.
+// `n`: these frames, whatever happens; else between `least` and `most` of them.
+const CX_GAP = 12;
+function cxFit(W, H, { n = 0, least = 1, most = 24 } = {}) {
+  let best = null;
+  const want = innerWidth > 800 ? Math.max(420, W / 4) : W;
+  for (let c = 1; c <= 8; c++) for (let r = 1; r <= 8; r++) {
+    const k = c * r;
+    if (n ? r !== Math.ceil(n / c) || c > n : k < least || k > most) continue;
+    const w = Math.floor(Math.min(1200, (W - CX_GAP * (c - 1)) / c, ((H - CX_GAP * (r - 1)) / r) * 16 / 9));
+    if (w < 40) continue;
+    const s = ((n || k) * w * w) * Math.exp(-0.4 * Math.abs(Math.log(w / want)));      // fill the space, with pictures you can read
+    if (!best || s > best.s) best = { s, c, w, n: n || k };
+  }
+  return best || { c: 2, w: Math.max(120, Math.floor((W - CX_GAP) / 2)), n: n || least };
+}
+// the room a grid has: the window, less all that's above and below it in its panel
+function cxRoom(grid, panel, spare, top = null) {
+  const sc = cxScroller(), g = grid.getBoundingClientRect(), p = panel.getBoundingClientRect();
+  const above = top ?? g.top - sc.getBoundingClientRect().top + sc.scrollTop;
+  return [grid.clientWidth, sc.clientHeight - above - (p.bottom - g.bottom) - spare];
+}
+function cxLay(grid, f) { grid.classList.add("fit"); grid.style.gridTemplateColumns = `repeat(${f.c}, ${f.w}px)`; }
 const cxVisual = () => cxList.filter((c) => (c.kind || "visual") === "visual");   // sound & motion concepts live in their explorers
 let cxOrder = (() => { try { return localStorage.getItem("peaks.cxOrder") || "last"; } catch { return "last"; } })();
 const CX_BY = {
@@ -5469,6 +5492,12 @@ const CX_BY = {
 const cxSorted = () => cxVisual().sort(CX_BY[cxOrder] || CX_BY.last);
 const cxRel = (r) => `<span class="cx-rel ${r === "taught well" ? "ok" : r === "getting there" ? "mid" : ""}">${esc(r)}</span>`;
 const cxStrip = (c) => (c.frames || []).map((f) => `<img data-lsrc="${f.thumb}&size=640" alt="" />`).join("");
+// how often it's right on scenes it didn't learn from, against the 85% it needs
+const CX_GOAL = 85, cxPc = (v) => Math.round(v * 100);
+const cxMeter = (c) => { const p = c.accuracy == null ? null : cxPc(c.accuracy);
+  return `<span class="cx-bar ${p >= CX_GOAL ? "ok" : ""}" role="img" aria-label="${p == null ? "Not learning yet" : `${p}% right, goal ${CX_GOAL}%`}"><i style="width:${p || 0}%"></i></span>
+    <b title="On scenes it didn't learn from">${p == null ? "Not learning yet" : `${p}% right`}</b>${p != null && c.yes + c.no < 30 ? ' <span class="faint" title="Few marks so far: one answer can still move this a lot">early</span>' : ""} <span class="faint">goal ${CX_GOAL}%</span>`; };
+const cxNextUp = (c) => (/^taught well/.test(c.next || "") ? "Taught well. More marks still help." : `<b>Next:</b> ${esc(c.next || "")}`);
 function renderConcepts() {
   const box = $("#cx-list"); if (!box) return;
   const all = cxSorted(), q = ($("#cx-find").value || "").trim().toLowerCase(), vis = all.filter((c) => c.name.toLowerCase().includes(q));
@@ -5477,7 +5506,8 @@ function renderConcepts() {
   box.innerHTML = vis.length ? vis.map((c) => `<div class="cx-card" data-cx="${esc(c.slug)}">
       <button class="cx-yes" data-cx-teach aria-label="Teach ${esc(c.name)}">${cxStrip(c)}<i>No yes frames yet</i></button>
       <div class="cx-body"><b>${esc(c.name)}</b>
-        <div class="small">${cxRel(c.reliability)} <span class="faint" ${c.accuracy != null ? 'title="On marks it didn\'t learn from"' : ""}>· ${c.yes} yes · ${c.no} no${c.accuracy != null ? ` · right ${Math.round(c.accuracy * 100)}%` : ""}</span></div>
+        <div class="small">${cxRel(c.reliability)} <span class="faint">· ${c.yes} yes · ${c.no} no</span></div>
+        <div class="cx-meter">${cxMeter(c)}</div><div class="small">${cxNextUp(c)}</div>
         <div class="cx-acts"><button class="btn sm pri" data-cx-teach>Teach</button>
           ${c.trained ? `<button class="btn sm ghost" data-cx-find>Find</button><button class="btn sm ghost" data-cx-cat>In Catalogue</button>
           <a class="btn sm ghost" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank" title="A megaboard of its strongest moments">Megaboard</a>` : ""}
@@ -5495,14 +5525,13 @@ $("#cx-order")?.addEventListener("click", (e) => {
 });
 
 // --- teaching one concept: it takes the top of the page until you're done --------------------------
-const cxT = { slug: null, items: [], ans: [], at: 0, shown: new Set(), queue: [], back: 0, gen: 0, saves: Promise.resolve(), timer: 0 };
+const cxT = { slug: null, items: [], ans: [], at: 0, cols: 1, from: null, shown: new Set(), queue: [], back: 0, gen: 0, saves: Promise.resolve(), timer: 0 };
 const cxOn = () => !!cxT.slug;
-const cxCols = () => (innerWidth >= 3000 ? 4 : innerWidth > 1100 ? 3 : innerWidth > 800 ? 2 : 1);
 const cxScroller = () => { let e = $("#lab"); while (e && !/auto|scroll/.test(getComputedStyle(e).overflowY)) e = e.parentElement; return e || document.scrollingElement; };
 async function cxTeach(slug) {
   const box = $("#cx-teach"), sc = cxScroller();
   if (!cxOn()) { cxT.back = sc.scrollTop; cxT.queue = cxSorted().map((c) => c.slug); }      // "Next concept" follows the list as you saw it
-  if (cxT.slug !== slug) cxT.shown.clear();
+  if (cxT.slug !== slug) { cxT.shown.clear(); cxT.from = (cxList.find((c) => c.slug === slug) || {}).accuracy ?? null; }
   cxT.slug = slug; $("#lab").classList.add("teaching"); box.hidden = false;
   box.style.setProperty("--cx-pad", getComputedStyle(sc).paddingTop);      // the heading sticks right under the top bar
   sc.scrollTop = 0; document.activeElement?.blur?.();
@@ -5514,8 +5543,9 @@ async function cxMore() {
   cxT.items = []; cxT.ans = []; cxT.at = 0;
   cxDraw("Finding frames to ask you about…");
   try {
+    const n = cxFit(...cxTeachRoom()).n;                  // as many as fit without scrolling
     await cxT.saves;                                     // your last answers count towards what it asks next
-    const items = await api(`/api/concepts/${encodeURIComponent(slug)}/teach?n=12&fresh=1&skip=${[...cxT.shown].slice(-600).join(",")}`);
+    const items = await api(`/api/concepts/${encodeURIComponent(slug)}/teach?n=${n}&fresh=1&skip=${[...cxT.shown].slice(-600).join(",")}`);
     if (g !== cxT.gen) return;
     cxT.items = items; items.forEach((x) => cxT.shown.add(String(x.scene_id)));
     cxDraw(items.length ? "" : "Nothing left to ask about right now.");
@@ -5524,19 +5554,35 @@ async function cxMore() {
 }
 function cxDraw(say = "") {
   const c = cxList.find((x) => x.slug === cxT.slug) || { name: cxT.slug, yes: 0, no: 0, reliability: "" }, strip = cxStrip(c);
-  $("#cx-teach").innerHTML = `<div class="cx-top"><div class="cx-top-t"><span class="faint">Is this</span><h2>${esc(c.name)}</h2><span id="cx-count"></span></div>
-      <span class="grow"></span><button class="btn" data-cx-more title="Other frames (M)">More</button>
+  $("#cx-teach").innerHTML = `<div class="cx-top"><div class="cx-top-t"><span class="faint">Is this</span><h2 title="${esc(c.name)}">${esc(c.name)}</h2></div>
+      <div class="cx-strip" title="Frames you said yes to">${strip}</div>
+      <span class="cx-keys faint small" tabindex="0" title="Arrows move, Y or N answers (again takes it back), M shows more, Esc when done. ${c.trained ? "Mostly the frames it's least sure about." : "A first round: some guesses from the words, some at random."}">Keys</span><button class="btn" data-cx-more title="Other frames (M)">More</button>
       ${cxT.queue.length > 1 ? '<button class="btn" data-cx-next>Next concept</button>' : ""}<button class="btn pri" data-cx-close title="Back to the list (Esc)">Done</button></div>
-    ${strip ? `<div class="cx-known"><span class="faint small">You said yes to</span><div class="cx-strip">${strip}</div></div>` : ""}
-    <div class="cx-grid big">${cxT.items.map((x, i) => `<div class="cx-cell" data-i="${i}"><img data-lsrc="${cxPic(x, cxCols())}" alt="Frame ${i + 1}" />
+    <div id="cx-count"></div>
+    <div class="cx-grid">${cxT.items.map((x, i) => `<div class="cx-cell" data-i="${i}"><img data-frame="${i}" alt="Frame ${i + 1}" />${x.guess != null ? `<em class="cx-guess">Peaks: ${x.guess >= 0.5 ? `${cxPc(x.guess)}% yes` : `${100 - cxPc(x.guess)}% no`}</em>` : ""}
       <div class="cx-ans"><button data-cx-y>Yes</button><button data-cx-n>No</button></div></div>`).join("")}</div>
-    ${say ? `<p class="dim">${esc(say)}</p>` : ""}
-    <p class="faint small cx-keys">${c.trained ? "Mostly the frames it's least sure about." : "A first round: some guesses from the words, some at random."} Keys: arrows to move, Y or N to answer, M for more, Esc when done.</p>`;
+    ${say ? `<p class="dim">${esc(say)}</p>` : ""}`;
   cxPaint();
+  const f = cxRefit();
+  document.querySelectorAll("#cx-teach [data-frame]").forEach((im) => { im.dataset.lsrc = cxPic(cxT.items[+im.dataset.frame], f.w); });
+}
+const cxTeachRoom = () => { const box = $("#cx-teach"); return cxRoom(box.querySelector(".cx-grid"), box, parseFloat(getComputedStyle(cxScroller()).paddingBottom) + 2); };
+function cxRefit() {                                     // the same frames, whatever the window does
+  const grid = $("#cx-teach .cx-grid"); if (!cxOn() || !grid || !cxT.items.length || !grid.clientWidth) return { w: 0 };
+  const f = cxFit(...cxTeachRoom(), { n: cxT.items.length });
+  cxT.cols = f.c; cxLay(grid, f);
+  return f;
 }
 function cxPaint() {
   const c = cxList.find((x) => x.slug === cxT.slug);
-  if (c) $("#cx-count").innerHTML = `${c.yes} yes · ${c.no} no · ${cxRel(c.reliability)}`;
+  if (c) {
+    const d = cxT.from == null || c.accuracy == null ? 0 : cxPc(c.accuracy) - cxPc(cxT.from), h = $("#cx-count").offsetHeight;
+    $("#cx-count").innerHTML = `<div class="cx-meter">${cxMeter(c)}
+        ${c.yes_right != null ? `<span title="How often it spots a real yes">Yes ${cxPc(c.yes_right)}%</span><span title="How often it turns down a real no">No ${cxPc(c.no_right)}%</span>` : ""}
+        <span class="faint">${c.yes} yes, ${c.no} no marks</span>${d ? `<span class="${d > 0 ? "ok" : "faint"}">${d > 0 ? "up" : "down"} ${Math.abs(d)} this session</span>` : ""}</div>
+      <div>${cxNextUp(c)}</div>`;
+    if (h && h !== $("#cx-count").offsetHeight) cxRefit();      // the words took another line: make room
+  }
   document.querySelectorAll("#cx-teach .cx-cell").forEach((el, i) => {
     el.classList.toggle("yes", cxT.ans[i] === 1); el.classList.toggle("no", cxT.ans[i] === 0); el.classList.toggle("at", i === cxT.at);
     el.querySelector("[data-cx-y]").setAttribute("aria-pressed", cxT.ans[i] === 1); el.querySelector("[data-cx-n]").setAttribute("aria-pressed", cxT.ans[i] === 0);
@@ -5552,7 +5598,7 @@ function cxAnswer(i, v) {                                // the same answer agai
       const r = await api(`/api/concepts/${encodeURIComponent(slug)}/label`, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ key: x.key, t: x.t, label: now ?? null, scene_id: x.scene_id }) });
       const c = cxList.find((y) => y.slug === slug);
-      if (c) { c.yes = r.yes; c.no = r.no; if (r.report) { c.trained = !!r.report.trained; c.accuracy = r.report.accuracy ?? null; if (r.report.reliability) c.reliability = r.report.reliability; } }
+      if (c) { c.yes = r.yes; c.no = r.no; c.next = r.next; if (r.report) { c.trained = !!r.report.trained; c.accuracy = r.report.accuracy ?? null; c.yes_right = r.report.yes_right ?? null; c.no_right = r.report.no_right ?? null; if (r.report.reliability) c.reliability = r.report.reliability; } }
     } catch (err) { toast(err.message, true); if (g === cxT.gen) cxT.ans[i] = was; }
     if (cxT.slug === slug && $("#cx-count")) cxPaint();
   });
@@ -5565,18 +5611,20 @@ function cxMove(i) {
 }
 async function cxNext() {
   const q = cxT.queue.filter((s) => cxList.some((c) => c.slug === s)), n = q[(q.indexOf(cxT.slug) + 1) % q.length];
-  if (n) { await cxT.saves; await loadConcepts(); cxTeach(n); }
+  const g = ++cxT.gen; clearTimeout(cxT.timer);
+  if (n) { await cxT.saves; await loadConcepts(); if (cxOn() && g === cxT.gen) cxTeach(n); }      // unless you pressed Done meanwhile
 }
 async function cxDone() {
   clearTimeout(cxT.timer); cxT.gen++; cxT.slug = null; cxT.shown.clear();
   $("#lab").classList.remove("teaching"); $("#cx-teach").hidden = true; $("#cx-teach").innerHTML = "";
+  if (!cg.round || cg.d) cgRender();                      // it may have changed size while it was out of the way
   cxScroller().scrollTop = cxT.back;
   await cxT.saves; loadConcepts(true);
 }
 document.addEventListener("keydown", (e) => {            // (capture: before anything else closes on Esc)
   if (!cxOn() || !$("#lab").classList.contains("active") || labCur !== "concepts" || !$("#viewer").hidden || !$("#cmdk").hidden) return;
   if (e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.("input, select, textarea")) return;
-  const k = e.key.toLowerCase(), step = { arrowright: 1, arrowleft: -1, arrowdown: cxCols(), arrowup: -cxCols() }[k];
+  const k = e.key.toLowerCase(), step = { arrowright: 1, arrowleft: -1, arrowdown: cxT.cols, arrowup: -cxT.cols }[k];
   if (step) { e.preventDefault(); cxMove(cxT.at + step); }
   else if (e.repeat) return;
   else if (k === "y" || k === "n") {
@@ -5622,20 +5670,35 @@ async function cxBrowse() {
   box.hidden = false;
   box.innerHTML = '<p class="dim">Picking random frames from your library…</p>';
   try { cxR.items = await api("/api/concepts-random?n=24"); } catch (e) { box.innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
-  cxR.sel.clear();
+  cxR.sel.clear(); cxR.n = 0;
   cxRender();
+  box.scrollIntoView({ block: "start" });
 }
+function cxRfit() {
+  const box = $("#cx-rand"), grid = box.querySelector(".cx-grid"); if (!grid?.clientWidth || innerWidth <= 800) return;
+  const room = cxRoom(grid, box, 24, grid.offsetTop - box.offsetTop + 8);
+  if (!cxR.n) {
+    cxR.n = cxFit(...room, { least: 6, most: cxR.items.length }).n; cxR.items = cxR.items.slice(0, cxR.n);
+    grid.querySelectorAll(".cx-cell").forEach((c, i) => { if (i >= cxR.n) c.remove(); });
+  }
+  cxLay(grid, cxFit(...room, { n: cxR.items.length }));
+}
+new ResizeObserver(() => { clearTimeout(cxT.rs); cxT.rs = setTimeout(() => {      // the window changed: the same frames, refitted
+  if (!$("#lab").classList.contains("active") || labCur !== "concepts") return;
+  if (cxOn()) cxRefit(); else { cgFit(); if (!$("#cx-rand").hidden) cxRfit(); }
+}, 80); }).observe(cxScroller());
 function cxRender() {
   const box = $("#cx-rand"); if (!box) return;
   const names = cxList.filter((c) => (c.kind || "visual") === "visual").map((c) => c.name);
   box.innerHTML = `<div class="cx-teach-h"><b>Pick the frames that show something, then name it</b>
       <span class="faint small">Click to pick · ${cxR.sel.size} picked</span><span class="grow"></span>
       <button class="btn sm" data-cxr-more>🎲 New frames</button><button class="btn sm ghost" data-cxr-close>Close</button></div>
-    <div class="cx-grid big">${cxR.items.map((x, i) => `<div class="cx-cell cxr ${cxR.sel.has(i) ? "yes" : ""}" data-cxr="${i}"><img data-lsrc="${cxPic(x, cxCols())}" alt="" /></div>`).join("")}</div>
+    <div class="cx-grid two">${cxR.items.map((x, i) => `<div class="cx-cell cxr ${cxR.sel.has(i) ? "yes" : ""}" data-cxr="${i}"><img data-lsrc="${cxPic(x, 900)}" alt="" /></div>`).join("")}</div>
     <div class="row cxr-bar"><input id="cxr-name" list="cxr-names" value="${esc(cxR.name)}" placeholder="Name it — a new concept, or one you have" maxlength="60" style="min-width:260px" />
       <datalist id="cxr-names">${names.map((n) => `<option value="${esc(n)}">`).join("")}</datalist>
       <label class="small"><input type="checkbox" id="cxr-rest" ${cxR.rest ? "checked" : ""} /> the rest are <b>not</b> it</label>
       <button class="btn pri sm" data-cxr-save ${cxR.sel.size ? "" : "disabled"}>Save ${cxR.sel.size || ""} as yes</button></div>`;
+  cxRfit();
 }
 document.addEventListener("click", async (e) => {
   if (e.target.closest("#cx-browse")) return cxBrowse();
@@ -5666,8 +5729,19 @@ document.addEventListener("click", async (e) => {
 
 // --- Discover: Peaks finds the pattern, you name it ---------------------------------------
 const cg = { d: null, no: new Set(), name: "", round: null, busy: false, timer: null };
-const cgAcross = () => (innerWidth >= 3000 ? 5 : innerWidth > 800 ? 4 : 2);
-const cgN = () => (innerWidth >= 3000 ? 20 : 12);
+const cgN = () => (innerWidth > 800 ? 24 : 12);          // asked for; what fits of them is shown
+function cgFit() {                                       // Discover: frames, name and buttons on one screen
+  const grid = $("#cg .cg-grid"), all = cg.round || cg.d?.group; if (!grid || !all || !grid.clientWidth || innerWidth <= 800) return;
+  const room = cxRoom(grid, $("#cg"), 4);
+  if (!cg.round && cg.fitFor !== all.id) {               // a new batch: as many as fit. After that, the same ones
+    const f = cxFit(...room, { least: Math.min(6, all.items.length), most: all.items.length });
+    cg.fitFor = all.id; all.items = all.items.slice(0, f.n); cg.keep = f.n;
+    grid.querySelectorAll(".cg-cell").forEach((c, i) => { if (i >= f.n) c.remove(); });
+    const b = $("[data-cg-save]"); if (b) b.textContent = cgSaveText();
+  }
+  cxLay(grid, cxFit(...room, { n: all.items.length }));
+}
+const cgSaveText = () => `Save ${cg.d.group.items.length - cg.no.size} as yes${cg.no.size ? `, ${cg.no.size} as no` : ""}`;
 const cgOpen = () => $("#lab")?.classList.contains("active") && labCur === "concepts";
 const cgPost = (act, body = {}) => api(`/api/concept-groups/${act}`, { method: "POST",
   headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -5679,7 +5753,8 @@ async function cgLoad() {
   catch (e) { if (!cg.d) $("#cg").innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
   const was = cg.d?.group?.id, ran = cg.d?.job?.status === "running";
   cg.d = d;
-  if (d.group?.id !== was) { cg.no.clear(); cg.name = ""; }
+  if (d.group?.id !== was) { cg.no.clear(); cg.name = ""; cg.fitFor = null; }
+  else if (d.group && cg.fitFor === d.group.id) d.group.items = d.group.items.slice(0, cg.keep);
   const on = d.job?.status === "running";
   if (ran && !on && d.job?.status === "error") toast(String(d.job.error || "").replace(/^\w+Error: /, ""), true);
   if (!cg.round) cgRender();
@@ -5690,7 +5765,7 @@ function cgPoll() {                                    // only while you're look
   if (document.hidden) return document.addEventListener("visibilitychange", cgPoll, { once: true });
   cgLoad();
 }
-const cgCell = (x, i, cls) => `<button type="button" class="cx-cell cg-cell ${cls}" data-cg="${i}"><img data-lsrc="${cxPic(x, cgAcross())}" alt="Frame ${i + 1}" /></button>`;
+const cgCell = (x, i, cls) => `<button type="button" class="cx-cell cg-cell ${cls}" data-cg="${i}"><img data-lsrc="${cxPic(x, 900)}" alt="Frame ${i + 1}" /></button>`;
 function cgRender() {
   const box = $("#cg"), d = cg.d, g = d?.group; if (!box || !d) return;
   const run = d.job?.status === "running", typing = document.activeElement?.id === "cg-name";
@@ -5703,6 +5778,7 @@ function cgRender() {
       <div class="cg-grid">${r.items.map((x, i) => cgCell(x, i, r.yes.has(i) ? "yes" : "")).join("")}</div>
       <div class="row cg-bar"><button class="btn pri" data-cg-round>Save: ${r.yes.size} yes, ${r.items.length - r.yes.size} no</button>
         <button class="btn ghost" data-cg-later>Not now</button></div>`;
+    cgFit();
     return;
   }
   const head = `<div class="cx-teach-h"><h3>Discover</h3>
@@ -5718,10 +5794,11 @@ function cgRender() {
     <div class="cg-grid">${g.items.map((x, i) => cgCell(x, i, cg.no.has(i) ? "no" : "")).join("")}</div>
     <div class="row cg-bar"><input id="cg-name" list="cg-names" value="${esc(cg.name)}" maxlength="60" placeholder="Name it: a new concept, or one you have" />
       <datalist id="cg-names">${cxList.filter((c) => (c.kind || "visual") === "visual").map((c) => `<option value="${esc(c.name)}">`).join("")}</datalist>
-      <button class="btn pri" data-cg-save>Save ${g.items.length - cg.no.size} as yes${cg.no.size ? `, ${cg.no.size} as no` : ""}</button>
+      <button class="btn pri" data-cg-save>${cgSaveText()}</button>
       <button class="btn" data-cg-later-b title="Show me another pattern. This one may come round again (N)">New batch</button>
       <button class="btn danger" data-cg-black title="Never show me this pattern again (B)">Blacklist this batch</button>
       ${g.names.length ? `<span class="cg-sug"><span class="faint small">Maybe</span>${g.names.map((n) => `<button class="btn sm ghost" data-cg-sug="${esc(n)}">${esc(n)}</button>`).join("")}</span>` : ""}</div>`;
+  cgFit();
   if (typing) { const i = $("#cg-name"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
 }
 async function cgDo(fn) {
@@ -7439,7 +7516,7 @@ const JOB_LABEL = { embed: "Embedding", ingest: "Ingest", score: "Writing marker
   warmup: "Starting up", backup: "Backing up", restore: "Restoring", "perf-photos": "Performer photos",
   hear: "Hearing", motion: "Motion", zoom: "Moment zoom", lab: "Model trial", picture: "Picture quality",
   "picture-dupes": "Picture: duplicates", upgrades: "Upgrades search", seedbox: "Seedbox",
-  discover: "Discover", "perf-grab": "Her 4K scenes", pickmarkers: "Pick markers", faces: "Faces" };
+  discover: "Discover", cxgroups: "Finding patterns", "perf-grab": "Her 4K scenes", pickmarkers: "Pick markers", faces: "Faces" };
 // one colour per task family — the tray and the Activity log share it
 const JOB_FAMILY = { ingest: "ingest", embed: "embed", fix: "embed", warmup: "embed", hear: "hear", motion: "motion",
   zoom: "zoom", lab: "zoom", library: "stash", dupes: "stash", score: "stash", sync: "sync", backup: "sync",

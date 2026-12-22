@@ -179,6 +179,7 @@ def test_accuracy_is_only_measured_on_scenes_it_never_learned_from():
             return super().predict(A)
 
     acc = _unseen_accuracy(Spy(max_iter=500), X, y, scenes)
+    acc = acc and sum(acc) / 2                              # (real yeses and real nos, apart)
     assert acc is not None and acc < 0.9                    # frames of a known scene would have made it look perfect
     assert _unseen_accuracy(Spy(), X[:12], y[:12], scenes[:12]) is None      # one scene each: can't tell
 
@@ -222,3 +223,30 @@ def test_the_list_shows_what_you_taught_and_a_mark_can_be_taken_back(tmp_path, m
     now = next(x for x in svc.concepts() if x["slug"] == "golden-look")
     assert not now["trained"] and svc._cx_probe("golden-look") is None
     assert c.post("/api/concepts/golden-look/label", json={"key": k, "t": t, "label": 3}).status_code == 400
+
+
+def test_it_says_what_it_still_needs():
+    from peaks.web.concepts import whats_next as nx
+
+    assert nx(3, 1, None) == "2 more No marks and it can start learning"
+    assert nx(2, 0, None) == "1 more Yes mark and 3 more No marks and it can start learning"
+    assert nx(5, 5, None) == "needs Yes and No marks from more scenes"
+    assert nx(4, 4, 0.95, 1.0, 0.9) == "4 more marks before it can count as taught well"
+    assert nx(20, 9, 0.78, 0.91, 0.65) == "more No marks. It says yes too easily"
+    assert nx(9, 20, 0.78, 0.65, 0.91) == "more Yes marks. It misses some"
+    assert nx(20, 20, 0.78, 0.79, 0.77) == nx(20, 20, 0.78) == "more marks of both kinds"     # (kept from before: no split)
+    assert nx(20, 20, 0.85, 1.0, 0.7) == "taught well. More marks still help"
+
+
+def test_yes_and_no_are_counted_apart(tmp_path, monkeypatch):
+    svc, _ = _triage_svc(tmp_path, monkeypatch)
+    svc.concept_create("Golden look")
+    assert all(x["guess"] is None for x in svc.concept_candidates("golden look"))     # nothing learned: no guess
+    leg, exc = _frames(svc, 18), _frames(svc, 17)
+    _teach(svc, "Golden look", leg[::10][:6], exc[::10][:6])
+    c = next(x for x in svc.concepts() if x["slug"] == "golden-look")
+    assert abs((c["yes_right"] + c["no_right"]) / 2 - c["accuracy"]) < 0.002 and c["next"].startswith("taught well")
+    assert all(0 <= x["guess"] <= 1 for x in svc.concept_candidates("golden-look"))
+    k, t, sid = exc[0]
+    out = svc.concept_label("golden-look", k, t, None, scene_id=sid)
+    assert out["next"] == "1 more mark before it can count as taught well"            # taken back: it says so at once

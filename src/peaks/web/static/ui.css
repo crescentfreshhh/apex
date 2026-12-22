@@ -1153,9 +1153,17 @@ body.picks-off .pick-chip, body.picks-off .pick-mk { display: none !important; }
 #lab.teaching #cg, #lab.teaching #cx-panel, #lab.teaching > .head, #lab.teaching > .tabs { display: none; }
 #cx-teach { overflow: visible; padding-top: 0; }
 .cx-top { position: sticky; top: calc(-1 * var(--cx-pad, 0px)); z-index: 3; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 14px 0; background: var(--panel); }
-.cx-top-t { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; } .cx-top h2 { margin: 0; font-size: 30px; font-weight: 650; letter-spacing: -.02em; line-height: 1.15; overflow-wrap: anywhere; }
-.cx-known { margin: 0 0 16px; } .cx-strip { display: flex; gap: 8px; margin-top: 6px; overflow: hidden; } .cx-strip img { height: clamp(64px, 6vw, 130px); aspect-ratio: 16/9; object-fit: cover; border-radius: 8px; flex: none; }
-.cx-keys { margin: 14px 0 0; }
+.cx-top-t > .faint { white-space: nowrap; } .cx-top-t { display: flex; align-items: baseline; gap: 12px; min-width: 0; max-width: 46%; } .cx-top h2 { margin: 0; font-size: 30px; font-weight: 650; letter-spacing: -.02em; line-height: 1.15; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cx-strip { flex: 1 1 0; min-width: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; height: 54px; overflow: hidden; } .cx-strip img { height: 54px; aspect-ratio: 16/9; object-fit: cover; border-radius: 8px; flex: none; }
+.cx-keys { cursor: help; border-bottom: 1px dotted var(--line2); }
+#cx-count { margin: 0 0 12px; display: grid; gap: 4px; } #cx-count .ok { color: var(--ok); }
+.cx-meter { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; }
+.cx-bar { position: relative; width: 170px; height: 8px; border-radius: 99px; background: rgba(255, 255, 255, .12); flex: none; } .cx-bar i { position: absolute; inset: 0 auto 0 0; border-radius: 99px; background: var(--accent); transition: width .4s; }
+.cx-bar.ok i { background: var(--ok); } .cx-bar::after { content: ""; position: absolute; left: 85%; top: -4px; bottom: -4px; width: 2px; background: var(--fg); }
+.cx-card .cx-meter { font-size: 13px; margin-top: 2px; } .cx-card .cx-bar { flex: 1 0 100%; width: auto; margin: 4px 0; }
+.content:has(#lab.active.teaching) { padding-top: 14px; padding-bottom: 14px; } #lab.teaching #cx-teach { margin-bottom: 0; padding-bottom: 14px; }
+.cx-grid.fit, .cg-grid.fit { justify-content: center; gap: 12px; } .fit .cx-cell { aspect-ratio: 16/9; } .fit .cx-cell img { position: absolute; inset: 0; width: 100%; height: 100%; aspect-ratio: auto; }
+.cx-guess { position: absolute; top: 10px; left: 10px; padding: 3px 10px; border-radius: 99px; background: rgba(7, 7, 9, .8); font-style: normal; font-size: 13px; display: none; } .cx-cell.yes .cx-guess, .cx-cell.no .cx-guess { display: block; }
 .cx-rel { font-size: 12px; color: var(--ano); } .cx-rel.mid { color: var(--fg); } .cx-rel.ok { color: var(--ok); }
 .cx-teach-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 6px 0 10px; }
 .cx-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
@@ -1164,12 +1172,10 @@ body.picks-off .pick-chip, body.picks-off .pick-mk { display: none !important; }
 .cx-cell.yes { border-color: var(--ok); } .cx-cell.no { border-color: var(--rej); opacity: .6; }
 .cx-ans { display: flex; } .cx-ans button { flex: 1; padding: 6px; background: var(--panel); color: var(--fg); border: 0; cursor: pointer; }
 .cx-ans button + button { border-left: 1px solid var(--line); } .cx-ans button:hover { background: var(--panel2); }
-.cx-grid.big { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-@media (min-width: 3000px) { .cx-grid.big { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-@media (max-width: 1100px) { .cx-grid.big { grid-template-columns: repeat(2, minmax(0, 1fr)); } } @media (max-width: 800px) { .cx-grid.big { grid-template-columns: minmax(0, 1fr); } .cx-top h2 { font-size: 22px; } .cx-top .grow { display: none; } .cx-keys { display: none; } }
-.cx-grid.big .cx-cell { border-width: 3px; scroll-margin: 90px; } .cx-grid.big .cx-cell.no { opacity: 1; } .cx-grid.big .cx-cell.no img { opacity: .4; }
+@media (max-width: 800px) { .cx-grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cx-top { padding: 8px 0; } .cx-top h2 { font-size: 22px; white-space: normal; } .cx-top-t { max-width: none; flex: 1 1 100%; } .cx-strip, .cx-keys { display: none; } .content:has(#lab.active.teaching) { padding-bottom: calc(76px + env(safe-area-inset-bottom)); } }
+#cx-teach .cx-cell { border-width: 3px; } #cx-teach .cx-cell.no { opacity: 1; } #cx-teach .cx-cell.no img { opacity: .4; }
 #cx-teach .cx-cell img { object-fit: contain; } #cx-teach .cx-cell.at { outline: 2px solid var(--fg); outline-offset: 2px; }
-#cx-teach .cx-ans button { min-height: 46px; font: inherit; font-size: 16px; font-weight: 600; }
+#cx-teach .cx-ans { position: absolute; inset: auto 8px 8px; gap: 8px; } #cx-teach .cx-ans button { min-height: 42px; border: 0; border-radius: 10px; background: rgba(7, 7, 9, .72); font: inherit; font-size: 16px; font-weight: 600; } #cx-teach .cx-ans button:hover { background: rgba(40, 40, 48, .92); }
 #cx-teach .yes [data-cx-y] { background: var(--ok); color: #06140c; } #cx-teach .no [data-cx-n] { color: var(--rej); box-shadow: inset 0 0 0 2px var(--rej); }
 .arg-say { display: flex; gap: 8px; margin-top: 8px; } .arg-say input { flex: 1; min-width: 0; }
 .arg-cx { color: var(--accent); font-weight: 600; }
@@ -1975,5 +1981,5 @@ body.kiosk #range.active { height: 100vh; border-radius: 0; }
 }
 @media (min-width: 3000px) {                              /* concepts on a 4K screen: pictures you can read from the sofa */
   .cx-list { grid-template-columns: repeat(auto-fill, minmax(600px, 1fr)); gap: 20px; } .cx-body > b { font-size: 22px; } .cx-body .small { font-size: 15px; } .cx-body .btn { font-size: 14px; height: 34px; }
-  .cx-top h2 { font-size: 42px; } .cx-top { font-size: 17px; } .cx-top .btn { font-size: 16px; height: 40px; padding: 0 20px; } #cx-teach .cx-ans button { min-height: 54px; font-size: 19px; }
+  .cx-top h2 { font-size: 42px; } .cx-top, #cx-count { font-size: 17px; } .cx-strip, .cx-strip img { height: 72px; } .cx-bar { width: 260px; } .cx-guess { font-size: 16px; } .cx-top .btn { font-size: 16px; height: 40px; padding: 0 20px; } #cx-teach .cx-ans button { min-height: 54px; font-size: 19px; }
 }

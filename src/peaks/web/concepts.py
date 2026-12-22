@@ -40,19 +40,41 @@ def _sigmoid(x):
     return 1.0 / (1.0 + np.exp(-x))
 
 
+GOAL, GOAL_MARKS = 0.85, 12    # "taught well": right this often on unseen scenes, from this many marks
+
+
 def reliability(acc: float | None, n: int) -> str:
     if acc is None:
         return "needs more examples"
-    if acc >= 0.85 and n >= 12:
+    if acc >= GOAL and n >= GOAL_MARKS:
         return "taught well"
     if acc >= 0.7:
         return "getting there"
     return "needs more examples"
 
 
-def _unseen_accuracy(clf, X, y, groups) -> float | None:
-    """How often it's right on scenes it never learned from: yes and no count the
-    same, so many yes marks and few no marks can't flatter it. None = too few scenes."""
+def whats_next(pos: int, neg: int, acc: float | None, yes_right: float | None = None,
+               no_right: float | None = None) -> str:
+    """What this concept needs to be "taught well", in one plain sentence."""
+    more = [f"{MIN_EACH - n} more {k} mark{'s' if MIN_EACH - n > 1 else ''}" for k, n in (("Yes", pos), ("No", neg)) if n < MIN_EACH]
+    if more:
+        return " and ".join(more) + " and it can start learning"
+    if acc is None:
+        return "needs Yes and No marks from more scenes"
+    short = GOAL_MARKS - pos - neg
+    if short > 0:
+        return f"{short} more mark{'s' if short > 1 else ''} before it can count as taught well"
+    if acc >= GOAL:
+        return "taught well. More marks still help"
+    if yes_right is None or no_right is None or abs(yes_right - no_right) < 0.05:
+        return "more marks of both kinds"
+    return "more No marks. It says yes too easily" if no_right < yes_right else "more Yes marks. It misses some"
+
+
+def _unseen_accuracy(clf, X, y, groups) -> tuple[float, float] | None:
+    """How often it's right on scenes it never learned from, for real yeses and real
+    nos apart. Their average is its accuracy: both count the same, so many yes marks
+    and few no marks can't flatter it. None = too few scenes."""
     from sklearn.base import clone
     from sklearn.model_selection import StratifiedGroupKFold
 
@@ -67,7 +89,7 @@ def _unseen_accuracy(clf, X, y, groups) -> float | None:
             right[int(a)].append(a == b)
     if not right[0] or not right[1]:
         return None
-    return float((np.mean(right[0]) + np.mean(right[1])) / 2)
+    return float(np.mean(right[1])), float(np.mean(right[0]))
 
 
 class ConceptsMixin:
@@ -143,6 +165,8 @@ class ConceptsMixin:
             rep = v.get("report") or {}
             out.append({"slug": slug, "name": v.get("name", slug), "kind": "visual", "yes": pos, "no": neg,
                         "trained": bool(rep.get("trained")), "accuracy": rep.get("accuracy"),
+                        "yes_right": rep.get("yes_right"), "no_right": rep.get("no_right"),
+                        "next": whats_next(pos, neg, rep.get("accuracy"), rep.get("yes_right"), rep.get("no_right")),
                         "reliability": rep.get("reliability") or reliability(None, pos + neg),
                         "trained_at": rep.get("at"),
                         "last": max([x.ts or 0.0 for x in mine] + [v.get("created", 0) or 0]),
@@ -206,7 +230,7 @@ class ConceptsMixin:
                 if len(picked) >= k:
                     return
 
-        probe = self._cx_probe(slug)
+        probe, p = self._cx_probe(slug), None
         if probe is not None:
             p = self._cx_frame_probs(slug)
             order = np.argsort(np.abs(p - 0.5))[:deep]          # least sure first
@@ -229,6 +253,7 @@ class ConceptsMixin:
                 pass
             take(rng.permutation(idx.size)[: n * 40 if not seen_scene else 20000], n)
         return [{"key": idx.keys[i], "t": round(float(idx.times[i]), 2), "scene_id": idx.scene_ids[i],
+                 "guess": None if p is None else round(float(p[i]), 2),       # shown only once you've answered
                  "thumb": f"/api/frame?key={idx.keys[i]}&t={float(idx.times[i]):g}"} for i in picked[:n]]
 
     def concept_random_frames(self, n: int = 24) -> list[dict]:
@@ -287,6 +312,8 @@ class ConceptsMixin:
         was = ((self._cx_reg().get(slug) or {}).get("report") or {}).get("trained")
         if (pos >= MIN_EACH and neg >= MIN_EACH) or (label is None and was):   # taken back below the least: it forgets
             out["report"] = self.concept_train(slug)             # small: retrain on every mark
+        rep = out.get("report") or {}
+        out["next"] = whats_next(pos, neg, rep.get("accuracy"), rep.get("yes_right"), rep.get("no_right"))
         return out
 
     # --- the probe -----------------------------------------------------------------------
@@ -313,7 +340,8 @@ class ConceptsMixin:
             X = np.stack(X).astype(np.float32)
             y = np.asarray(y)
             clf = LogisticRegression(C=2.0, class_weight="balanced", max_iter=3000)
-            acc = _unseen_accuracy(clf, X, y, np.asarray(groups))
+            both = _unseen_accuracy(clf, X, y, np.asarray(groups))
+            acc = None if both is None else sum(both) / 2
             clf.fit(X, y)
             p = self._cx_dir()
             p.mkdir(parents=True, exist_ok=True)
@@ -323,6 +351,7 @@ class ConceptsMixin:
                 np.savez(fh, w=clf.coef_[0].astype(np.float32), b=np.float32(clf.intercept_[0]),
                          model=np.array(model))
             rep = {"trained": True, "yes": pos, "no": neg, "accuracy": None if acc is None else round(acc, 3),
+                   "yes_right": both and round(both[0], 3), "no_right": both and round(both[1], 3),
                    "reliability": reliability(acc, pos + neg), "at": time.time(), "model": model}
         with self._cx_lock():
             reg = self._cx_reg()
