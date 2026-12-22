@@ -40,7 +40,7 @@ def test_a_concept_is_learned_from_a_few_marks(tmp_path, monkeypatch):
     leg, exc = _frames(svc, 18), _frames(svc, 17)
     _teach(svc, "Golden look", leg[::10][:6], exc[::10][:6])
     st = next(x for x in svc.concepts() if x["slug"] == "golden-look")
-    assert st["trained"] and st["yes"] == 6 and st["no"] == 6 and st["accuracy"] >= 0.8
+    assert st["trained"] and st["yes"] == 6 and st["no"] == 6 and st["accuracy"] is None and st["reliability"] == "checking"
     scores = svc.concept_scene_scores("Golden look")
     rows = {r["scene_id"]: r for r in svc._catalogue_all()}
     leg_s = [v for s, v in scores.items() if rows[s]["o_counter"] == 18]
@@ -155,35 +155,6 @@ def test_name_random_frames_to_start_a_concept(tmp_path, monkeypatch):
     assert c.post("/api/concepts-mark", json={"name": " ", "items": [fr[0]]}).status_code == 400
 
 
-def test_accuracy_is_only_measured_on_scenes_it_never_learned_from():
-    import numpy as np
-    from sklearn.linear_model import LogisticRegression
-
-    from peaks.web.concepts import _unseen_accuracy
-
-    rng = np.random.default_rng(0)
-    scenes = np.repeat(np.arange(12), 6)                    # each scene is its own look, yes/no by scene at random
-    X = rng.standard_normal((12, 30))[scenes] * 3 + 0.1 * rng.standard_normal((72, 30))
-    y = np.array([0, 1] * 6)[scenes]
-    seen = []
-
-    class Spy(LogisticRegression):
-        def fit(self, A, b):
-            seen.append({tuple(np.round(r, 6)) for r in A})
-            return super().fit(A, b)
-
-        def predict(self, A):
-            idx = [int(np.argmin(((X - r) ** 2).sum(1))) for r in A]
-            learned = {int(scenes[i]) for i in range(72) if tuple(np.round(X[i], 6)) in seen[-1]}
-            assert not learned & {int(scenes[i]) for i in idx}
-            return super().predict(A)
-
-    acc = _unseen_accuracy(Spy(max_iter=500), X, y, scenes)
-    acc = acc and sum(acc) / 2                              # (real yeses and real nos, apart)
-    assert acc is not None and acc < 0.9                    # frames of a known scene would have made it look perfect
-    assert _unseen_accuracy(Spy(), X[:12], y[:12], scenes[:12]) is None      # one scene each: can't tell
-
-
 def test_the_list_shows_what_you_taught_and_a_mark_can_be_taken_back(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
@@ -226,27 +197,65 @@ def test_the_list_shows_what_you_taught_and_a_mark_can_be_taken_back(tmp_path, m
 
 
 def test_it_says_what_it_still_needs():
-    from peaks.web.concepts import whats_next as nx
+    from peaks.web.concepts import reliability, whats_next as nx
 
     assert nx(3, 1, None) == "2 more No marks and it can start learning"
     assert nx(2, 0, None) == "1 more Yes mark and 3 more No marks and it can start learning"
-    assert nx(5, 5, None) == "needs Yes and No marks from more scenes"
-    assert nx(4, 4, 0.95, 1.0, 0.9) == "4 more marks before it can count as taught well"
-    assert nx(20, 9, 0.78, 0.91, 0.65) == "more No marks. It says yes too easily"
-    assert nx(9, 20, 0.78, 0.65, 0.91) == "more Yes marks. It misses some"
-    assert nx(20, 20, 0.78, 0.79, 0.77) == nx(20, 20, 0.78) == "more marks of both kinds"     # (kept from before: no split)
-    assert nx(20, 20, 0.85, 1.0, 0.7) == "taught well. More marks still help"
+    assert nx(5, 5, None, 5).startswith("7 more checks to get a score")
+    assert nx(20, 9, 0.78, 14) == "keep going, some of its sure ones are still wrong"
+    assert nx(20, 9, 0.85, 14) == "taught well. More marks still help"
+    assert reliability(0.85, True) == "taught well" and reliability(0.5, True, "taught well") == "needs more examples"
+    assert reliability(None, True, "taught well") == "taught well" and reliability(None, True, "getting there") == "checking"
+    assert reliability(None, False, "taught well") == "needs more examples"
 
 
-def test_yes_and_no_are_counted_apart(tmp_path, monkeypatch):
+def _taught(tmp_path, monkeypatch):
     svc, _ = _triage_svc(tmp_path, monkeypatch)
     svc.concept_create("Golden look")
-    assert all(x["guess"] is None for x in svc.concept_candidates("golden look"))     # nothing learned: no guess
     leg, exc = _frames(svc, 18), _frames(svc, 17)
     _teach(svc, "Golden look", leg[::10][:6], exc[::10][:6])
+    return svc, leg, exc
+
+
+def test_only_the_checks_make_the_score(tmp_path, monkeypatch):
+    svc, leg, exc = _taught(tmp_path, monkeypatch)
+    say = lambda fr, v, check=False: svc.concept_label("golden-look", fr[0], fr[1], v, scene_id=fr[2], check=check)
+    fr = leg[1:60:2]
+    for i in range(11):
+        o = say(fr[i], 1, True)
+        assert o["accuracy"] is None and o["checks"] == i + 1        # no percentage from too few
+    assert say(fr[11], 0, True)["accuracy"] == round(11 / 12, 3)
+    for f in exc[1:9:2]:
+        assert say(f, 1)["accuracy"] == round(11 / 12, 3)            # any other mark, however wrong, never moves it
+    assert say(fr[11], 1, True)["accuracy"] == 1.0                    # changed your mind: the same check, not another
+    o = say(fr[11], None, True)
+    assert o["accuracy"] is None and o["checks"] == 11                # taken back
+    for i in range(11, 30):
+        o = say(fr[i], int(i >= 16), True)
     c = next(x for x in svc.concepts() if x["slug"] == "golden-look")
-    assert abs((c["yes_right"] + c["no_right"]) / 2 - c["accuracy"]) < 0.002 and c["next"].startswith("taught well")
+    assert o["checks"] == 24 and o["accuracy"] == c["accuracy"] == round(14 / 24 + 5 / 24, 3)   # the last 24 of them
+    monkeypatch.setattr(type(svc), "_model_name", lambda self, alias=None: "another")
+    c = next(x for x in svc.concepts() if x["slug"] == "golden-look")
+    assert c["accuracy"] is None and c["checks"] == 0                 # another picture model: its own score
+
+
+def test_a_concept_taught_before_keeps_its_name_until_it_has_a_score(tmp_path, monkeypatch):
+    svc, leg, _ = _taught(tmp_path, monkeypatch)
+    reg = svc._cx_reg()
+    reg["golden-look"]["report"].update(accuracy=0.93, yes_right=0.9, no_right=0.96, reliability="taught well")
+    svc._cx_save_reg(reg)
+    c = next(x for x in svc.concepts() if x["slug"] == "golden-look")
+    assert c["reliability"] == "taught well" and c["accuracy"] is None and c["checks"] == 0
+    for i, f in enumerate(leg[1:25:2]):
+        o = svc.concept_label("golden-look", f[0], f[1], int(i < 3), scene_id=f[2], check=True)
+        assert (o["reliability"] == "taught well") == (i < 11)
+    assert o["reliability"] == "needs more examples"
+
+
+def test_guesses_show_only_once_it_has_learned(tmp_path, monkeypatch):
+    svc, _ = _triage_svc(tmp_path, monkeypatch)
+    svc.concept_create("Golden look")
+    assert all(x["guess"] is None and not x["check"] for x in svc.concept_candidates("golden look"))
+    leg, exc = _frames(svc, 18), _frames(svc, 17)
+    _teach(svc, "Golden look", leg[::10][:6], exc[::10][:6])
     assert all(0 <= x["guess"] <= 1 for x in svc.concept_candidates("golden-look"))
-    k, t, sid = exc[0]
-    out = svc.concept_label("golden-look", k, t, None, scene_id=sid)
-    assert out["next"] == "1 more mark before it can count as taught well"            # taken back: it says so at once

@@ -270,3 +270,39 @@ def test_yes_frames_whose_scenes_are_gone_do_no_harm(svc, words):
     svc.concept_label(slug, "k2", 24.0, 1, scene_id="2")
     assert look_of(svc.concept_candidates(slug, 12)[0]) == 1
     assert len(svc.concept_candidates(slug, 2)) == 2
+
+
+def test_checks_are_drawn_from_the_scenes_it_is_surest_about(svc, words):
+    slug = svc.concept_create("PD")["slug"]
+    _marks(svc, slug, [1], 6, 1)
+    assert not any(x["check"] for x in svc.concept_candidates(slug, 12))      # nothing learned: nothing to check
+    _marks(svc, slug, [3], 6, 0, start=6)
+    svc.concept_train(slug)
+    before = svc._cx_reg_path().read_bytes()
+    scores = svc.concept_scene_scores(slug)
+    on = sorted((s for s in scores if scores[s] > 0.5), key=lambda s: -scores[s])
+    half = set(on[: -(-len(on) // 2)])
+    where, seen = set(), set()
+    for _ in range(12):
+        fr = svc.concept_candidates(slug, 12)
+        ch = [x for x in fr if x["check"]]
+        assert len(fr) == 12 and len({x["scene_id"] for x in fr}) == 12 and len(ch) == 4
+        assert {x["scene_id"] for x in ch} <= half and not {x["scene_id"] for x in ch} & {str(i) for i in range(12)}
+        where |= {i for i, x in enumerate(fr) if x["check"]}
+        seen |= {x["scene_id"] for x in ch}
+    assert len(where) > 6 and len(seen) > 4                           # any place in the set, not always the same scenes
+    assert svc._cx_reg_path().read_bytes() == before                  # looking changes nothing
+    assert len(svc.concept_candidates(slug, 2)) == 2 and len(svc.concept_candidates(slug, 1)) == 1
+
+
+def test_a_detail_seen_in_every_look_is_taught_from_all_of_them(svc):
+    idx = svc.index()
+    rng = np.random.default_rng(3)
+    idx.matrix = rng.standard_normal(idx.matrix.shape).astype(np.float32)     # nothing here looks alike
+    idx.matrix /= np.linalg.norm(idx.matrix, axis=1, keepdims=True)
+    slug = svc.concept_create("Red hair")["slug"]
+    _marks(svc, slug, [1], 8, 1)
+    assert svc._cx_looks(slug, idx)[0]["spread"]
+    _marks(svc, slug, [3], 8, 0, start=8)
+    svc.concept_train(slug)
+    assert len(svc.concept_candidates(slug, 12)) == 12

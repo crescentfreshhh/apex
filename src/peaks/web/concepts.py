@@ -42,73 +42,47 @@ def _sigmoid(x):
 
 LOOKS, NO_LOOKS = 4, 8         # a concept taught from several batches keeps their looks apart
 APART = 0.65                   # frames less alike than this (1 - cosine) are different looks
-GOAL, GOAL_MARKS = 0.85, 12    # "taught well": right this often on unseen scenes, from this many marks
+GOAL, SCORE_FROM, SCORE_LAST = 0.85, 12, 24    # "taught well": right this often when it's sure, from this many checks; over the last …
+KEEP_CHECKS = 60
 
 
-def reliability(acc: float | None, n: int) -> str:
-    if acc is None:
+def reliability(score: float | None, trained: bool, was: str | None = None) -> str:
+    if not trained:
         return "needs more examples"
-    if acc >= GOAL and n >= GOAL_MARKS:
-        return "taught well"
-    if acc >= 0.7:
-        return "getting there"
-    return "needs more examples"
+    if score is None:                                     # no score yet; what it earned the old way stands till then
+        return "taught well" if was == "taught well" else "checking"
+    return "taught well" if score >= GOAL else "getting there" if score >= 0.7 else "needs more examples"
 
 
-def whats_next(pos: int, neg: int, acc: float | None, yes_right: float | None = None,
-               no_right: float | None = None) -> str:
+def whats_next(pos: int, neg: int, score: float | None, checks: int = 0) -> str:
     """What this concept needs to be "taught well", in one plain sentence."""
     more = [f"{MIN_EACH - n} more {k} mark{'s' if MIN_EACH - n > 1 else ''}" for k, n in (("Yes", pos), ("No", neg)) if n < MIN_EACH]
     if more:
         return " and ".join(more) + " and it can start learning"
-    if acc is None:
-        return "needs Yes and No marks from more scenes"
-    short = GOAL_MARKS - pos - neg
-    if short > 0:
-        return f"{short} more mark{'s' if short > 1 else ''} before it can count as taught well"
-    if acc >= GOAL:
+    if score is None:
+        k = max(1, SCORE_FROM - checks)
+        return f"{k} more check{'s' if k > 1 else ''} to get a score. Every set has a few"
+    if score >= GOAL:
         return "taught well. More marks still help"
-    if yes_right is None or no_right is None or abs(yes_right - no_right) < 0.05:
-        return "more marks of both kinds"
-    return "more No marks. It says yes too easily" if no_right < yes_right else "more Yes marks. It misses some"
+    return "keep going, some of its sure ones are still wrong"
 
 
 def _looks(X: np.ndarray, most: int) -> tuple[np.ndarray, dict]:
     """The separate looks in these frames, at most `most`: their centres, and which
-    look each frame belongs to."""
+    look each frame belongs to, and how many there really were (`apart`)."""
     X = X / np.maximum(np.linalg.norm(X, axis=1, keepdims=True), 1e-9)
     if len(X) > 1500:
         X = X[np.linspace(0, len(X) - 1, 1500).astype(int)]
-    of = np.zeros(len(X), int)
+    of, apart = np.zeros(len(X), int), 1
     if len(X) > 1:
         from sklearn.cluster import AgglomerativeClustering as Agg
 
         of = Agg(None, metric="cosine", linkage="average", distance_threshold=APART).fit_predict(X)
-        if of.max() >= most:
+        apart = int(of.max()) + 1
+        if apart > most:
             of = Agg(most, metric="cosine", linkage="average").fit_predict(X)
     c = np.stack([X[of == g].mean(axis=0) for g in range(of.max() + 1)])
-    return (c / np.maximum(np.linalg.norm(c, axis=1, keepdims=True), 1e-9)).astype(np.float32), {"X": X, "of": of}
-
-
-def _unseen_accuracy(clf, X, y, groups) -> tuple[float, float] | None:
-    """How often it's right on scenes it never learned from, for real yeses and real
-    nos apart. Their average is its accuracy: both count the same, so many yes marks
-    and few no marks can't flatter it. None = too few scenes."""
-    from sklearn.base import clone
-    from sklearn.model_selection import StratifiedGroupKFold
-
-    k = min(5, len(set(groups[y == 1])), len(set(groups[y == 0])))
-    if k < 2:
-        return None
-    right: dict[int, list] = {0: [], 1: []}
-    for tr, te in StratifiedGroupKFold(k, shuffle=True, random_state=0).split(X, y, groups):
-        if len(set(y[tr])) < 2:
-            continue
-        for a, b in zip(y[te], clone(clf).fit(X[tr], y[tr]).predict(X[te])):
-            right[int(a)].append(a == b)
-    if not right[0] or not right[1]:
-        return None
-    return float(np.mean(right[1])), float(np.mean(right[0]))
+    return (c / np.maximum(np.linalg.norm(c, axis=1, keepdims=True), 1e-9)).astype(np.float32), {"X": X, "of": of, "apart": apart}
 
 
 class ConceptsMixin:
@@ -183,15 +157,49 @@ class ConceptsMixin:
                     seen.setdefault(x.scene_id or x.key, x)
             rep = v.get("report") or {}
             out.append({"slug": slug, "name": v.get("name", slug), "kind": "visual", "yes": pos, "no": neg,
-                        "trained": bool(rep.get("trained")), "accuracy": rep.get("accuracy"),
-                        "yes_right": rep.get("yes_right"), "no_right": rep.get("no_right"),
-                        "next": whats_next(pos, neg, rep.get("accuracy"), rep.get("yes_right"), rep.get("no_right")),
-                        "reliability": rep.get("reliability") or reliability(None, pos + neg),
+                        "trained": bool(rep.get("trained")), **self._cx_standing(v, pos, neg),
                         "trained_at": rep.get("at"),
                         "last": max([x.ts or 0.0 for x in mine] + [v.get("created", 0) or 0]),
                         "frames": [{"key": x.key, "t": x.time, "thumb": f"/api/frame?key={x.key}&t={x.time:g}"}
                                    for x in list(seen.values())[:SHOW_YES]]})
         return out
+
+    def _cx_standing(self, v: dict, pos: int, neg: int) -> dict:
+        """How a concept is doing. Its score comes only from the checks: frames from
+        scenes it was sure about, picked at random and answered by you. The tricky
+        frames it learns from would drag the score down the better it gets."""
+        rep = v.get("report") or {}
+        trained = bool(rep.get("trained"))
+        ch = v.get("checks") or []
+        if v.get("checks_model") != self._model_name():
+            ch = []
+        last = [c["yes"] for c in ch[-SCORE_LAST:]]
+        score = round(sum(last) / len(last), 3) if trained and len(ch) >= SCORE_FROM else None
+        return {"accuracy": score, "checks": len(last), "checks_need": SCORE_FROM,
+                "reliability": reliability(score, trained, rep.get("reliability")),
+                "next": whats_next(pos, neg, score, len(ch))}
+
+    def _cx_note_check(self, slug: str, key: str, t: float, label: int | None, check: bool) -> None:
+        """Keep, change or drop the answer to a check. Any other mark isn't one."""
+        with self._cx_lock():
+            reg = self._cx_reg()
+            v = reg.get(slug)
+            if v is None:
+                return
+            model, at = self._model_name(), (key, round(float(t), 2))
+            ch = list(v.get("checks") or []) if v.get("checks_model") == model else []
+            i = next((i for i, c in enumerate(ch) if (c["key"], c["t"]) == at), None)
+            if i is not None:
+                if label is None:
+                    ch.pop(i)
+                else:
+                    ch[i] = {**ch[i], "yes": int(label)}
+            elif check and label is not None:
+                ch.append({"key": key, "t": at[1], "yes": int(label)})
+            else:
+                return
+            v["checks"], v["checks_model"] = ch[-KEEP_CHECKS:], model
+            self._cx_save_reg(reg)
 
     def concept_create(self, name: str) -> dict:
         name = (name or "").strip()[:60]
@@ -228,6 +236,7 @@ class ConceptsMixin:
         the name is only a label. Half look-alikes, half near misses; once trained,
         mostly the look-alikes it's least sure about. Only a concept with no yes yet
         starts from its name (a CLIP text match) and some varied frames.
+        Once trained, a third are checks (`check`): the frames its score is made of.
         `skip`: scenes already shown this sitting, so "More" is always new ones."""
         slug = self._cx_slug_of(name_or_slug)
         idx = self.index(self._model_name())
@@ -254,10 +263,13 @@ class ConceptsMixin:
 
         p = self._cx_frame_probs(slug)
         looks, taught = self._cx_looks(slug, idx)
-        if looks is not None:
-            self._cx_by_look(looks, p, n, take, picked)
-        elif p is not None:
-            take(np.argsort(np.abs(p - 0.5))[:deep], n - n // 3)          # least sure first
+        checks = self._cx_checks(slug, idx, p, max(1, n // 3) if n > 1 else int(rng.random() < 0.3), seen_scene, rng)
+        seen_scene |= {str(idx.scene_ids[i]) for i in checks}
+        total, n = n, n - len(checks)
+        if looks is not None and not (looks["spread"] and p is not None):
+            self._cx_by_look(looks, p, total, len(checks), take, picked)
+        elif p is not None:                                     # a detail (hair, a prop) that turns up in every look: anywhere
+            take(np.argsort(np.abs(p - 0.5))[:deep], total - total // 3)  # least sure first
             take(np.argsort(-p)[:deep], n)                      # a few it's sure of
         else:
             try:                                                # no yes yet: the name is all there is to go on
@@ -275,9 +287,33 @@ class ConceptsMixin:
             except Exception:  # noqa: BLE001 — CLIP is a seed, not a requirement
                 pass
             take(rng.permutation(idx.size)[: n * 40 if not seen_scene else 20000], n)
+        out = picked[:n] + checks
+        if checks:
+            out = [out[i] for i in rng.permutation(len(out))]   # nothing gives a check away
         return [{"key": idx.keys[i], "t": round(float(idx.times[i]), 2), "scene_id": idx.scene_ids[i],
+                 "check": i in checks,
                  "guess": None if p is None else round(float(p[i]), 2),       # shown only once you've answered
-                 "thumb": f"/api/frame?key={idx.keys[i]}&t={float(idx.times[i]):g}"} for i in picked[:n]]
+                 "thumb": f"/api/frame?key={idx.keys[i]}&t={float(idx.times[i]):g}"} for i in out]
+
+    def _cx_checks(self, slug: str, idx, p, k: int, skip: set, rng) -> list[int]:
+        """Up to k frames that make a fair test: the clearest frame of scenes drawn at
+        random from the surer half of those it picks out, none you've marked."""
+        if p is None or k < 1:
+            return []
+        scores = self.concept_scene_scores(slug)
+        order = sorted(scores, key=lambda s: -scores[s])
+        on = sum(1 for s in order if scores[s] > 0.5) or 20     # picks out none yet: its best guesses
+        marks = self._cx_store().for_profile(slug)
+        done = {str(x.scene_id) for x in marks} | {str((idx.key_meta.get(x.key) or {}).get("scene_id")) for x in marks} | skip
+        half = -(-on // 2)
+        pool = [s for s in order[:half] if s not in done]
+        pool = [pool[i] for i in rng.permutation(len(pool))[:k]]
+        pool += [s for s in order[half:on] if s not in done][:k - len(pool)]      # you've marked most of the half: the next surest
+        out = []
+        for s in pool:
+            a, b = idx._key_rows[idx.sid_key[s]]
+            out.append(a + int(np.argmax(p[a:b])))
+        return out
 
     def _cx_looks(self, slug: str, idx) -> tuple[dict | None, bool]:
         """How much every frame looks like the ones you said yes to → (looks, has yes
@@ -324,13 +360,13 @@ class ConceptsMixin:
                 e = float(np.quantile(sim, 0.99))               # too few to tell: the closest 1%
             edge.append(max(e, usual))
         out = {"look": look, "sim": sim, "no": s[:, k:].max(axis=1) > sim if len(no) else np.zeros(len(sim), bool),
-               "few_no": len(rows[0]) * 2 < len(rows[1]), "edge": edge, "mid": [(e + usual) / 2 for e in edge], "usual": usual}
+               "spread": group["apart"] > LOOKS, "few_no": len(rows[0]) * 2 < len(rows[1]), "edge": edge, "mid": [(e + usual) / 2 for e in edge], "usual": usual}
         self._cx_look = (sig, out)
         return out, taught
 
     @staticmethod
-    def _cx_by_look(lk: dict, p, n: int, take, picked: list) -> None:
-        """Pick n frames on the looks: see concept_candidates."""
+    def _cx_by_look(lk: dict, p, n: int, checks: int, take, picked: list) -> None:
+        """Pick the frames of a set of n that aren't checks, on the looks: see concept_candidates."""
         sim, look, no = lk["sim"], lk["look"], lk["no"]
         few = p is None or lk["few_no"]
         easy = 0 if n < 4 else max(1, n // 4) if few else 1     # clear noes: more while it's short of them, so it learns what it isn't
@@ -343,7 +379,8 @@ class ConceptsMixin:
                 take(best[i % k], len(picked) + 1)
         else:
             on = np.flatnonzero(sim >= np.asarray(lk["mid"], np.float32)[look])
-            sure = n // 3                                       # always some that are plainly on the look
+            sure = max(0, n // 3 - checks)                      # always some that are plainly on the look: the checks are
+            n -= checks
             take(on[np.argsort(np.abs(p[on] - 0.5) + no[on])], n - easy - near - sure)    # least sure first
             take(on[np.argsort(-p[on])], n - easy - near)       # a few it's sure of
         for i in range(near):                                   # near misses: step down from where your yes frames end
@@ -393,8 +430,8 @@ class ConceptsMixin:
         return out
 
     def concept_label(self, name_or_slug: str, key: str, t: float, label: int | None,
-                      scene_id: str | None = None) -> dict:
-        """One mark: 1 yes, 0 no, None takes it back."""
+                      scene_id: str | None = None, check: bool = False) -> dict:
+        """One mark: 1 yes, 0 no, None takes it back. `check`: it was offered as one."""
         from ..labels import LabelStore
 
         if label is not None and int(label) not in (0, 1):
@@ -406,12 +443,12 @@ class ConceptsMixin:
             else:
                 store.add(key, float(t), int(label), slug, scene_id=scene_id)
             pos, neg = store.counts(slug)
+        self._cx_note_check(slug, key, t, label, check)
         out = {"slug": slug, "yes": pos, "no": neg}
         was = ((self._cx_reg().get(slug) or {}).get("report") or {}).get("trained")
         if (pos >= MIN_EACH and neg >= MIN_EACH) or (label is None and was):   # taken back below the least: it forgets
             out["report"] = self.concept_train(slug)             # small: retrain on every mark
-        rep = out.get("report") or {}
-        out["next"] = whats_next(pos, neg, rep.get("accuracy"), rep.get("yes_right"), rep.get("no_right"))
+        out.update(self._cx_standing(self._cx_reg().get(slug) or {}, pos, neg))
         return out
 
     # --- the probe -----------------------------------------------------------------------
@@ -422,13 +459,12 @@ class ConceptsMixin:
         slug = self._cx_slug_of(name_or_slug)
         model = self._model_name()
         idx = self.index(model)
-        X, y, groups = [], [], []
+        X, y = [], []
         for lab in self._cx_store().for_profile(slug):
             v = idx.vector_at(lab.key, lab.time)
             if v is not None:
                 X.append(v)
                 y.append(int(lab.label))
-                groups.append(str(lab.scene_id or lab.key))
         pos, neg = sum(y), len(y) - sum(y)
         if pos < MIN_EACH or neg < MIN_EACH:
             rep = {"trained": False, "yes": pos, "no": neg,
@@ -438,8 +474,6 @@ class ConceptsMixin:
             X = np.stack(X).astype(np.float32)
             y = np.asarray(y)
             clf = LogisticRegression(C=2.0, class_weight="balanced", max_iter=3000)
-            both = _unseen_accuracy(clf, X, y, np.asarray(groups))
-            acc = None if both is None else sum(both) / 2
             clf.fit(X, y)
             p = self._cx_dir()
             p.mkdir(parents=True, exist_ok=True)
@@ -448,12 +482,13 @@ class ConceptsMixin:
             with atomic.temp_for(p / f"{slug}.npz", ".npz") as tmp, open(tmp, "wb") as fh:   # never half-written
                 np.savez(fh, w=clf.coef_[0].astype(np.float32), b=np.float32(clf.intercept_[0]),
                          model=np.array(model))
-            rep = {"trained": True, "yes": pos, "no": neg, "accuracy": None if acc is None else round(acc, 3),
-                   "yes_right": both and round(both[0], 3), "no_right": both and round(both[1], 3),
-                   "reliability": reliability(acc, pos + neg), "at": time.time(), "model": model}
+            rep = {"trained": True, "yes": pos, "no": neg, "at": time.time(), "model": model}
         with self._cx_lock():
             reg = self._cx_reg()
             if slug in reg:
+                if rep["trained"]:
+                    rep["reliability"] = self._cx_standing({**reg[slug], "report": {
+                        **rep, "reliability": (reg[slug].get("report") or {}).get("reliability")}}, pos, neg)["reliability"]
                 reg[slug]["report"] = rep
                 self._cx_save_reg(reg)
             self.__dict__.setdefault("_cx_cache", {}).pop(slug, None)

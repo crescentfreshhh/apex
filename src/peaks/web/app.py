@@ -2932,7 +2932,7 @@ def create_app(cfg=None):
     def concepts_label(name: str, body: dict = Body(...)):
         try:
             return service.concept_label(name, str(body["key"]), float(body["t"]),
-                                         None if body["label"] is None else int(body["label"]), scene_id=body.get("scene_id"))
+                                         None if body["label"] is None else int(body["label"]), scene_id=body.get("scene_id"), check=bool(body.get("check")))
         except LookupError as exc:
             raise HTTPException(404, str(exc))
         except (KeyError, TypeError, ValueError) as exc:

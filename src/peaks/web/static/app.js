@@ -5490,13 +5490,14 @@ const CX_BY = {
   az: (a, b) => a.name.localeCompare(b.name),
 };
 const cxSorted = () => cxVisual().sort(CX_BY[cxOrder] || CX_BY.last);
-const cxRel = (r) => `<span class="cx-rel ${r === "taught well" ? "ok" : r === "getting there" ? "mid" : ""}">${esc(r)}</span>`;
+const cxRel = (r) => `<span class="cx-rel ${r === "taught well" ? "ok" : r === "getting there" || r === "checking" ? "mid" : ""}">${esc(r)}</span>`;
 const cxStrip = (c) => (c.frames || []).map((f) => `<img data-lsrc="${f.thumb}&size=640" alt="" />`).join("");
-// how often it's right on scenes it didn't learn from, against the 85% it needs
+// how often it's right when it's sure, against the 85% it needs. Before there's a score: how far off one is
 const CX_GOAL = 85, cxPc = (v) => Math.round(v * 100);
 const cxMeter = (c) => { const p = c.accuracy == null ? null : cxPc(c.accuracy);
-  return `<span class="cx-bar ${p >= CX_GOAL ? "ok" : ""}" role="img" aria-label="${p == null ? "Not learning yet" : `${p}% right, goal ${CX_GOAL}%`}"><i style="width:${p || 0}%"></i></span>
-    <b title="On scenes it didn't learn from">${p == null ? "Not learning yet" : `${p}% right`}</b>${p != null && c.yes + c.no < 30 ? ' <span class="faint" title="Few marks so far: one answer can still move this a lot">early</span>' : ""} <span class="faint">goal ${CX_GOAL}%</span>`; };
+  const say = p != null ? `${p}% right when it's sure` : c.trained ? `Checking: ${c.checks || 0} of ${c.checks_need || 12}` : "Not learning yet";
+  return `<span class="cx-bar ${p >= CX_GOAL ? "ok" : ""}" role="img" aria-label="${say}, goal ${CX_GOAL}%"><i style="width:${p || 0}%"></i></span>
+    <b title="${p != null ? `Your last ${c.checks} answers on scenes picked at random from the ones it's surest about. Tricky frames don't count.` : "A few frames in every set test what it's sure about. Your answers to those make the score."}">${say}</b> <span class="faint">goal ${CX_GOAL}%</span>`; };
 const cxNextUp = (c) => (/^taught well/.test(c.next || "") ? "Taught well. More marks still help." : `<b>Next:</b> ${esc(c.next || "")}`);
 function renderConcepts() {
   const box = $("#cx-list"); if (!box) return;
@@ -5578,7 +5579,6 @@ function cxPaint() {
   if (c) {
     const d = cxT.from == null || c.accuracy == null ? 0 : cxPc(c.accuracy) - cxPc(cxT.from), h = $("#cx-count").offsetHeight;
     $("#cx-count").innerHTML = `<div class="cx-meter">${cxMeter(c)}
-        ${c.yes_right != null ? `<span title="How often it spots a real yes">Yes ${cxPc(c.yes_right)}%</span><span title="How often it turns down a real no">No ${cxPc(c.no_right)}%</span>` : ""}
         <span class="faint">${c.yes} yes, ${c.no} no marks</span>${d ? `<span class="${d > 0 ? "ok" : "faint"}">${d > 0 ? "up" : "down"} ${Math.abs(d)} this session</span>` : ""}</div>
       <div>${cxNextUp(c)}</div>`;
     if (h && h !== $("#cx-count").offsetHeight) cxRefit();      // the words took another line: make room
@@ -5596,9 +5596,13 @@ function cxAnswer(i, v) {                                // the same answer agai
   cxT.saves = cxT.saves.then(async () => {               // one at a time, in the order you gave them
     try {
       const r = await api(`/api/concepts/${encodeURIComponent(slug)}/label`, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key: x.key, t: x.t, label: now ?? null, scene_id: x.scene_id }) });
+        body: JSON.stringify({ key: x.key, t: x.t, label: now ?? null, scene_id: x.scene_id, check: !!x.check }) });
       const c = cxList.find((y) => y.slug === slug);
-      if (c) { c.yes = r.yes; c.no = r.no; c.next = r.next; if (r.report) { c.trained = !!r.report.trained; c.accuracy = r.report.accuracy ?? null; c.yes_right = r.report.yes_right ?? null; c.no_right = r.report.no_right ?? null; if (r.report.reliability) c.reliability = r.report.reliability; } }
+      if (c) {
+        for (const k of ["yes", "no", "next", "accuracy", "checks", "reliability"]) c[k] = r[k];
+        if (r.report) c.trained = !!r.report.trained;
+        if (cxT.slug === slug) cxT.from ??= c.accuracy;       // its first score: what the rest of this session is measured from
+      }
     } catch (err) { toast(err.message, true); if (g === cxT.gen) cxT.ans[i] = was; }
     if (cxT.slug === slug && $("#cx-count")) cxPaint();
   });
@@ -5733,6 +5737,7 @@ const cgN = () => (innerWidth > 800 ? 24 : 12);          // asked for; what fits
 function cgFit() {                                       // Discover: frames, name and buttons on one screen
   const grid = $("#cg .cg-grid"), all = cg.round || cg.d?.group; if (!grid || !all || !grid.clientWidth || innerWidth <= 800) return;
   const room = cxRoom(grid, $("#cg"), 4);
+  const bar = $("#cg .cg-bar"); if (bar) bar.style.bottom = `-${getComputedStyle(cxScroller()).paddingBottom}`;     // it sticks to the window's edge, not over the last row
   if (!cg.round && cg.fitFor !== all.id) {               // a new batch: as many as fit. After that, the same ones
     const f = cxFit(...room, { least: Math.min(6, all.items.length), most: all.items.length });
     cg.fitFor = all.id; all.items = all.items.slice(0, f.n); cg.keep = f.n;
