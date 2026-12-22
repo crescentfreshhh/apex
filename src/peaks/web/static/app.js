@@ -5498,6 +5498,8 @@ const cxMeter = (c) => { const p = c.accuracy == null ? null : cxPc(c.accuracy);
   const say = p != null ? `${p}% right when it's sure` : c.trained ? `Checking: ${c.checks || 0} of ${c.checks_need || 12}` : "Not learning yet";
   return `<span class="cx-bar ${p >= CX_GOAL ? "ok" : ""}" role="img" aria-label="${say}, goal ${CX_GOAL}%"><i style="width:${p || 0}%"></i></span>
     <b title="${p != null ? `Your last ${c.checks} answers on scenes picked at random from the ones it's surest about. Tricky frames don't count.` : "A few frames in every set test what it's sure about. Your answers to those make the score."}">${say}</b> <span class="faint">goal ${CX_GOAL}%</span>`; };
+// which picture model it goes by (measured on your marks), and whether one hasn't seen much of them
+const cxEyes = (c) => (!c.trained || !c.eyes ? "" : `<div class="small faint" title="Peaks tries both on your marks and keeps what works best for this concept">Learns best from: ${{ shape: "shape and position", detail: "colour and detail", both: "shape and colour together" }[c.eyes] || ""}${c.unseen >= 0.2 ? ` · no colour data for ${cxPc(c.unseen)}% of your marks. <a href="#" data-go="activity" title="Embedding → Options → Model: CLIP">Fill it in</a>` : ""}</div>`);
 const cxNextUp = (c) => (/^taught well/.test(c.next || "") ? "Taught well. More marks still help." : `<b>Next:</b> ${esc(c.next || "")}`);
 function renderConcepts() {
   const box = $("#cx-list"); if (!box) return;
@@ -5508,7 +5510,7 @@ function renderConcepts() {
       <button class="cx-yes" data-cx-teach aria-label="Teach ${esc(c.name)}">${cxStrip(c)}<i>No yes frames yet</i></button>
       <div class="cx-body"><b>${esc(c.name)}</b>
         <div class="small">${cxRel(c.reliability)} <span class="faint">· ${c.yes} yes · ${c.no} no</span></div>
-        <div class="cx-meter">${cxMeter(c)}</div><div class="small">${cxNextUp(c)}</div>
+        <div class="cx-meter">${cxMeter(c)}</div><div class="small">${cxNextUp(c)}</div>${cxEyes(c)}
         <div class="cx-acts"><button class="btn sm pri" data-cx-teach>Teach</button>
           ${c.trained ? `<button class="btn sm ghost" data-cx-find>Find</button><button class="btn sm ghost" data-cx-cat>In Catalogue</button>
           <a class="btn sm ghost" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank" title="A megaboard of its strongest moments">Megaboard</a>` : ""}
@@ -5580,7 +5582,7 @@ function cxPaint() {
     const d = cxT.from == null || c.accuracy == null ? 0 : cxPc(c.accuracy) - cxPc(cxT.from), h = $("#cx-count").offsetHeight;
     $("#cx-count").innerHTML = `<div class="cx-meter">${cxMeter(c)}
         <span class="faint">${c.yes} yes, ${c.no} no marks</span>${d ? `<span class="${d > 0 ? "ok" : "faint"}">${d > 0 ? "up" : "down"} ${Math.abs(d)} this session</span>` : ""}</div>
-      <div>${cxNextUp(c)}</div>`;
+      <div class="cx-meter"><span>${cxNextUp(c)}</span>${cxEyes(c)}</div>`;
     if (h && h !== $("#cx-count").offsetHeight) cxRefit();      // the words took another line: make room
   }
   document.querySelectorAll("#cx-teach .cx-cell").forEach((el, i) => {
@@ -5599,7 +5601,7 @@ function cxAnswer(i, v) {                                // the same answer agai
         body: JSON.stringify({ key: x.key, t: x.t, label: now ?? null, scene_id: x.scene_id, check: !!x.check }) });
       const c = cxList.find((y) => y.slug === slug);
       if (c) {
-        for (const k of ["yes", "no", "next", "accuracy", "checks", "reliability"]) c[k] = r[k];
+        for (const k of ["yes", "no", "next", "accuracy", "checks", "reliability", "eyes", "unseen"]) c[k] = r[k];
         if (r.report) c.trained = !!r.report.trained;
         if (cxT.slug === slug) cxT.from ??= c.accuracy;       // its first score: what the rest of this session is measured from
       }

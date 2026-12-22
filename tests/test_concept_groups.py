@@ -306,3 +306,136 @@ def test_a_detail_seen_in_every_look_is_taught_from_all_of_them(svc):
     _marks(svc, slug, [3], 8, 0, start=8)
     svc.concept_train(slug)
     assert len(svc.concept_candidates(slug, 12)) == 12
+
+
+# --- two picture models: shape, and what you can name ----------------------------------
+
+@pytest.fixture
+def colour(svc, monkeypatch):
+    """A text-search model that sees a trait (every third scene has it) the main one
+    can't, on frames taken a second later. It hasn't looked at scene 39."""
+    from peaks.search import SearchIndex
+
+    rng = np.random.default_rng(5)
+    main = svc.index()
+    trait, base = rng.standard_normal(48) * 1.2, rng.standard_normal(48) * 4
+    keys = [k for k in main._key_rows if k != "k39"]
+    has = {k: k[1:].isdigit() and int(k[1:]) % 3 == 0 for k in main._key_rows}
+    m = np.concatenate([base + has[k] * trait + rng.standard_normal((F, 48)) for k in keys]).astype(np.float32)
+    clip = SearchIndex(None, "c")
+    clip.matrix, clip.times = m / np.linalg.norm(m, axis=1, keepdims=True), np.tile(np.arange(F, dtype=np.float32) * 2.0 + 1.0, len(keys))
+    clip.keys, clip.scene_ids = [k for k in keys for _ in range(F)], [k[1:] for k in keys for _ in range(F)]
+    clip._key_rows = {k: (i * F, (i + 1) * F) for i, k in enumerate(keys)}
+    clip.key_meta = {k: {"scene_id": k[1:]} for k in keys}
+    monkeypatch.setattr(type(svc), "_clip_name", lambda self: "c")
+    monkeypatch.setattr(type(svc), "index", lambda self, model=None: clip if model == "c" else main)
+    monkeypatch.setattr(type(svc), "has_clip_index", lambda self: False)
+    svc._index["c"] = clip
+    svc.has = has
+    return clip
+
+
+def _mark_trait(svc, slug, scenes):
+    from peaks.labels import LabelStore
+
+    with LabelStore.editing(svc._cx_labels_path()) as s:
+        for i in scenes:
+            s.add(f"k{i}", (i * 7 % F) * 2.0, int(svc.has[f"k{i}"]), slug, scene_id=str(i))
+
+
+def test_a_colour_the_main_model_cannot_see_is_learned(svc, colour, monkeypatch):
+    slug = svc.concept_create("Red hair")["slug"]
+    _mark_trait(svc, slug, range(24))
+    rep = svc.concept_train(slug)
+    assert rep["eyes"] in ("both", "detail") and rep["unseen"] == 0
+    sc = svc.concept_scene_scores(slug)
+    new = [str(i) for i in range(24, 39)]
+    assert min(sc[i] for i in new if svc.has[f"k{i}"]) > max(sc[i] for i in new if not svc.has[f"k{i}"])
+    assert all(svc.has[h.key] for h in svc.concept_search(slug, top_k=5, per_scene=1))
+    assert 0 < sc["39"] < 1                                           # never looked at by it: goes by shape alone
+    c = next(x for x in svc.concepts() if x["slug"] == slug)
+    assert c["eyes"] == rep["eyes"] and c["unseen"] == 0
+    p = svc._cx_says(slug, [("k24", 10.0), ("k25", 10.0)])
+    assert p[0] > 0.5 > p[1]
+    # the main model alone couldn't
+    monkeypatch.setattr(type(svc), "_clip_name", lambda self: svc._model_name())
+    assert svc.concept_train(slug)["eyes"] == "shape"
+    sc = svc.concept_scene_scores(slug)
+    assert min(sc[i] for i in new if svc.has[f"k{i}"]) < max(sc[i] for i in new if not svc.has[f"k{i}"])
+
+
+def test_a_look_still_goes_by_shape(svc, colour):
+    slug = svc.concept_create("From above")["slug"]
+    _marks(svc, slug, [1], 14, 1)
+    _marks(svc, slug, [3], 14, 0, start=14)
+    assert svc.concept_train(slug)["eyes"] == "shape"
+    p, of = svc._cx_frame_probs(slug), np.arange(svc.index().size) % F * LOOKS // F
+    assert (p[of == 1] > 0.5).mean() > 0.95 and (p[of == 3] < 0.5).mean() > 0.95
+
+
+def test_the_choice_does_not_flip_on_a_small_difference():
+    from peaks.web.concepts import _best_eyes
+
+    rng = np.random.default_rng(0)
+    y, g = np.array([0, 1] * 30), np.arange(60)
+    A = rng.standard_normal((60, 20)) + y[:, None] * 0.8
+    assert {_best_eyes(A, A.copy(), y, g, now) for now in ("shape", "detail")} == {"shape", "detail"}    # equal: stays
+    assert _best_eyes(rng.standard_normal((60, 20)), A * 2, y, g, "shape") != "shape"                      # clearly better: goes
+
+
+def test_concepts_taught_before_learn_again_from_their_marks(svc, colour):
+    slug = svc.concept_create("Red hair")["slug"]
+    _mark_trait(svc, slug, range(24))
+    svc.concept_train(slug)
+    f = svc._cx_dir() / f"{slug}.npz"
+    z = dict(np.load(f))
+    np.savez(f, **{k: z[k] for k in ("w", "b", "model")})             # as it was kept before
+    reg = svc._cx_reg()
+    reg[slug]["report"] = {"trained": True, "yes": 8, "no": 16, "model": svc._model_name(), "reliability": "taught well"}
+    reg[slug]["checks"], reg[slug]["checks_model"] = [{"key": "k1", "t": 0.0, "yes": 1}] * 14, svc._model_name()
+    svc._cx_save_reg(reg)
+    marks = svc._cx_labels_path().read_bytes()
+    assert next(x for x in svc.concepts() if x["slug"] == slug)["accuracy"] == 1.0
+    assert not any(x["check"] for x in svc.concept_candidates(slug, 12))       # the old version isn't put to the test
+    assert svc.concepts_relearn() == 1 and svc.concepts_relearn() == 0
+    c = next(x for x in svc.concepts() if x["slug"] == slug)
+    assert c["eyes"] in ("both", "detail") and c["accuracy"] is None and c["checks"] == 0      # a new test …
+    assert c["reliability"] == "taught well" and svc._cx_labels_path().read_bytes() == marks   # … the marks and the name stay
+    assert sum(x["check"] for x in svc.concept_candidates(slug, 12)) == 4
+
+
+def test_the_other_models_frames_never_load_while_a_page_waits(svc, colour, monkeypatch):
+    import peaks.web.concepts as cx
+
+    slug = svc.concept_create("Red hair")["slug"]
+    _mark_trait(svc, slug, range(24))
+    svc.concept_train(slug)
+    svc._index.pop("c")
+    asked = []
+    monkeypatch.setattr(type(svc), "_cx_load_clip", lambda self, clip: asked.append(clip))
+    before = svc._cx_reg_path().read_bytes()
+    svc.concepts()
+    assert asked == []                                                # the list needs none of it
+    fr = svc.concept_candidates(slug, 12)
+    svc.concept_candidates(slug, 12)
+    for t in cx.threading.enumerate():
+        if t.name == "peaks-concepts":
+            t.join(5)
+    assert asked == ["c"] and len(fr) == 12 and not any(x["check"] for x in fr)      # asked for once, in the background
+    assert svc._cx_reg_path().read_bytes() == before
+
+
+def test_the_main_frames_are_never_dropped_to_make_room(svc, colour, monkeypatch):
+    from peaks.cache import EmbeddingCache
+    from peaks.web import memwatch
+
+    svc._index.pop("c")
+    built = []
+    monkeypatch.setattr(EmbeddingCache, "keys", lambda self, m: ["k1"])
+    monkeypatch.setattr(type(svc), "_index_need_bytes", staticmethod(lambda *a: 6 << 30))
+    monkeypatch.setattr(type(svc), "index", lambda self, model=None: built.append(model))
+    monkeypatch.setattr(memwatch, "rss_bytes", lambda: 10 << 30)
+    monkeypatch.setattr(memwatch, "soft_limit_bytes", lambda: 17 << 30)
+    assert svc._cx_load_clip("c") is False and built == [] and svc._model_name() in svc._index
+    monkeypatch.setattr(memwatch, "soft_limit_bytes", lambda: 19 << 30)
+    assert svc._cx_load_clip("c") is True and built == ["c"]

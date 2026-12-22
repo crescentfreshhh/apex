@@ -1,10 +1,11 @@
 """Concepts: Peaks learns your words.
 
 You name a concept in plain words ("close framing", "slow build"), mark a few
-frames yes/no, and Peaks learns it: a linear probe on the frame embeddings of
-the active index, trained on your marks. Because a probe is a direction in the
-same space the search index already uses, finding a concept's frames is just
-the index's own fast search — and every frame's probability is one dot product.
+frames yes/no, and Peaks learns it: a linear probe on the frame embeddings,
+trained on your marks, so every frame's probability is a dot product. It learns
+from both picture models: the main one sees shape (positions, angles) and barely
+notices colour; the text-search one sees what you can name (hair colour, outfits).
+Which of them, or both, is measured on your own marks.
 
 Concepts then turn up where Peaks explains itself (the Arbiter, gated the same
 honest way as the CLIP words: only when a concept really separates two tiers),
@@ -44,6 +45,10 @@ LOOKS, NO_LOOKS = 4, 8         # a concept taught from several batches keeps the
 APART = 0.65                   # frames less alike than this (1 - cosine) are different looks
 GOAL, SCORE_FROM, SCORE_LAST = 0.85, 12, 24    # "taught well": right this often when it's sure, from this many checks; over the last …
 KEEP_CHECKS = 60
+EYES_FROM, EYES_AGAIN = 20, 12 # marks before "both" is put to the test, and new marks before it's tested again
+EYES_WIN = 0.05                # …and how much better another choice must be to replace the one in use
+CLOSE = 4.0                    # seconds: the two models' frames of one moment
+LOAD_AGAIN = 600.0             # no room to load the text-search frames: how long before trying again
 
 
 def reliability(score: float | None, trained: bool, was: str | None = None) -> str:
@@ -65,6 +70,31 @@ def whats_next(pos: int, neg: int, score: float | None, checks: int = 0) -> str:
     if score >= GOAL:
         return "taught well. More marks still help"
     return "keep going, some of its sure ones are still wrong"
+
+
+def _best_eyes(Xs: np.ndarray, Xd: np.ndarray, y: np.ndarray, groups: np.ndarray, now: str) -> str:
+    """Which picture model tells these marks apart best on scenes it didn't learn
+    from: "shape", "detail" or "both". `now` stays unless another is clearly better."""
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import StratifiedGroupKFold
+
+    k = min(5, len(set(groups[y == 1])), len(set(groups[y == 0])))
+    if k < 2:
+        return now
+    loss = {}
+    for name, X in (("shape", Xs), ("detail", Xd), ("both", np.concatenate([Xs, Xd], axis=1) / np.sqrt(2))):
+        u, s, _ = np.linalg.svd(X - X.mean(axis=0), full_matrices=False)      # the same fit in far fewer numbers
+        Z, out = u * s, np.full(len(y), np.nan)
+        for tr, te in StratifiedGroupKFold(k, shuffle=True, random_state=0).split(Z, y, groups):
+            if len(set(y[tr])) == 2:
+                p = LogisticRegression(C=2.0, class_weight="balanced", max_iter=1000).fit(Z[tr], y[tr]).predict_proba(Z[te])[:, 1]
+                out[te] = -np.log(np.clip(np.where(y[te] == 1, p, 1 - p), 1e-4, 1))
+        a, b = out[y == 1], out[y == 0]
+        if np.isnan(a).all() or np.isnan(b).all():
+            return now
+        loss[name] = float(np.nanmean(a) + np.nanmean(b)) / 2
+    best = min(loss, key=loss.get)
+    return best if loss[best] < loss[now] * (1 - EYES_WIN) else now
 
 
 def _looks(X: np.ndarray, most: int) -> tuple[np.ndarray, dict]:
@@ -171,13 +201,19 @@ class ConceptsMixin:
         rep = v.get("report") or {}
         trained = bool(rep.get("trained"))
         ch = v.get("checks") or []
-        if v.get("checks_model") != self._model_name():
+        if v.get("checks_model") != self._cx_eyes_model(rep):
             ch = []
         last = [c["yes"] for c in ch[-SCORE_LAST:]]
         score = round(sum(last) / len(last), 3) if trained and len(ch) >= SCORE_FROM else None
         return {"accuracy": score, "checks": len(last), "checks_need": SCORE_FROM,
                 "reliability": reliability(score, trained, rep.get("reliability")),
+                "eyes": rep.get("eyes") if trained else None, "unseen": rep.get("unseen") if trained else None,
                 "next": whats_next(pos, neg, score, len(ch))}
+
+    def _cx_eyes_model(self, rep: dict) -> str:
+        """What the checks were a test of: another picture model starts a new score."""
+        model = self._model_name()
+        return (rep.get("eyes_model") or model) if rep.get("model") == model else model
 
     def _cx_note_check(self, slug: str, key: str, t: float, label: int | None, check: bool) -> None:
         """Keep, change or drop the answer to a check. Any other mark isn't one."""
@@ -186,7 +222,7 @@ class ConceptsMixin:
             v = reg.get(slug)
             if v is None:
                 return
-            model, at = self._model_name(), (key, round(float(t), 2))
+            model, at = self._cx_eyes_model(v.get("report") or {}), (key, round(float(t), 2))
             ch = list(v.get("checks") or []) if v.get("checks_model") == model else []
             i = next((i for i, c in enumerate(ch) if (c["key"], c["t"]) == at), None)
             if i is not None:
@@ -262,7 +298,11 @@ class ConceptsMixin:
                     return
 
         p = self._cx_frame_probs(slug)
-        looks, taught = self._cx_looks(slug, idx)
+        more = self._cx_more(slug)
+        if p is not None and more is not None and more["eyes"] == "detail":
+            looks, taught = None, True                          # what it goes by isn't the look
+        else:
+            looks, taught = self._cx_looks(slug, idx)
         checks = self._cx_checks(slug, idx, p, max(1, n // 3) if n > 1 else int(rng.random() < 0.3), seen_scene, rng)
         seen_scene |= {str(idx.scene_ids[i]) for i in checks}
         total, n = n, n - len(checks)
@@ -298,7 +338,7 @@ class ConceptsMixin:
     def _cx_checks(self, slug: str, idx, p, k: int, skip: set, rng) -> list[int]:
         """Up to k frames that make a fair test: the clearest frame of scenes drawn at
         random from the surer half of those it picks out, none you've marked."""
-        if p is None or k < 1:
+        if p is None or k < 1 or not self._cx_final(slug):
             return []
         scores = self.concept_scene_scores(slug)
         order = sorted(scores, key=lambda s: -scores[s])
@@ -459,12 +499,14 @@ class ConceptsMixin:
         slug = self._cx_slug_of(name_or_slug)
         model = self._model_name()
         idx = self.index(model)
-        X, y = [], []
+        X, y, groups, at = [], [], [], []
         for lab in self._cx_store().for_profile(slug):
             v = idx.vector_at(lab.key, lab.time)
             if v is not None:
                 X.append(v)
                 y.append(int(lab.label))
+                groups.append(str(lab.scene_id or lab.key))
+                at.append((lab.key, float(lab.time)))
         pos, neg = sum(y), len(y) - sum(y)
         if pos < MIN_EACH or neg < MIN_EACH:
             rep = {"trained": False, "yes": pos, "no": neg,
@@ -475,14 +517,16 @@ class ConceptsMixin:
             y = np.asarray(y)
             clf = LogisticRegression(C=2.0, class_weight="balanced", max_iter=3000)
             clf.fit(X, y)
+            was = (self._cx_reg().get(slug) or {}).get("report") or {}
+            more, rep_more = self._cx_learn_more(X, y, np.asarray(groups), at, was if was.get("model") == model else {})
             p = self._cx_dir()
             p.mkdir(parents=True, exist_ok=True)
             from .. import atomic
 
             with atomic.temp_for(p / f"{slug}.npz", ".npz") as tmp, open(tmp, "wb") as fh:   # never half-written
                 np.savez(fh, w=clf.coef_[0].astype(np.float32), b=np.float32(clf.intercept_[0]),
-                         model=np.array(model))
-            rep = {"trained": True, "yes": pos, "no": neg, "at": time.time(), "model": model}
+                         model=np.array(model), **more)
+            rep = {"trained": True, "yes": pos, "no": neg, "at": time.time(), "model": model, **rep_more}
         with self._cx_lock():
             reg = self._cx_reg()
             if slug in reg:
@@ -495,6 +539,163 @@ class ConceptsMixin:
         if rep["trained"]:
             self._cx_warm_soon()
         return rep
+
+    # --- the second picture model ----------------------------------------------------------
+
+    def _cx_learn_more(self, X: np.ndarray, y: np.ndarray, groups: np.ndarray, at: list, was: dict) -> tuple[dict, dict]:
+        """The part of the probe that uses the text-search model, and which of the two
+        it should go by → (kept with the probe, kept in the report)."""
+        from sklearn.linear_model import LogisticRegression
+
+        clip = self._cx_clip_name()
+        V = self._cx_clip_vectors(clip, at) if clip else [None] * len(at)
+        ok = np.array([v is not None for v in V])
+        unseen = round(1 - float(ok.mean()), 2)
+        base = {"eyes": np.array("shape"), "clip": np.array(clip or "")}
+        if min((y[ok] == 1).sum(), (y[ok] == 0).sum()) < MIN_EACH:
+            return base, {"eyes": "shape", "unseen": unseen}
+        Xs, Xd, yy = X[ok], np.stack([v for v in V if v is not None]).astype(np.float32), y[ok]
+        apart = lambda A: float(np.sqrt(((A - A.mean(axis=0)) ** 2).sum(axis=1).mean()))
+        scale = apart(Xs) / max(apart(Xd), 1e-6)             # its frames differ far less: evened out, so both count
+        eyes, tested = was.get("eyes") if was.get("eyes_model") else "both", int(was.get("eyes_tested") or 0)
+        eyes = eyes if eyes in ("shape", "detail", "both") else "both"
+        if len(yy) >= EYES_FROM and abs(len(yy) - tested) >= EYES_AGAIN:
+            eyes, tested = _best_eyes(Xs, Xd * scale, yy, groups[ok], eyes), len(yy)
+        rep = {"eyes": eyes, "unseen": unseen, "eyes_model": f"{self._model_name()}+{clip}", "eyes_tested": tested}
+        if eyes == "shape":
+            return base, rep
+        a = 0.0 if eyes == "detail" else 1 / np.sqrt(2)
+        d = scale * (1.0 if eyes == "detail" else 1 / np.sqrt(2))
+        clf = LogisticRegression(C=2.0, class_weight="balanced", max_iter=3000)
+        clf.fit(np.concatenate([Xs * a, Xd * d], axis=1) if a else Xd * d, yy)
+        w = clf.coef_[0]
+        n = Xs.shape[1] if a else 0
+        return {"eyes": np.array(eyes), "clip": np.array(clip), "ws": (w[:n] * a if n else np.zeros(Xs.shape[1])).astype(np.float32),
+                "wd": (w[n:] * d).astype(np.float32), "bb": np.float32(clf.intercept_[0])}, rep
+
+    def _cx_clip_name(self) -> str | None:
+        try:
+            clip = self._clip_name()
+        except Exception:  # noqa: BLE001 — no text-search model set up
+            return None
+        return None if clip == self._model_name() else clip
+
+    def _cx_clip_vectors(self, clip: str, at: list) -> list:
+        """The text-search model's view of these (key, time) frames, None where it has
+        none: from memory, else from the scene's own file."""
+        idx = (self.__dict__.get("_index") or {}).get(clip)
+        keep = self.__dict__.setdefault("_cx_vecs", {})
+        out: list = [None] * len(at)
+        todo: dict[str, list[int]] = {}
+        for i, (key, t) in enumerate(at):
+            hit = keep.get((clip, key, t))
+            if hit is not None:
+                out[i] = hit
+            else:
+                todo.setdefault(key, []).append(i)
+        cache = None
+        for key, rows in todo.items():
+            if idx is not None and key in idx._key_rows:
+                a, b = idx._key_rows[key]
+                times, get = idx.times[a:b], lambda j, a=a: idx.rows(a + j, a + j + 1)[0]
+            else:
+                try:
+                    if cache is None:
+                        from ..cache import EmbeddingCache
+
+                        cache = EmbeddingCache(self.cfg.embedding.cache_dir)
+                    times, vecs, _ = cache.load(key, clip)
+                except Exception:  # noqa: BLE001 — not looked at by that model
+                    continue
+                get = lambda j, v=vecs: v[j]
+            if not len(times):
+                continue
+            for i in rows:
+                j = int(np.argmin(np.abs(times - at[i][1])))
+                if abs(float(times[j]) - at[i][1]) <= CLOSE:
+                    if len(keep) >= 4000:
+                        keep.clear()
+                    out[i] = keep[(clip, key, at[i][1])] = np.array(get(j), dtype=np.float32)
+        return out
+
+    def _cx_more(self, slug: str) -> dict | None:
+        """The probe over both models, when this concept goes by more than shape."""
+        z = self._cx_npz(slug)
+        if z is None or str(z.get("eyes", "shape")) == "shape" or "wd" not in z or str(z["clip"]) != self._cx_clip_name():
+            return None
+        return {"eyes": str(z["eyes"]), "ws": z["ws"], "wd": z["wd"], "b": float(z["bb"])}
+
+    def _cx_clip(self, load: bool = True):
+        """The text-search model's frames if they're in memory; else they start
+        loading in the background, when there's room for them beside the main ones."""
+        clip = self._cx_clip_name()
+        idx = (self.__dict__.get("_index") or {}).get(clip) if clip else None
+        if idx is not None and idx.size:
+            return idx
+        if load and clip and time.time() - self.__dict__.get("_cx_clip_try", 0.0) > LOAD_AGAIN:
+            self._cx_clip_try = time.time()
+            threading.Thread(target=self._cx_load_clip, args=(clip,), daemon=True, name="peaks-concepts").start()
+        return None
+
+    def _cx_load_clip(self, clip: str) -> bool:
+        from ..cache import EmbeddingCache
+        from . import memwatch
+
+        try:
+            cache = EmbeddingCache(self.cfg.embedding.cache_dir)
+            keys = cache.keys(clip)
+            limit = memwatch.soft_limit_bytes()
+            # never at the main frames' expense: the ordinary load makes room by dropping them
+            if not keys or self.__dict__.get("_index_building") or (
+                    limit and memwatch.rss_bytes() + self._index_need_bytes(cache, clip, keys) + (2 << 30) > limit):
+                return False
+            self.index(clip)
+        except Exception:  # noqa: BLE001 — shape alone stands in
+            return False
+        self._cx_warm_soon()
+        return True
+
+    def _cx_final(self, slug: str) -> bool:
+        """Do its scores come from everything it learned from? Not while the
+        text-search frames are still loading, nor before it has learned from both."""
+        z = self._cx_npz(slug)
+        hit = (self.__dict__.get("_cx_cache") or {}).get(slug)
+        return z is not None and "eyes" in z and (self._cx_more(slug) is None or self._cx_clip(load=False) is not None
+                                                  or (hit is not None and hit[0][1] is not None))
+
+    def _cx_pairs(self, idx, clip) -> np.ndarray:
+        """For every main frame, the text-search model's row for the same moment, or -1."""
+        gen = (getattr(idx, "gen", id(idx)), getattr(clip, "gen", id(clip)))
+        hit = self.__dict__.get("_cx_pair")
+        if hit and hit[0] == gen:
+            return hit[1]
+        out = np.full(idx.size, -1, dtype=np.int32)
+        for key, (a, b) in idx._key_rows.items():
+            span = clip._key_rows.get(key)
+            if not span or span[1] <= span[0] or b <= a:
+                continue
+            t, c = idx.times[a:b], clip.times[span[0]:span[1]]
+            j = np.clip(np.searchsorted(c, t), 1, max(1, len(c) - 1)) if len(c) > 1 else np.zeros(b - a, int)
+            if len(c) > 1:
+                j = j - (np.abs(t - c[j - 1]) <= np.abs(c[j] - t))
+            out[a:b] = np.where(np.abs(c[j] - t) <= CLOSE, span[0] + j, -1)
+        self._cx_pair = (gen, out)
+        return out
+
+    def concepts_relearn(self) -> int:
+        """Concepts taught before they could learn from both models (or from another
+        text-search model) learn again from the marks they have. In the background."""
+        clip, n = self._cx_clip_name(), 0
+        for slug in list(self._cx_reg()):
+            z = self._cx_npz(slug)
+            if z is None or ("eyes" in z and str(z["clip"]) == (clip or "")):
+                continue
+            try:
+                self.concept_train(slug)
+                n += 1
+            except Exception:  # noqa: BLE001 — the next mark does it
+                pass
+        return n
 
     def _cx_warm_soon(self) -> None:
         """The Watch pivots score a freshly taught concept shortly after your last
@@ -510,16 +711,25 @@ class ConceptsMixin:
 
     def _cx_probe(self, slug: str):
         """(w, b) for the active model, or None (untrained, or trained on another model)."""
+        z = self._cx_npz(slug)
+        return None if z is None else (z["w"].astype(np.float32), float(z["b"]))
+
+    def _cx_npz(self, slug: str) -> dict | None:
+        """What was learned, for the active model; read again only when it changed."""
         p = self._cx_dir() / f"{slug}.npz"
         import zipfile
 
         try:
-            z = np.load(p)
+            st = p.stat()
+            sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+            hit = self.__dict__.setdefault("_cx_npzs", {}).get(slug)
+            if hit is None or hit[0] != sig:
+                with np.load(p) as f:
+                    hit = (sig, {k: f[k] for k in f.files})
+                self._cx_npzs[slug] = hit
         except (OSError, ValueError, zipfile.BadZipFile):
             return None
-        if str(z["model"]) != self._model_name():
-            return None
-        return z["w"].astype(np.float32), float(z["b"])
+        return hit[1] if str(hit[1]["model"]) == self._model_name() else None
 
     def _cx_frame_probs(self, slug: str) -> np.ndarray | None:
         """P(concept) for every frame of the active index (cached per index build)."""
@@ -527,14 +737,35 @@ class ConceptsMixin:
         if probe is None:
             return None
         idx = self.index(self._model_name())
+        more = self._cx_more(slug)
+        clip = self._cx_clip() if more is not None else None
         cache = self.__dict__.setdefault("_cx_cache", {})
+        gen = (getattr(idx, "gen", id(idx)), None if clip is None else getattr(clip, "gen", id(clip)))
         hit = cache.get(slug)
-        if hit and hit[0] == getattr(idx, 'gen', id(idx)):
-            return hit[1]
+        if hit and (hit[0] == gen or (more is not None and clip is None and hit[0][0] == gen[0])):
+            return hit[1]                                       # (the other model's frames were let go since: still good)
         w, b = probe
-        probs = _sigmoid(idx.dot(w) + b).astype(np.float32)
-        cache[slug] = (getattr(idx, 'gen', id(idx)), probs, None)
+        if clip is None:
+            s = idx.dot(w) + b
+        else:                                                   # frames the other model hasn't seen go by shape alone
+            row = self._cx_pairs(idx, clip)
+            d = clip.dot(more["wd"])
+            q = idx.dot(np.stack([w, more["ws"]], axis=1))
+            s = np.where(row >= 0, q[:, 1] + d[row] + more["b"], q[:, 0] + b)
+        probs = _sigmoid(s).astype(np.float32)
+        cache[slug] = (gen, probs, None)
         return probs
+
+    def _cx_says(self, slug: str, items: list) -> np.ndarray:
+        """P(concept) for a few (key, time) frames, without reading the library."""
+        idx, out = self.index(self._model_name()), []
+        probe, more = self._cx_probe(slug), self._cx_more(slug)
+        D = self._cx_clip_vectors(self._cx_clip_name(), items) if more is not None else [None] * len(items)
+        for (key, t), d in zip(items, D):
+            v = idx.vector_at(key, t)
+            if v is not None and probe is not None:
+                out.append(v @ probe[0] + probe[1] if d is None else v @ more["ws"] + d @ more["wd"] + more["b"])
+        return _sigmoid(np.asarray(out, dtype=np.float32))
 
     def concept_scene_scores(self, name_or_slug: str) -> dict[str, float]:
         """scene_id → how strongly the scene shows the concept (mean of its top 10% frames)."""
@@ -544,6 +775,10 @@ class ConceptsMixin:
         probs = self._cx_frame_probs(slug)
         if probs is None:
             return {}
+        if not self._cx_final(slug) and hasattr(self, "_hl_disk"):      # its other half isn't loaded: the scores kept from when it was
+            kept = self._hl_disk()["concepts"].get(slug)
+            if kept and self._cx_more(slug) is not None:
+                return kept["scores"]
         idx = self.index(self._model_name())
         cache = self.__dict__.setdefault("_cx_cache", {})
         hit = cache.get(slug)
@@ -556,31 +791,42 @@ class ConceptsMixin:
                 continue
             seg = np.sort(probs[a:b])[::-1]
             out[str(sid)] = round(float(seg[: max(1, (b - a) // 10)].mean()), 4)
-        cache[slug] = (hit[0], hit[1], out) if hit else (getattr(idx, 'gen', id(idx)), probs, out)
+        if hit:
+            cache[slug] = (hit[0], hit[1], out)
         return out
 
     def concept_search(self, name_or_slug: str, top_k: int | None = 60, per_scene: int | None = 3):
-        """Frames showing the concept most strongly — the index's own search along
-        the probe's direction, with each score turned into the concept's probability."""
+        """Frames showing the concept most strongly, scored with its probability."""
         from ..search import Hit
 
         slug = self._cx_slug_of(name_or_slug)
-        probe = self._cx_probe(slug)
-        if probe is None:
+        p = self._cx_frame_probs(slug)
+        if p is None:
             raise LookupError("teach this concept first — mark a few yes and no")
-        w, b = probe
-        norm = float(np.linalg.norm(w)) or 1.0
+        idx = self.index(self._model_name())
         # frames you marked "no" never come back as matches (nor anything within 2 s of one)
         nos: dict[str, list[float]] = {}
         for lab in self._cx_store().for_profile(slug):
             if int(lab.label) == 0:
                 nos.setdefault(lab.key, []).append(float(lab.time))
-        want = None if top_k is None else top_k + 4 * sum(len(v) for v in nos.values())
-        hits = self.index(self._model_name()).search(w, top_k=want, per_scene=per_scene)
-        hits = [h for h in hits if not any(abs(h.time - t) <= 2.0 for t in nos.get(h.key, ()))]
-        hits = hits if top_k is None else hits[:top_k]
-        return [Hit(scene_id=h.scene_id, key=h.key, time=h.time, score=float(_sigmoid(h.score * norm + b)))
-                for h in hits]
+        most = (top_k or 60) + 4 * sum(len(v) for v in nos.values())
+        pool = min(idx.size, max(most * 8, most + 50))
+        if not pool:
+            return []
+        rows = np.argpartition(-p, pool - 1)[:pool]
+        hits, per = [], {}
+        for i in rows[np.argsort(-p[rows])]:
+            key, sid, t = idx.keys[i], idx.scene_ids[i], float(idx.times[i])
+            if any(abs(t - x) <= 2.0 for x in nos.get(key, ())):
+                continue
+            if per_scene is not None:
+                if per.get(sid, 0) >= per_scene:
+                    continue
+                per[sid] = per.get(sid, 0) + 1
+            hits.append(Hit(scene_id=sid, key=key, time=t, score=float(p[i])))
+            if top_k is not None and len(hits) >= top_k:
+                break
+        return hits
 
     def concept_board(self, slug: str, top_k: int = 1500, per_scene: int = 3, min_score: float = 0.0):
         """A megaboard's worth of moments for one of your concepts — visual (the

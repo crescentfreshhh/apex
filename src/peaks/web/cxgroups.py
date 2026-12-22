@@ -229,16 +229,11 @@ class ConceptGroupsMixin:
         return None
 
     def _cg_covered(self, idx, found: list[dict]) -> None:
-        probes = [(nm, self._cx_probe(slug)) for slug, nm in self.trained_concepts()]
-        if not probes:
-            return
+        taught = self.trained_concepts()
         for f in found:
-            vs = [v for k, t, _ in f["items"][:8] if (v := idx.vector_at(k, t)) is not None]
-            if not vs:
-                continue
-            V = np.stack(vs)
-            for nm, (w, b) in probes:
-                if float((V @ w + b > 0).mean()) >= COVERED:
+            for slug, nm in taught:
+                p = self._cx_says(slug, [(k, t) for k, t, _ in f["items"][:8]])
+                if len(p) and float((p > 0.5).mean()) >= COVERED:
                     f["why"] = f"looks like “{nm}”, which you already have"
                     f["names"] = [nm]
                     break

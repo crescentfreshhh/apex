@@ -184,7 +184,13 @@ class HighlightsMixin:
                 return None if bank is None else self._hl_hash(slug, probe[0], probe[1], len(bank[1]))
             probe = self._cx_probe(slug)
             isig = self._hl_index_sig(self._model_name())
-            return None if probe is None or isig is None else self._hl_hash(slug, probe[0], probe[1], isig)
+            if probe is None or isig is None:
+                return None
+            more = self._cx_more(slug)                    # it goes by both picture models: both must be loaded
+            if more is None:
+                return self._hl_hash(slug, probe[0], probe[1], isig)
+            csig = None if self._cx_clip() is None else self._hl_index_sig(self._clip_name())
+            return None if csig is None else self._hl_hash(slug, more["ws"], more["wd"], more["b"], isig, csig)
         except Exception:  # noqa: BLE001
             return None
 
@@ -208,6 +214,18 @@ class HighlightsMixin:
         if probe is None or not sids or self._hl_loaded(model) is None:
             return {}
         try:
+            more = self._cx_more(slug)
+            if more is not None:
+                idx, hit = self._hl_loaded(model), (self.__dict__.get("_cx_cache") or {}).get(slug)
+                if hit is not None and len(hit[1]) == idx.size:             # scored already: its strongest frame
+                    out = {}
+                    for s in sids:
+                        a, b = idx._key_rows.get(idx.sid_key.get(str(s)), (0, 0))
+                        if b > a:
+                            out[s] = round(float(idx.times[a + int(np.argmax(hit[1][a:b]))]), 2)
+                    return out
+                if self._cx_clip(load=False) is not None:
+                    return self._hl_rank(self._clip_name(), more["wd"], sids, len(sids))[1]
             return self._hl_rank(model, probe[0], sids, len(sids))[1]
         except Exception:  # noqa: BLE001 — the scene's best moment stands in
             return {}
@@ -246,6 +264,8 @@ class HighlightsMixin:
         def run():
             done = {"concepts": 0, "body": 0}
             try:
+                if self._hl_loaded(self._model_name()) is not None:
+                    self.concepts_relearn()              # those taught before they could see colour
                 for m in (self._model_name(), self._clip_name_safe()):   # the quick search, before the rest
                     if m and self._hl_loaded(m) is not None and self._hl_sketch(m, build=False) is None:
                         self._hl_sketch_build(m, wait=True)
