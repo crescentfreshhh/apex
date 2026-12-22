@@ -890,6 +890,7 @@ async function loadTierNames() {
   try { TIER_NAMES = { ...TIER_NAMES, ...(await api("/api/catalogue/names")) }; } catch {}
   box.innerHTML = TIER_NAME_KEYS.map(([k, hint]) =>
     `<label title="${esc(k)}">${esc(hint)} <input data-k="${k}" value="${esc(TIER_NAMES[k] || "")}" class="tier-name-in" /></label>`).join("");
+  hideRetiredFields();
 }
 $("#btn-tier-names-save")?.addEventListener("click", async () => {
   const names = {};
@@ -915,6 +916,7 @@ async function loadTierTags() {
   const box = $("#tier-tags"); if (!box) return;
   box.innerHTML = TIER_TAG_KEYS.map(([k, hint]) =>
     `<label title="Stash tag for ${esc(k)}">${esc(hint)} <input data-k="${k}" value="${esc(TIER_TAGS[k] || "")}" class="tier-name-in" /></label>`).join("");
+  hideRetiredFields();
 }
 $("#btn-tier-tags-save")?.addEventListener("click", async () => {
   const tags = {};
@@ -937,7 +939,7 @@ $("#btn-tag-sync")?.addEventListener("click", async () => {
     $("#tier-tags-status").textContent = "";
     box.hidden = false;
     if (!d.count) {
-      box.innerHTML = `<div class="backup-diff"><p>Every Légendaire / Exceptionnelle / Merveilleuse scene already carries its one tier tag and is organized, and no scene still carries a retired tier tag. Nothing to do.</p>
+      box.innerHTML = `<div class="backup-diff"><p>Every keeper already carries its one tier tag and is organized, and no scene still carries a retired tier tag. Nothing to do.</p>
         <button class="ghost" id="btn-tag-sync-close">Close</button></div>`;
     } else {
       const rows = d.items.map((r) => `<div class="hist-row"><span class="hist-what" title="${esc(r.path)}">${esc(r.title || r.path)}</span>
@@ -1335,6 +1337,10 @@ function gradeName(g) { return g === "reject" ? "Reject (1★)" : g === NO_LEARN
 // reasons Peaks can't see. Its own button and key (N) everywhere you grade.
 const NO_LEARN = "reject-nl";
 const NO_LEARN_TIP = "Reject (1★) for your own reasons — Peaks won't learn from it: not in grading, performer or studio records, or your taste (N)";
+// a retired tier has no name or tag to set (its inputs stay, so Save keeps their values)
+function hideRetiredFields() {
+  document.querySelectorAll("#tier-names [data-k], #tier-tags [data-k]").forEach((i) => { i.closest("label").hidden = RETIRED.has(i.dataset.k); });
+}
 const gradeKey = (k) => k >= "1" && k <= String(GRADES.length);
 function applyTierState(st) {
   if (!st) return;
@@ -1342,6 +1348,11 @@ function applyTierState(st) {
   RETIRED = new Set(st.retired || []); DRAINING = new Set(st.draining || []);
   const prune = (arr) => { for (let i = arr.length - 1; i >= 0; i--) if (RETIRED.has(Array.isArray(arr[i]) ? arr[i][0] : arr[i])) arr.splice(i, 1); };
   [TIER_ORDER, GRADES, CAT_CHIPS, PF_TIERS, PR_TIERS, RV_GRADES].forEach(prune);
+  // everything that counts grades follows: columns, key hints, the Settings fields
+  document.documentElement.style.setProperty("--grades", GRADES.length);
+  document.documentElement.classList.toggle("g3", GRADES.length === 3);
+  document.querySelectorAll(".gk-n").forEach((el) => { el.textContent = GRADES.length; });
+  hideRetiredFields();
   // the drain view exists only while a tier drains
   const di = CAT_VIEWS.findIndex((v) => v[0] === "drain");
   if (di >= 0 && !DRAINING.size) CAT_VIEWS.splice(di, 1);
@@ -1375,6 +1386,8 @@ function tierBadge(rating100, o, { showUnreviewed = false, vr = false } = {}) {
   const stars = rating100 == null ? "unrated" : Math.round(rating100 / 20) + "★";
   return `<span class="tier tier-${t}" title="${esc(TIER_NAMES[t])} · ${stars}${vr ? "" : ` · O ${o ?? 0}`}">${esc(TIER_NAMES[t])}</span>${vrChip ? " " + vrChip : ""}`;
 }
+// asked first thing: a retired tier must be gone before the first grade buttons are drawn
+const tierReady = Promise.race([api("/api/tiers/state").then(applyTierState).catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
 loadTierNames();   // fetches the saved names + fills the Settings panel
 
 // a performer's graded keepers, best tier first, e.g. "3 Légendaire · 5 Exceptionnelle"
@@ -4768,6 +4781,7 @@ document.addEventListener("click", (e) => {
 });
 
 async function openForYou() {
+  await tierReady;
   if (!profilesLoaded) await loadProfiles();
   tdLoad();                  // today's decisions + the to-do board
   await loadForYou(false);   // the small top-moments strip (changes daily)
@@ -4866,7 +4880,7 @@ function tdShow() {
       <button class="btn sm ghost" id="td-undo" ${td.answered.length ? "" : "disabled"}>Undo <kbd>U</kbd></button>
       <button class="btn sm ghost" id="td-open" title="Open in the Review player">Open in Review</button>
     </div>
-    <div class="td-keys">1–4 grade · Enter accept · 0 keep as is · S skip · U undo · P / click the still: play peaks · Space pause · M sound · ←/→ moments</div>`;
+    <div class="td-keys">1–${GRADES.length} grade · Enter accept · 0 keep as is · S skip · U undo · P / click the still: play peaks · Space pause · M sound · ←/→ moments</div>`;
   $("#td-body").querySelectorAll(".td-grades button").forEach((b) => b.onclick = () => tdAnswer(b.dataset.g));
   if (["promote", "second"].includes(x.job) && x.pred) {
     api(`/api/tiers/explain/${encodeURIComponent(x.scene_id)}`).then((e) => {
@@ -7652,6 +7666,7 @@ async function rvNextQueue() {
   } finally { rv.rolling = false; }
 }
 async function openReview() {
+  await tierReady;
   hlLeave();
   const ing = await ingestInfo();
   const force = rv.forceIngest; rv.forceIngest = false;
@@ -8078,6 +8093,7 @@ async function hlRestoreTrail() {
   return true;
 }
 async function openHighlights() {
+  await tierReady;
   api("/api/highlights/warm", { method: "POST" }).catch(() => {});      // the slow pivots, worked out behind
   hlBuildRails();
   if (rv.source !== "highlights") {
@@ -9211,8 +9227,8 @@ async function loadCrashReport() {
       Run <code>docker inspect -f '{{.State.OOMKilled}} {{.State.ExitCode}}' &lt;peaks&gt;</code> too
       (true / 137 = out of memory · 139 = segfault).</p>
     ${d.trace ? `<pre class="log">${esc(d.trace)}</pre>` : ""}
-    ${(d.last_health || []).length ? `<div class="small muted">Last health readings before it stopped:</div>
-      <pre class="log">${esc(d.last_health.join("\n"))}</pre>` : ""}`;
+    ${(d.last_health || []).length ? `<details class="howto"><summary>Last health readings before it stopped</summary>
+      <pre class="log">${esc(d.last_health.join("\n"))}</pre></details>` : ""}`;
   $("#btn-crash-dismiss").onclick = async () => {
     try { await api("/api/crash-report/dismiss", { method: "POST" }); } catch {}
     card.hidden = true;

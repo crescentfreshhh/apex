@@ -581,16 +581,16 @@ function reshuffle() {
   State.tiles.forEach((t, i) => setTimeout(() => loadApex(t), i * STAGGER_MS));
 }
 
-const STEER = matchMedia("(pointer: coarse)").matches
+const steer = () => matchMedia("(pointer: coarse)").matches
   ? "tap a tile to enlarge · long-press to grade, save or explore"
-  : "right-click, or hover + 1–4 grade · ↑/↓ taste · S save · ⌫ back · U undo";
+  : "right-click, or hover + 1–" + MB_GRADES.length + " grade · ↑/↓ taste · S save · ⌫ back · U undo";
 function updateStatus() {
   const pivot = State.pivot ? `${State.pivot} · ` : "";
   if (State.pivot) {   // a "more like this"/performer pivot — show ITS count, not For You coverage
     // the label already carries any ≥NN% floor; only add the "widens/tightens" hint
     // where the floor actually applies (moment pivot or a floor-aware pivot).
     const hint = (State.pivotSeed || State.pivotApplyFloor) ? " · floor widens/tightens" : "";
-    setStatus(`${pivot}${State.apexes.length} moments · ${State.tiles.length} tiles${hint} · ${STEER}`);
+    setStatus(`${pivot}${State.apexes.length} moments · ${State.tiles.length} tiles${hint} · ${steer()}`);
     return;
   }
   if ((State.source === "foryou" || (State.source === "shuffle" && fyMinScore > 0)) && fyTotals) {
@@ -600,13 +600,13 @@ function updateStatus() {
       : fyTotals.scored_by === "centroid" ? "taste centroid (no trained model yet)" : "your taste";
     const floor = fyMinScore > 0 ? ` · ${floorLabel()}` : "";
     setStatus(`${pivot}Scored by ${by}${floor} · ≈${fmtN(fyTotals.scenes)} scenes / ${fmtN(fyTotals.moments)} moments match`
-      + ` · ${State.apexes.length} loaded · ${State.tiles.length} tiles · ${STEER}`);
+      + ` · ${State.apexes.length} loaded · ${State.tiles.length} tiles · ${steer()}`);
     return;
   }
   const label = State.shuffle
     ? `shuffle · ${(State.pool || []).length} scenes`
     : `${State.apexes.length} ${State.searchMode ? "moments" : "saved moments"}`;
-  setStatus(`${pivot}${label} · ${State.tiles.length} tiles · ${STEER}`);
+  setStatus(`${pivot}${label} · ${State.tiles.length} tiles · ${steer()}`);
 }
 function fmtN(n) { return (n ?? 0).toLocaleString(); }
 

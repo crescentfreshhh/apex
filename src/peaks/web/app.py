@@ -65,7 +65,7 @@ _LOGIN_HTML = """<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
   label input{width:auto;margin:0}
 </style></head><body>
 <form id="f" autocomplete="on">
-  <div class="brand">Peaks</div><div class="sub">sign in</div>
+  <svg width=64 height=64 viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="pka" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#d23c78"/><stop offset="1" stop-color="#7a1b45"/></linearGradient><linearGradient id="pkb" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ff9ab5"/><stop offset="1" stop-color="#ff5c8a"/></linearGradient><clipPath id="pkc"><path d="M2 55C14 55 14 23 24 23S34 55 46 55Z"/></clipPath></defs><path d="M2 55C14 55 14 23 24 23S34 55 46 55Z" fill="url(#pka)"/><path d="M18 55C30 55 30 9 40 9S50 55 62 55Z" fill="url(#pkb)"/><path d="M18 55C30 55 30 9 40 9S50 55 62 55Z" fill="#ffe1e9" clip-path="url(#pkc)"/></svg><div class="brand">Peaks</div><div class="sub">sign in</div>
   <input id="pw" type="password" placeholder="Password" autofocus autocomplete="current-password">
   <label><input id="rm" type="checkbox" checked> Keep me signed in on this device</label>
   <button type="submit">Unlock</button>

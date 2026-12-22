@@ -20,7 +20,7 @@
   <div id="amb" class="amb" aria-hidden="true" hidden><canvas id="amb-soft" width="96" height="54"></canvas><img id="amb-still" alt="" /><canvas id="amb-glow" width="96" height="54"></canvas></div>
   <!-- RAIL: five areas; each area's pages are the tabs in the top bar -->
   <aside class="side" id="side">
-    <div class="brand" title="Peaks"><i>▲</i><span>Peaks</span></div>
+    <div class="brand" title="Peaks"><i><svg viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="pka" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#d23c78"/><stop offset="1" stop-color="#7a1b45"/></linearGradient><linearGradient id="pkb" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ff9ab5"/><stop offset="1" stop-color="#ff5c8a"/></linearGradient><clipPath id="pkc"><path d="M2 55C14 55 14 23 24 23S34 55 46 55Z"/></clipPath></defs><path d="M2 55C14 55 14 23 24 23S34 55 46 55Z" fill="url(#pka)"/><path d="M18 55C30 55 30 9 40 9S50 55 62 55Z" fill="url(#pkb)"/><path d="M18 55C30 55 30 9 40 9S50 55 62 55Z" fill="#ffe1e9" clip-path="url(#pkc)"/></svg></i><span>Peaks</span></div>
     <nav class="areas" id="areas">
       <button class="area" data-area="watch" title="Watch — For You, Highlights &amp; Radio, Megaboard"><span class="ic">▶</span><span class="lb">Watch</span><span class="ab" hidden></span></button>
       <button class="area" data-area="library" title="Library — Search, Catalogue, Performers, Studios"><span class="ic">📚</span><span class="lb">Library</span><span class="ab" hidden></span></button>
@@ -402,7 +402,7 @@
         <div class="rv-settle" id="rv-settle" hidden></div>
         <div class="rv-grades" id="rv-grades"></div>
         <div class="crit rv-crit" id="rv-crit"></div>
-        <div class="kbdrow"><span><kbd>1</kbd>–<kbd>4</kbd> grade</span><span><kbd>N</kbd> reject, don't learn</span><span><kbd>J</kbd>/<kbd>K</kbd> next / previous scene</span>
+        <div class="kbdrow"><span><kbd>1</kbd>–<kbd class="gk-n">4</kbd> grade</span><span><kbd>N</kbd> reject, don't learn</span><span><kbd>J</kbd>/<kbd>K</kbd> next / previous scene</span>
           <span><kbd>←</kbd>/<kbd>→</kbd> jump between peaks</span><span><kbd>Space</kbd> play</span><span><kbd>M</kbd> sound</span><span><kbd>Z</kbd> undo</span><span><kbd>T</kbd> theater</span><span><kbd>F</kbd> fullscreen</span></div>
       </div>
       <div class="rv-side">
@@ -433,7 +433,7 @@
     <div class="head"><h1>Upgrades</h1><span id="upg-status" class="sub2"></span><span class="grow"></span>
       <button id="btn-upg-run" class="btn ghost" title="Search Prowlarr for the next Wanted scenes now">⌕ Search now</button>
       <button class="btn ghost" data-go="dashboard" data-sec="upgrades">⚙ Settings</button></div>
-    <p class="faint small">Keepers whose copy isn't good enough — picture below Good, an upscale, or under 4K. Peaks searches Prowlarr for healthy releases that are this scene and beat your copy; nothing downloads until you press <b>Grab</b>. The new copy comes in through your seedbox pull, and Duplicates lets you compare and keep the better one.</p>
+    <details class="howto"><summary>How upgrades work</summary><p>Keepers whose copy isn't good enough — picture below Good, an upscale, or under 4K. Peaks searches Prowlarr for healthy releases that are this scene and beat your copy; nothing downloads until you press <b>Grab</b>. The new copy comes in through your seedbox pull, and Duplicates lets you compare and keep the better one.</p></details>
     <div class="seg" id="upg-tabs">
       <button data-t="found" class="on">Found <span class="n" id="upg-n-found"></span></button>
       <button data-t="wanted">Wanted <span class="n" id="upg-n-wanted"></span></button>
@@ -457,8 +457,8 @@
         <button id="btn-dupe-scan" class="btn pri">Find duplicates</button>
         <label class="check" title="Off: copies are only removed from Stash; the files stay on disk"><input type="checkbox" id="dupe-files" checked /> Delete the video files too</label>
         <button id="btn-dupe-all" class="btn ghost" title="Queue every group with its ★ Recommended copy kept">Keep recommended in every group</button>
-        <span class="faint small">Recommended = the best picture by your learned bar once every copy is measured (scores within 5 are a tie), else most pixels (8K VR beats 4K) → bitrate → size. ▶ plays a copy; ⧉ Compare copies plays them together at the same moment. "Keep this" queues at once — deletions run in the background; the kept copy takes the group's highest tier first.</span>
       </div>
+      <details class="howto"><summary>How the recommended copy is chosen</summary><p>Recommended = the best picture by your learned bar once every copy is measured (scores within 5 are a tie), else most pixels (8K VR beats 4K) → bitrate → size. ▶ plays a copy; ⧉ Compare copies plays them together at the same moment. "Keep this" queues at once — deletions run in the background; the kept copy takes the group's highest tier first.</p></details>
       <div id="dupe-queue" class="dupe-queue" hidden></div>
       <div id="dupe-list" class="dupe-list"></div>
     </div>
@@ -740,7 +740,7 @@
           <div class="field"><div class="l"><b>Rejects</b><span>1★</span></div><div class="muted">Rating only — tags and organized are left alone.</div></div>
           <div class="field"><div class="l"><b>Saved moments</b><span>your picks → your top tier</span></div>
             <div><label class="check"><input type="checkbox" id="cur-auto-leg" /> Saving a moment makes its scene Légendaire</label>
-              <div class="muted small">Applies to Unreviewed, Merveilleuse, Exceptionnelle and anomaly scenes (never a 1★). Logged in Activity, undoable there. Scenes you saved from before this was on: Catalogue → “Saved → Légendaire”.</div>
+              <div class="muted small">Applies to any scene below Légendaire (never a 1★). Logged in Activity, undoable there. Scenes you saved from before this was on: Catalogue → “Saved → Légendaire”.</div>
               <span id="cur-status" class="dim"></span></div></div>
           <div class="field"><div class="l"><b>Daily decisions</b><span>For You's set for the day</span></div>
             <div class="row"><input id="cur-goal" type="number" min="1" max="500" class="num-md" value="20" />
