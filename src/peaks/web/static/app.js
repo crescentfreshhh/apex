@@ -268,6 +268,7 @@ function showView(name) {
   if (name !== "highlights" && typeof hlCancelPictures === "function") { hlCancelPictures(); hlLeave(); }
   document.querySelectorAll(".view").forEach((x) => x.classList.toggle("active", x.id === sec));
   $("#review")?.classList.toggle("hl", name === "highlights");
+  ambShow(name);
   if (name !== "lab" && typeof sxStop === "function") sxStop();
   pauseHiddenMedia();
   const smart = $("#side-smart"); if (smart) smart.hidden = !["catalogue", "review"].includes(name);
@@ -1751,7 +1752,7 @@ async function renderHeat(hit) {
 function wireViewerTransport(v) {
   const play = $("#viewer-play"), seek = $("#viewer-seek"), time = $("#viewer-time");
   play.onclick = () => { if (v.paused) v.play().catch(() => {}); else v.pause(); };
-  v.onplay = () => (play.textContent = "❚❚");
+  v.onplay = () => (play.textContent = "⏸");
   v.onpause = () => (play.textContent = "▶");
   // volume: restore the last-used level, and reflect mute state in the icon
   const vol = $("#viewer-vol"), muteBtn = $("#viewer-mute");
@@ -3460,7 +3461,7 @@ function picSetPlaying(on) {
   pic.playing = on;
   for (const v of picVideos()) { if (on) v.play().catch(() => {}); else v.pause(); }
   const both = pic.mode === "one" ? "" : " both";
-  const b = $("#pic-play"); if (b) b.textContent = on ? `❚❚ Pause${both}` : `▶ Play${both}`;
+  const b = $("#pic-play"); if (b) b.textContent = on ? `⏸ Pause${both}` : `▶ Play${both}`;
 }
 async function loadPicPair() {
   const box = $("#pic-pair"); if (!box) return;
@@ -3550,7 +3551,7 @@ function loadPic() {
   document.querySelector("#pic-panel .pic-controls").hidden = one;
   $("#pic-rate").hidden = !one;
   document.querySelectorAll("#pic-mode [data-mode]").forEach((x) => x.classList.toggle("on", x.dataset.mode === pic.mode));
-  $("#pic-play").textContent = one ? "❚❚ Pause" : "❚❚ Pause both";
+  $("#pic-play").textContent = one ? "⏸ Pause" : "⏸ Pause both";
   $("#pic-pair").classList.toggle("solo", one);
   const note = $("#pic-two-note"); if (note) note.hidden = one;
   return one ? loadPicOne() : loadPicPair();
@@ -4828,10 +4829,13 @@ function tdProgress() {
   el.textContent = p.done >= p.goal ? `${p.done} today — goal met 🎉` : `${p.done} of ${p.goal} today`;
   bar.style.width = Math.min(100, 100 * p.done / Math.max(1, p.goal)) + "%";
 }
+// something is on in the player itself: the picture behind the page steps back
+function tdPicture(on) { document.body.classList.toggle("td-playing", on); $(".td-player")?.classList.toggle("playing", on); }
 function tdStopVideo() {
   clearInterval(td.hop); td.hop = null;
   const v = $("#td-video"); v.pause(); v.removeAttribute("src"); v.load();
   v.hidden = true; v.dataset.sid = ""; $("#td-spin").hidden = true;
+  tdPicture(false);
 }
 function tdShow() {
   tdProgress();
@@ -4854,7 +4858,7 @@ function tdShow() {
     <div class="dim small">${esc(sub)}${x.duration ? " · " + fmt(x.duration) : ""}${x.size ? " · " + fmtBytes(x.size) : ""}</div>
     <div class="td-q">${esc(TD_QUESTION[x.job] || "What tier is it?")}</div>
     <div class="td-why">${why}</div>
-    <div class="td-grades">${RV_GRADES.map(([g], k) => `<button data-g="${g}" class="g-${g} ${g === x.pick ? "sug" : ""} ${g === cur ? "cur" : ""}" title="${esc(gradeName(g))} (${k + 1})"><b>${k + 1}</b>${esc(TD_SHORT[g])}</button>`).join("")}<button data-g="${NO_LEARN}" class="g-reject g-nl" title="${esc(NO_LEARN_TIP)}"><b>N</b>Rej ⊘</button></div>
+    <div class="td-grades">${RV_GRADES.map(([g], k) => `<button data-g="${g}" class="g-${g} ${g === x.pick ? "sug" : ""} ${g === cur ? "cur" : ""}" title="${esc(gradeName(g))} (${k + 1})"><b>${k + 1}</b>${esc(TD_SHORT[g])}</button>`).join("")}<button data-g="${NO_LEARN}" class="g-reject g-nl" title="${esc(NO_LEARN_TIP)}"><b>N</b>Reject, don't learn</button></div>
     <div class="td-actions">
       ${x.pick ? `<button class="btn pri sm" id="td-accept">✓ ${esc(gradeName(x.pick))} <kbd>Enter</kbd></button>` : ""}
       ${TD_KEEPABLE.has(x.job) ? `<button class="btn sm" id="td-keep" title="It's right where it is — don't suggest it again unless something new happens">Keep as ${esc(gradeName(cur))} <kbd>0</kbd></button>` : ""}
@@ -4879,6 +4883,48 @@ function tdShow() {
   $("#td-open").onclick = () => openCatWith({ q: x.title || "" });
   tdPlay(x);
 }
+// --- the scene behind the page (Watch) ----------------------------------------------------
+// For You: the still already on screen, large, behind the cards; it dims while the video plays.
+// Highlights: a soft glow, one tiny frame copied from the player per scene — nothing is
+// downloaded for it and nothing is blurred live over a playing video.
+function ambShow(view) {
+  const a = $("#amb"); if (!a) return;
+  a.dataset.view = view; a.hidden = !["foryou", "highlights"].includes(view);
+  document.body.classList.toggle("on-amb", !a.hidden);
+  ambScroll();
+}
+function ambStill(img) {
+  if (!img || !matchMedia("(min-width: 901px)").matches) return;      // phones keep the still in the player
+  const tok = ambStill.tok = (ambStill.tok || 0) + 1, a = $("#amb");
+  const put = (pic) => { const el = $("#amb-still"); if (el) el.src = pic.currentSrc || pic.src; ambBlur($("#amb-soft"), pic); a?.classList.add("ready"); };
+  const small = () => {
+    if (tok !== ambStill.tok) return;
+    put(img);
+    if (!img.src.includes("/api/frame?")) return;                      // a cover is full size already
+    const big = new Image();                                           // the same frame, sharp (kept on disk once made)
+    big.onload = () => { if (tok === ambStill.tok) put(big); };
+    big.src = img.src + "&size=1280";
+  };
+  a?.classList.remove("ready");
+  if (img.complete && img.naturalWidth) small(); else img.addEventListener("load", small, { once: true });
+}
+// the blur is painted into a tiny canvas once, and the browser only stretches it — a live
+// CSS blur here was redone for every frame of the video and made it stutter
+function ambBlur(c, src) {
+  if (!c) return;
+  const x = c.getContext("2d");
+  try { x.filter = "blur(5px) saturate(1.2)"; x.drawImage(src, -6, -4, c.width + 12, c.height + 8); } catch { /* no frame yet */ }
+}
+function ambScroll() {
+  const a = $("#amb"), c = $("#content"); if (!a || !c || a.hidden) return;
+  a.style.transform = a.dataset.view === "foryou" ? `translateY(${-c.scrollTop}px)` : "";
+}
+$("#content")?.addEventListener("scroll", ambScroll, { passive: true });
+function ambGlow() {
+  const v = $("#rv-v"), c = $("#amb-glow"); if (!v || !c || !v.videoWidth || !hlShowing()) return;
+  ambBlur(c, v);
+}
+for (const ev of ["seeked", "playing"]) $("#rv-v")?.addEventListener(ev, ambGlow);
 // a still of the scene first (its best moment); click it — or a moment, or P —
 // to play its peak moments, best first, hopping every 12 s (muted until M)
 function tdPlay(x) {
@@ -4895,6 +4941,7 @@ function tdPlay(x) {
     <div class="td-play"><span>▶</span>Play its peak moments</div>
     ${ms.length > 1 ? `<div class="td-thumbs">${ms.map((m, i) => `<img data-i="${i}" src="${m.thumb}" title="${fmt(m.t)}" alt="" onerror="this.remove()" />`).join("")}</div>` : ""}`;
   st.onclick = (e) => { const t = e.target.closest(".td-thumbs img"); tdStart(t ? +t.dataset.i : 0); };
+  ambStill(st.querySelector(".td-still-img"));
   $("#td-dots").innerHTML = "";
 }
 function tdStart(i = 0) {
@@ -4903,6 +4950,7 @@ function tdStart(i = 0) {
   $("#td-still").hidden = true;
   const v = $("#td-video");
   v.hidden = false; v.poster = td.still || "";
+  tdPicture(true);
   v.dataset.vr = x.vr ? "1" : x.vr === false ? "0" : "";
   $("#td-dots").innerHTML = td.moments.length > 1 ? td.moments.map((_, k) => `<i data-i="${k}" class="${k === td.mi ? "on" : ""}"></i>`).join("") : "";
   $("#td-dots").querySelectorAll("i").forEach((d) => d.onclick = () => tdJump(+d.dataset.i - td.mi));
@@ -4992,6 +5040,7 @@ async function tdShowTeach() {
   $("#td-still").hidden = true;
   const t = $("#td-teach"); t.hidden = false;
   t.innerHTML = `<img src="${td.teach.thumb}" alt="" />`;
+  tdPicture(true);
   $("#td-dots").innerHTML = "";
   $("#td-body").innerHTML = `<div class="td-q">Quick one: is this your kind of moment?</div>
     <div class="td-why"><span>Peaks is least sure about moments like this — one tap teaches it.</span>
@@ -5885,7 +5934,7 @@ function cfChipText(k, i) {
   switch (k) {
     case "performers": return `♀ ${f.performers[i].name}`;
     case "performer": return `♀ ${f.performer}`;
-    case "studios": return `▣ ${f.studios[i]}`;
+    case "studios": return `🏢 ${f.studios[i]}`;
     case "tags": return `# ${f.tags[i]}`;
     case "tagsNot": return `without # ${f.tagsNot[i]}`;
     case "vr": return f.vr === "vr" ? "VR" : "Flat (not VR)";
@@ -6042,7 +6091,7 @@ async function loadCatSuggest() {
   if (seq !== csg.seq) return;
   const items = [
     ...d.performers.map((x) => ({ kind: "performers", x, html: `${perfMiniPic(x)}<span>${esc(x.name)}${x.alias ? ` <span class="faint small">aka ${esc(x.alias)}</span>` : ""}</span><span class="faint small">${x.n} scenes</span>` })),
-    ...d.studios.map((x) => ({ kind: "studios", x, html: `<span class="sg-ic">▣</span><span>${esc(x.name)}</span><span class="faint small">${x.n} scenes</span>` })),
+    ...d.studios.map((x) => ({ kind: "studios", x, html: `<span class="sg-ic">🏢</span><span>${esc(x.name)}</span><span class="faint small">${x.n} scenes</span>` })),
     ...d.tags.map((x) => ({ kind: "tags", x, html: `<span class="sg-ic">#</span><span>${esc(x.name)}</span><span class="faint small">${x.n} scenes</span>` })),
     ...d.scenes.map((x) => ({ kind: "scene", x, html: `<span class="sg-ic">▶</span><span>${esc(x.title)} <span class="faint small">${esc([x.studio, (x.performers || []).join(", ")].filter(Boolean).join(" · "))}</span></span>${tierChip(x.tier)}` })),
   ];
@@ -6947,7 +6996,7 @@ function dcmpSeek(t) {
 function dcmpPlay(on) {
   dcmp.playing = on;
   for (const v of dcmpVideos()) { if (on) v.play().catch(() => {}); else v.pause(); }
-  const b = $("#dcmp-play"); if (b) b.textContent = on ? "❚❚ Pause all" : "▶ Play all";
+  const b = $("#dcmp-play"); if (b) b.textContent = on ? "⏸ Pause all" : "▶ Play all";
 }
 function dcmpSound() {
   document.querySelectorAll("#dupe-cmp .dcmp-side").forEach((el) => {
@@ -6989,7 +7038,7 @@ function openDupeCompare(g) {
   box.id = "dupe-cmp"; box.className = "dcmp";
   box.innerHTML = `<div class="dcmp-bar"><b>${esc(g.scenes[0].title || "Compare copies")}</b>
       <span class="dim small">${g.scenes.length} copies · same moment in each${g.keep_why ? " · Peaks: " + esc(g.keep_why) : ""}</span><span class="grow"></span>
-      <button class="btn sm" id="dcmp-play">❚❚ Pause all</button>
+      <button class="btn sm" id="dcmp-play">⏸ Pause all</button>
       <button class="btn sm ghost" id="dcmp-spot" title="Another spot (N)">↻ Another spot</button>
       <input type="range" id="dcmp-scrub" min="0" max="1000" value="0" title="Where in the scene" />
       <button class="btn sm ghost" id="dcmp-close" title="Close (Esc)">✕</button></div>
@@ -7476,7 +7525,7 @@ function renderCmdk() {
     items.push({ text: `Filter catalogue by “${q}”`, kind: "search", run: () => { go("catalogue"); $("#cat-q").value = q; openCatalogue(); } });
   }
   cmdk.items = items.slice(0, 16); cmdk.idx = 0;
-  const icon = { page: "→", run: "▸", tier: "●", search: "⌕", scene: "▶", perf: "♀", studio: "▣" };
+  const icon = { page: "→", run: "▸", tier: "●", search: "⌕", scene: "▶", perf: "♀", studio: "🏢" };
   const verb = { page: "Go to", run: "Run", tier: "Filter", scene: "Play", perf: "Performer", studio: "Studio" };
   $("#cmdk-list").innerHTML = cmdk.items.map((it, i) =>
     `<div class="cmdk-it ${i === cmdk.idx ? "on" : ""}" data-i="${i}"><span class="ci">${icon[it.kind]}</span>${esc(it.text)}<span class="ck">${verb[it.kind] || "Search"}</span></div>`).join("")

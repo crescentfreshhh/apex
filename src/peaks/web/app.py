@@ -44,10 +44,10 @@ STATIC_DIR = Path(__file__).parent / "static"
 _LOGIN_HTML = """<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Peaks — sign in</title><link rel="icon" href="/static/icons/icon-192.png">
-<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#0b0b0d">
+<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#070709">
 <style>
-  :root{--bg:#0b0b0d;--panel:#141417;--panel2:#1b1b20;--fg:#e8e8ea;--dim:#8a8a92;
-    --line:#2a2a30;--accent:#c8a24a;--bad:#e0604d}
+  :root{--bg:#070709;--panel:#131316;--panel2:#1c1c21;--fg:#f6f5f7;--dim:#a3a2ad;
+    --line:#26262d;--accent:#ff6f96;--bad:#e0604d}
   *{box-sizing:border-box}html,body{height:100%}
   body{margin:0;background:var(--bg);color:var(--fg);display:flex;align-items:center;
     justify-content:center;font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
@@ -57,7 +57,7 @@ _LOGIN_HTML = """<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
   .sub{color:var(--dim);margin-bottom:20px;font-size:13px}
   input{width:100%;background:var(--panel2);color:var(--fg);border:1px solid var(--line);
     border-radius:8px;padding:11px 12px;font-size:15px;margin-bottom:12px}
-  button{width:100%;background:var(--accent);color:#1a1400;border:none;border-radius:8px;
+  button{width:100%;background:var(--accent);color:#2a0612;border:none;border-radius:999px;
     padding:11px;font-size:15px;font-weight:600;cursor:pointer}
   button:hover{filter:brightness(1.06)}
   #err{color:var(--bad);font-size:13px;min-height:18px;margin-top:10px}
@@ -3473,7 +3473,7 @@ def create_app(cfg=None):
         return JSONResponse({
             "name": "Peaks", "short_name": "Peaks", "id": "/", "start_url": "/", "scope": "/",
             "display": "standalone", "orientation": "any",
-            "background_color": "#0b0b0d", "theme_color": "#0b0b0d",
+            "background_color": "#070709", "theme_color": "#070709",
             "description": "Your Stash library: review, watch, find.",
             "icons": [
                 {"src": icon + "icon-192.png", "sizes": "192x192", "type": "image/png"},

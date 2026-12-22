@@ -5,22 +5,26 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Peaks</title>
   <link rel="manifest" href="/manifest.webmanifest" />
-  <meta name="theme-color" content="#0b0b0d" />
+  <meta name="theme-color" content="#070709" />
   <meta name="mobile-web-app-capable" content="yes" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <link rel="icon" type="image/svg+xml" href="/static/peaks.svg" />
+  <link rel="preload" href="/static/fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/static/fonts/peaks-icons.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/static/style.css" />
   <link rel="stylesheet" href="/static/ui.css" />
 </head>
 <body>
 <div class="app">
+  <!-- the scene behind the page (Watch): a still, never the live video -->
+  <div id="amb" class="amb" aria-hidden="true" hidden><canvas id="amb-soft" width="96" height="54"></canvas><img id="amb-still" alt="" /><canvas id="amb-glow" width="96" height="54"></canvas></div>
   <!-- RAIL: five areas; each area's pages are the tabs in the top bar -->
   <aside class="side" id="side">
     <div class="brand" title="Peaks"><i>▲</i><span>Peaks</span></div>
     <nav class="areas" id="areas">
-      <button class="area" data-area="watch" title="Watch — For You, Highlights &amp; Radio, Megaboard"><span class="ic">◉</span><span class="lb">Watch</span><span class="ab" hidden></span></button>
-      <button class="area" data-area="library" title="Library — Search, Catalogue, Performers, Studios"><span class="ic">☰</span><span class="lb">Library</span><span class="ab" hidden></span></button>
-      <button class="area" data-area="curate" title="Curate — Review queue, Performer review, Duplicates, Floor, Upgrades"><span class="ic">▶</span><span class="lb">Curate</span><span class="ab" hidden></span></button>
+      <button class="area" data-area="watch" title="Watch — For You, Highlights &amp; Radio, Megaboard"><span class="ic">▶</span><span class="lb">Watch</span><span class="ab" hidden></span></button>
+      <button class="area" data-area="library" title="Library — Search, Catalogue, Performers, Studios"><span class="ic">📚</span><span class="lb">Library</span><span class="ab" hidden></span></button>
+      <button class="area" data-area="curate" title="Curate — Review queue, Performer review, Duplicates, Floor, Upgrades"><span class="ic">☑</span><span class="lb">Curate</span><span class="ab" hidden></span></button>
       <button class="area" data-area="understand" title="Understand — Insights, Taste, Lab"><span class="ic">✦</span><span class="lb">Understand</span><span class="ab" hidden></span></button>
       <button class="area" data-area="system" title="System — Activity, Seedbox, Settings"><span class="ic">⚙</span><span class="lb">System</span><span class="ab" hidden></span></button>
     </nav>
@@ -38,11 +42,11 @@
         <button class="nav tab" data-area="library" data-view="explore"><span class="ic">⌕</span>Search</button>
         <button class="nav tab" data-area="library" data-view="catalogue"><span class="ic">☰</span>Catalogue<span class="ct" id="nav-ct-cat"></span></button>
         <button class="nav tab" data-area="library" data-view="performers"><span class="ic">♛</span>Performers</button>
-        <button class="nav tab" data-area="library" data-view="studios"><span class="ic">▣</span>Studios</button>
+        <button class="nav tab" data-area="library" data-view="studios"><span class="ic">🏢</span>Studios</button>
         <button class="nav tab" data-area="curate" data-view="review"><span class="ic">▶</span>Review queue<span class="ct alert" id="nav-ct-review"></span></button>
         <button class="nav tab" data-area="curate" data-view="perfreview"><span class="ic">♀</span>Performer review</button>
         <button class="nav tab" data-area="curate" data-view="dupes"><span class="ic">⧉</span>Duplicates<span class="ct hot alert" id="nav-ct-dupes" hidden></span></button>
-        <button class="nav tab" data-area="curate" data-view="floor"><span class="ic">▦</span>Floor<span class="ct hot alert" id="nav-ct-floor" hidden></span></button>
+        <button class="nav tab" data-area="curate" data-view="floor"><span class="ic">🏭</span>Floor<span class="ct hot alert" id="nav-ct-floor" hidden></span></button>
         <button class="nav tab" data-area="curate" data-view="upgrades"><span class="ic">⬆</span>Upgrades<span class="ct hot alert" id="nav-ct-upg" hidden></span></button>
         <button class="subact" id="btn-del-rejects" data-area="curate" hidden title="Delete every scene rated 1★ (Reject) — shows what goes and asks you to confirm first">🗑 Delete rejects<span class="ct" id="nav-ct-rej"></span></button>
         <button class="nav tab" data-area="understand" data-view="statistics"><span class="ic">◔</span>Insights</button>
@@ -128,7 +132,7 @@
       <div class="seg pic-mode" id="pic-mode"><span class="on" data-mode="pair">Compare two</span><span data-mode="one">Rate one</span></div>
       <p class="cap" id="pic-cap"></p>
       <div class="row pic-transport">
-        <button class="btn sm" id="pic-play">❚❚ Pause both</button>
+        <button class="btn sm" id="pic-play">⏸ Pause both</button>
         <button class="btn sm ghost" id="pic-spot" title="Both jump to another point in their scene (N)">⤳ Another spot</button>
         <button class="btn sm ghost" id="pic-sound" title="Sound for the side you're on (M)">🔇 Sound off</button>
         <span class="faint small" id="pic-two-note">two videos stream at once — on mobile data that's a lot at 4K</span>
@@ -973,7 +977,7 @@
       <div class="viewer-video"><video id="viewer-v" playsinline></video></div>
       <div class="viewer-transport">
         <button id="viewer-prev" class="vbtn" title="Previous result (←)">⏮</button>
-        <button id="viewer-play" class="vbtn" title="Play / pause (space, or click the video)">❚❚</button>
+        <button id="viewer-play" class="vbtn" title="Play / pause (space, or click the video)">⏸</button>
         <button id="viewer-next" class="vbtn" title="Next result (→)">⏭</button>
         <button id="viewer-mute" class="vbtn" title="Mute / unmute (m)">🔊</button>
         <input id="viewer-vol" class="viewer-vol" type="range" min="0" max="1" step="0.05" value="1" title="Volume" />

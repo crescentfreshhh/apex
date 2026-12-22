@@ -3,8 +3,9 @@
 // always fresh from Peaks when reachable, the last copy when not, so the app
 // opens and says why instead of Chrome's dinosaur. It never touches the API,
 // video streams (those come from Stash) or the megaboard's media.
-const CACHE = "peaks-shell-v3";
+const CACHE = "peaks-shell-v4";
 const SHELL = ["/", "/static/app.js", "/static/floor/engine.js", "/static/floor/audio.js", "/static/floor/world.js", "/static/words.js", "/static/style.css", "/static/ui.css",
+  "/static/fonts/inter.woff2", "/static/fonts/inter-ext.woff2", "/static/fonts/peaks-icons.woff2", "/static/fonts/peaks-icons-fill.woff2",
   "/static/peaks.svg", "/static/icons/icon-192.png", "/megaboard/", "/megaboard/megaboard.js",
   "/megaboard/megaboard.css"];
 
@@ -22,9 +23,9 @@ self.addEventListener("activate", (e) => {
 const OFFLINE = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Peaks — offline</title>
 <style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
-background:#0b0b0d;color:#ececf1;font:15px/1.5 system-ui,sans-serif;text-align:center;padding:24px}
-b{color:#d4ae55;font-size:24px}button{margin-top:18px;background:#d4ae55;color:#1b1505;border:0;
-border-radius:9px;padding:11px 22px;font:inherit;font-weight:600}</style></head><body><div>
+background:#070709;color:#f6f5f7;font:15px/1.5 system-ui,sans-serif;text-align:center;padding:24px}
+b{color:#ff6f96;font-size:24px}button{margin-top:18px;background:#ff6f96;color:#2a0612;border:0;
+border-radius:999px;padding:11px 22px;font:inherit;font-weight:600}</style></head><body><div>
 <b>Peaks</b><p>Peaks isn't reachable right now.<br>Are you on your home Wi-Fi or Tailscale?</p>
 <button onclick="location.reload()">Try again</button></div></body></html>`;
 

@@ -421,7 +421,7 @@ function buildBigUI(tile) {
   const controls = document.createElement("div");
   controls.className = "mb-controls";
   controls.innerHTML = `
-    <button class="mb-play" title="play / pause">❚❚</button>
+    <button class="mb-play" title="play / pause">⏸</button>
     <div class="mb-seekwrap"><input class="mb-seek" type="range" min="0" max="1000" value="0" />
       <div class="mb-ticks"></div></div>
     <span class="mb-time dim">0:00 / 0:00</span>
@@ -435,7 +435,7 @@ function buildBigUI(tile) {
   controls.querySelector(".mb-play").addEventListener("click", () => {
     if (v.paused) v.play().catch(() => {}); else v.pause();
   });
-  v.addEventListener("play", () => (controls.querySelector(".mb-play").textContent = "❚❚"));
+  v.addEventListener("play", () => (controls.querySelector(".mb-play").textContent = "⏸"));
   v.addEventListener("pause", () => (controls.querySelector(".mb-play").textContent = "▶"));
   const mute = controls.querySelector(".mb-mute");
   mute.addEventListener("click", () => { State.muted = !State.muted; persistAudio(); applyAudio(); mute.textContent = State.muted ? "🔇" : "🔊"; });

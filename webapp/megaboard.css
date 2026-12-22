@@ -1,9 +1,19 @@
+/* bundled fonts (licences beside them): Inter, and a small icon font that draws the symbols
+   Peaks uses in one line style, so labels stay plain text and every page matches */
+@font-face { font-family: "Inter Peaks"; src: url("/static/fonts/inter.woff2") format("woff2"); font-weight: 100 900; font-display: swap;
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-2038,U+203B-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+@font-face { font-family: "Inter Peaks"; src: url("/static/fonts/inter-ext.woff2") format("woff2"); font-weight: 100 900; font-display: swap;
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+1E00-1E9F,U+1EF2-1EFF; }
+@font-face { font-family: "Peaks Icons"; src: url("/static/fonts/peaks-icons.woff2") format("woff2"); font-weight: 100 900; font-display: block;
+  unicode-range: U+2039,U+203A,U+21BA,U+21BB,U+21E3,U+2298,U+22EE,U+22EF,U+2315,U+23ED,U+23EE,U+23F1,U+23F3,U+25A3,U+25A6,U+25AD,U+25C7,U+25C9,U+25CE,U+25D4,U+2611,U+2630,U+2640,U+265B,U+2694,U+2696,U+2697,U+2699,U+26A0,U+26F6,U+2705,U+270E,U+270F,U+2713,U+2715,U+2717,U+2726,U+2728,U+2729,U+27F2,U+27F3,U+2913,U+2933,U+29C9,U+2B06,U+2B07,U+1F389,U+1F393,U+1F3AC,U+1F3B2,U+1F3C6,U+1F3E2,U+1F3ED,U+1F3F7,U+1F441,U+1F44D,U+1F44E,U+1F464,U+1F4BE,U+1F4C1,U+1F4DA,U+1F4F7,U+1F4FB,U+1F500,U+1F507,U+1F508,U+1F509,U+1F50A,U+1F50E,U+1F512,U+1F525,U+1F550,U+1F558,U+1F5BC,U+1F5D1,U+1F5DC,U+1F642,U+1F9F9,U+1FA79; }
+@font-face { font-family: "Peaks Icons"; src: url("/static/fonts/peaks-icons-fill.woff2") format("woff2"); font-weight: 100 900; font-display: block;
+  unicode-range: U+23F8,U+25B6,U+25C6,U+2605,U+2665,U+2B50,U+1F534; }
 :root {
   --bg: #0b0b0d;
   --bar: #141417;
   --fg: #e8e8ea;
   --dim: #7a7a82;
-  --accent: #c8a24a; /* apex gold */
+  --accent: #ff6f96;
   --gap: 4px;
 }
 
@@ -202,7 +212,7 @@ html, body {
   text-align: left; padding: 9px 12px; background: none; border: none; cursor: pointer;
   color: #e8e8ea; font-size: 14px; border-radius: 7px;
 }
-.mb-menu button:hover { background: rgba(200,162,74,.16); color: var(--accent); }
+.mb-menu button:hover { background: rgba(255,111,150,.16); color: var(--accent); }
 
 /* tier badge (5★ + O-count grade) — read-only on the board */
 .mb-tier { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px;
@@ -214,12 +224,12 @@ html, body {
 .mb-tier.tier-rejected { color: #e0604d; }
 
 /* --- Peaks UI revamp: same tokens, type and buttons as the app ------------- */
-:root { --bg: #0b0b0d; --bar: #131316; --fg: #ececf1; --dim: #8b8b96; --accent: #d4ae55; --line: #26262d; --line2: #33333c; }
-html, body { font: 14px/1.45 "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+:root { --bg: #070709; --bar: #0d0d10; --fg: #f6f5f7; --dim: #a3a2ad; --accent: #ff6f96; --line: #26262d; --line2: #33333c; }
+html, body { font: 14px/1.45 "Peaks Icons", "Inter Peaks", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
 #bar { height: 52px; gap: 10px; padding: 0 16px; background: var(--bar); border-bottom: 1px solid var(--line); flex-wrap: nowrap; overflow-x: auto; }
 #bar .brand { display: inline-flex; align-items: center; gap: 9px; color: var(--fg); font-weight: 700; font-size: 15px; text-decoration: none; white-space: nowrap; }
-#bar .brand i { width: 24px; height: 24px; border-radius: 7px; background: linear-gradient(135deg, var(--accent), #8a6a22);
-  display: grid; place-items: center; color: #1b1505; font-style: normal; font-size: 12px; }
+#bar .brand i { width: 24px; height: 24px; border-radius: 7px; background: linear-gradient(135deg, var(--accent), #b8385f);
+  display: grid; place-items: center; color: #2a0612; font-style: normal; font-size: 12px; }
 #bar .sep { width: 1px; height: 22px; background: var(--line); flex: none; }
 #bar .grow { flex: 1; }
 #bar label, #bar .grp-l { color: var(--dim); font-size: 12.5px; white-space: nowrap; }
@@ -227,7 +237,7 @@ html, body { font: 14px/1.45 "Inter", system-ui, -apple-system, "Segoe UI", Robo
 #bar select, #bar button { height: 30px; padding: 0 11px; border-radius: 8px; background: #1a1a1f; border: 1px solid var(--line2);
   color: var(--fg); font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
 #bar button:hover, #bar select:hover { background: #202027; }
-#bar button.pri { background: var(--accent); border-color: var(--accent); color: #1b1505; font-weight: 600; min-width: 74px; }
+#bar button.pri { background: var(--accent); border-color: var(--accent); color: #2a0612; font-weight: 600; min-width: 74px; }
 #bar button.icon { width: 30px; padding: 0; }
 #bar input[type=range] { accent-color: var(--accent); }
 #status { font-size: 12px; white-space: nowrap; }
