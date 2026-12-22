@@ -1,9 +1,10 @@
-"""The factory floor's data: every station of the pipeline, from the real jobs
+"""The data behind Range (static/range/): every station of the pipeline, from the real jobs
 and logs — what's running, how far along, the files in flight (anonymous:
 a category, a percentage and a speed, never a name), each machine's readout,
 a 60-minute history for the sparklines, and a ticker with file names
 stripped. /api/floor/day adds the 24-hour timeline, today's totals and disk
-space. The page (static/floor/) draws it as an ASCII control room."""
+space; /api/range is the library itself: a number, a release date and a tier
+for every scene, nothing that names one."""
 
 from __future__ import annotations
 
@@ -38,6 +39,31 @@ def _pct(progress: dict) -> float | None:
     return None
 
 
+RANGE_TIERS = ("legendaire", "exceptionnelle", "merveilleuse", "anomaly", "unreviewed", "rejected")
+# seedbox jobs without a station of their own, and work too small to mention
+_QUIET_KINDS = ("seedbox",)
+
+
+def range_scenes(service, seen: str | None = None) -> dict:
+    """Every scene as [id, release date, tier index] — or {"same": true} when it's
+    still what `seen` (the last answer's `v`) described."""
+    import hashlib
+
+    at = {t: i for i, t in enumerate(RANGE_TIERS)}
+    rows = [[r["scene_id"], str(r.get("date") or "")[:10], at.get(r.get("tier"), 4)] for r in service._catalogue_all()]
+    rows.sort()
+    v = hashlib.sha1(repr(rows).encode()).hexdigest()[:12]
+    return {"v": v, "same": True} if v == seen else {"v": v, "scenes": rows}
+
+
+def _timing(job) -> dict:
+    """How far a running job is and how long it has left — numbers only."""
+    if job is None:
+        return {}
+    t = job.timing()
+    return {"kind": job.kind, "done": t.get("done"), "total": t.get("total"), "eta": t.get("eta_s")}
+
+
 def floor_state(service, jobs) -> dict:
     now = time.time()
     running = {j.kind: j for j in jobs.list() if j.status == "running"}
@@ -49,7 +75,7 @@ def floor_state(service, jobs) -> dict:
         last = next((x for x in reversed(recent) if x.kind in kinds), None)
         state = "running" if j else ("error" if last and last.status == "error" else
                                      "done" if last and last.status == "done" else "idle")
-        stations[st] = {"state": state, "pct": _pct(j.progress) if j else None}
+        stations[st] = {"state": state, "pct": _pct(j.progress) if j else None, **_timing(j)}
     live = service._sj_live()
     pull_live = live.get("pull") or {}
     lanes = [{"id": int(k), "cat": v.get("cat"), "pct": round(float(v.get("pct") or 0), 3),
@@ -124,7 +150,9 @@ def floor_state(service, jobs) -> dict:
     except Exception:  # noqa: BLE001
         stations["backup"]["last"] = None
     series = _record(service, now, {"pull_mbps": pull_mbps, "embeds": stations["embed"]["done"] or 0})
-    return {"now": now, "stations": stations, "lanes": lanes, "shelves": shelves,
+    known = {k for kinds in STATION_JOBS.values() for k in kinds}
+    other = sorted(k for k in running if k not in known and k not in _QUIET_KINDS)
+    return {"now": now, "stations": stations, "lanes": lanes, "other": other, "shelves": shelves,
             "counts": {"dupes": len(dupes.get("groups") or []), "upgrades": upg,
                        "unsettled": getattr(service, "_settle_last", None)},
             "series": series, "ticker": ticker[-14:]}

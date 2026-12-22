@@ -24,9 +24,9 @@
     <nav class="areas" id="areas">
       <button class="area" data-area="watch" title="Watch — For You, Highlights &amp; Radio, Megaboard"><span class="ic">▶</span><span class="lb">Watch</span><span class="ab" hidden></span></button>
       <button class="area" data-area="library" title="Library — Search, Catalogue, Performers, Studios"><span class="ic">📚</span><span class="lb">Library</span><span class="ab" hidden></span></button>
-      <button class="area" data-area="curate" title="Curate — Review queue, Performer review, Duplicates, Floor, Upgrades"><span class="ic">☑</span><span class="lb">Curate</span><span class="ab" hidden></span></button>
+      <button class="area" data-area="curate" title="Curate — Review queue, Performer review, Duplicates, Upgrades"><span class="ic">☑</span><span class="lb">Curate</span><span class="ab" hidden></span></button>
       <button class="area" data-area="understand" title="Understand — Insights, Taste, Lab"><span class="ic">✦</span><span class="lb">Understand</span><span class="ab" hidden></span></button>
-      <button class="area" data-area="system" title="System — Activity, Seedbox, Settings"><span class="ic">⚙</span><span class="lb">System</span><span class="ab" hidden></span></button>
+      <button class="area" data-area="system" title="System — Activity, Range, Seedbox, Settings"><span class="ic">⚙</span><span class="lb">System</span><span class="ab" hidden></span></button>
     </nav>
     <div class="spacer"></div>
     <div class="conn" title="Stash connection"><span class="dot" id="conn-dot"></span><span id="conn">connecting…</span></div>
@@ -46,13 +46,13 @@
         <button class="nav tab" data-area="curate" data-view="review"><span class="ic">▶</span>Review queue<span class="ct alert" id="nav-ct-review"></span></button>
         <button class="nav tab" data-area="curate" data-view="perfreview"><span class="ic">♀</span>Performer review</button>
         <button class="nav tab" data-area="curate" data-view="dupes"><span class="ic">⧉</span>Duplicates<span class="ct hot alert" id="nav-ct-dupes" hidden></span></button>
-        <button class="nav tab" data-area="curate" data-view="floor"><span class="ic">🏭</span>Floor<span class="ct hot alert" id="nav-ct-floor" hidden></span></button>
         <button class="nav tab" data-area="curate" data-view="upgrades"><span class="ic">⬆</span>Upgrades<span class="ct hot alert" id="nav-ct-upg" hidden></span></button>
         <button class="subact" id="btn-del-rejects" data-area="curate" hidden title="Delete every scene rated 1★ (Reject) — shows what goes and asks you to confirm first">🗑 Delete rejects<span class="ct" id="nav-ct-rej"></span></button>
         <button class="nav tab" data-area="understand" data-view="statistics"><span class="ic">◔</span>Insights</button>
         <button class="nav tab" data-area="understand" data-view="taste"><span class="ic">✦</span>Taste</button>
         <button class="nav tab" data-area="understand" data-view="lab"><span class="ic">⚗</span>Lab</button>
         <button class="nav tab" data-area="system" data-view="activity"><span class="ic">↻</span>Activity<span class="ct hot alert" id="nav-ct-jobs" hidden></span><span class="ct note alert" id="nav-ct-notes" title="Finished searches you haven't opened yet" hidden></span></button>
+        <button class="nav tab" data-area="system" data-view="range"><span class="ic"><svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 19 8.5 9l3.4 5.2L15.5 5.5 21.5 19Z"/></svg></span>Range</button>
         <button class="nav tab" data-area="system" data-view="seedbox"><span class="ic">⇣</span>Seedbox<span class="sb-dot" id="nav-sb-dot" hidden></span></button>
         <button class="nav tab" data-area="system" data-view="dashboard"><span class="ic">⚙</span>Settings</button>
       </nav>
@@ -414,18 +414,20 @@
   </section>
 
   <!-- DUPLICATES -->
-  <!-- FLOOR: the whole pipeline, live, as an ASCII factory floor -->
-  <section id="floor" class="view">
-    <canvas id="floor-canvas" aria-label="The Peaks pipeline, live"></canvas>
-    <div id="floor-bar" class="floor-bar">
-      <button class="btn sm ghost" data-a="full" title="Just the floor, full screen (F; Esc to leave)">[ ] full screen</button>
-      <button class="btn sm ghost" data-a="replay" title="Fast-forward the last 24 hours (R)">&lt;&lt; last 24 h</button>
-      <button class="btn sm ghost" data-a="cam" title="Lock the camera if motion bothers you (C)">camera</button>
-      <button class="btn sm ghost" data-a="crt" title="Glow, scanlines and flicker: off / low / full">crt</button>
-      <button class="btn sm ghost" data-a="sound" title="Ambient sound, off by default (M)">sound</button>
-      <input type="range" id="floor-vol" min="0" max="1" step="0.05" title="Volume" />
-      <button class="btn sm ghost" data-a="back" title="Back to Peaks">back</button>
+  <!-- RANGE: the library as a mountain range, and what Peaks is doing (static/range/) -->
+  <section id="range" class="view">
+    <canvas id="rg-sky"></canvas><canvas id="rg-aurora" width="480" height="100"></canvas>
+    <canvas id="rg-land" role="img" aria-label="Your library as a mountain range, by release date"></canvas><canvas id="rg-fx"></canvas>
+    <div class="rg-top">
+      <div><h1 id="rg-head"></h1><p id="rg-sub"></p><div id="rg-nums"></div></div>
+      <div class="rg-right"><div id="rg-clock"></div><button id="rg-need" class="btn" data-rg="review"></button>
+        <div class="rg-tools"><button class="btn sm ghost" data-rg="replay" title="The last 24 hours, sped up (R)">Replay 24 h</button>
+          <button class="btn sm ghost" data-rg="full" title="Just the Range, full screen (F; Esc to leave)">Full screen</button></div></div>
     </div>
+    <p id="rg-wait">Drawing your library…</p>
+    <p id="rg-none" hidden>Your mountains grow here as you add scenes to Stash.</p>
+    <div id="rg-tip" hidden></div>
+    <div id="rg-strip"></div>
   </section>
 
   <!-- UPGRADES: better copies of your keepers, found through Prowlarr -->
@@ -699,7 +701,7 @@
       <button id="btn-sb-refresh" class="btn ghost" title="Re-read the scripts' files and re-ask qBittorrent (at most every 30 s)">↻ Refresh</button></div>
     <div id="sb-verdict" class="panel sb-verdict"></div>
     <div class="panel" id="sb-jobs"><div class="row between"><h3>Jobs Peaks runs</h3>
-      <span class="row"><button class="btn sm ghost" data-go="floor">▦ Watch the floor</button>
+      <span class="row"><button class="btn sm ghost" data-go="range">Watch the Range</button>
       <button class="btn sm ghost" data-go="dashboard" data-sec="seedjobs">⚙ Settings</button></span></div><div class="sb-body"></div></div>
     <div class="panel" id="sb-whisparr"><div class="row between"><h3>Whisparr imports waiting on you</h3>
       <button class="btn sm ghost" id="wh-refresh" title="Ask Whisparr again">↻</button></div>
@@ -1010,8 +1012,6 @@
   <script src="/static/words.js"></script>
   <script src="/static/vreye.js"></script>
   <script src="/static/app.js"></script>
-  <script src="/static/floor/engine.js"></script>
-  <script src="/static/floor/audio.js"></script>
-  <script src="/static/floor/world.js"></script>
+  <script src="/static/range/range.js"></script>
 </body>
 </html>

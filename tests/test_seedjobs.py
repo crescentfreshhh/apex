@@ -533,3 +533,70 @@ def test_after_you_stop_watching_the_pull_goes_back_to_its_pace(env, monkeypatch
     done.set()
     th.join()
     assert peak[0] >= 2
+
+
+def test_range_is_only_a_number_a_date_and_a_tier(tmp_path, monkeypatch):
+    import json
+
+    from fakestash import FakeStash
+    from fastapi.testclient import TestClient
+
+    import peaks.web.app as app_mod
+    import peaks.web.service as svc_mod
+    from peaks.config import Config
+    from peaks.web.floor import RANGE_TIERS
+
+    scene = lambda r, o, d: {"title": "Secret Title", "path": "/data/Show A/a.mp4", "rating100": r, "o_counter": o,  # noqa: E731
+                             "date": d, "width": 3840, "height": 2160}
+    stash = FakeStash({"1": scene(100, 18, "2024-05-17"), "2": scene(20, 0, None), "3": scene(None, 0, "2025-01-01")})
+    cfg = Config()
+    cfg.embedding.cache_dir, cfg.modeling.dir = str(tmp_path / "c"), str(tmp_path / "m")
+    monkeypatch.setattr(svc_mod.Service, "client", lambda self: stash)
+    monkeypatch.setattr(svc_mod.Service, "_meta_client", lambda self: stash)
+    svc = svc_mod.Service(cfg)
+    monkeypatch.setattr(app_mod, "Service", lambda cfg=None: svc)
+    c = TestClient(app_mod.create_app(cfg))
+    svc._catalogue_all()
+    # (the library list saves its own copy in the background, whoever asked for it)
+    files = lambda: {p: p.stat().st_mtime_ns for p in tmp_path.rglob("*")  # noqa: E731
+                     if p.is_file() and not p.name.startswith("catalogue_cache")}
+    before = files()
+    r = c.get("/api/range")
+    d = r.json()
+    assert [[s, day, RANGE_TIERS[t]] for s, day, t in d["scenes"]] == [
+        ["1", "2024-05-17", "legendaire"], ["2", "", "rejected"], ["3", "2025-01-01", "unreviewed"]]
+    assert "Secret" not in r.text and "Show A" not in r.text and "mp4" not in json.dumps(d)
+    assert c.get(f"/api/range?v={d['v']}").json() == {"v": d["v"], "same": True}      # nothing new: nothing sent
+    assert files() == before                                                         # reading never writes
+    for old in ("/floor", "/range"):                                                 # its old address still works
+        assert c.get(old, follow_redirects=False).headers["location"] == "/#/range?kiosk=1"
+    assert c.get("/static/range/range.js").status_code == 200
+
+
+def test_the_range_says_how_long_a_step_has_left(env):
+    import threading
+
+    from peaks.web.floor import floor_state
+    from peaks.web.jobs import JobManager
+
+    go = threading.Event()
+
+    def work(job):
+        job.progress = {"done": 40, "total": 100, "eta_s": 720, "stage": "Secret Title.mp4"}
+        go.wait(10)
+
+    jobs = JobManager()
+    jobs.start("embed", work)
+    jobs.start("hear", work)
+    try:
+        for _ in range(200):
+            st = floor_state(env["svc"], jobs)
+            if st["stations"]["embed"].get("done") == 40:
+                break
+            time.sleep(0.02)
+    finally:
+        go.set()
+    e = st["stations"]["embed"]
+    assert (e["state"], e["done"], e["total"], e["eta"]) == ("running", 40, 100, 720)
+    assert st["other"] == ["hear"] and "eta" not in st["stations"]["ingest"]           # work without a step still counts
+    assert "Secret" not in repr(st)

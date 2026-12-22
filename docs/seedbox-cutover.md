@@ -91,7 +91,7 @@ itself. Do this once, in this order. It takes about an hour, most of it waiting.
     - It must **not** re-download things you already have. If the log shows old
       files being pulled again, press Stop and check the remote path (step 9): the
       category folders must be `1` and `vr` directly under it.
-15. Open **Floor** (or `http://<peaks>/floor` on a spare screen) and watch the pull.
+15. Open **System → Range** (or `http://<peaks>/range` on a spare screen) and watch the pull.
 16. **Purge → Run now** (dry run):
     - read the job log in Activity: each torrent is listed as **KEEP (why)** or
       **WOULD DELETE (why)**;

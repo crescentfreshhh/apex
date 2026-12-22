@@ -2155,7 +2155,13 @@ def create_app(cfg=None):
     def duplicates():
         return service.refresh_duplicate_picks() or {"groups": None}
 
-    # --- the factory floor: the pipeline, live, in ASCII ---------------------------
+    # --- Range: the library as a mountain range, and the pipeline, live --------------
+
+    @app.get("/api/range")
+    def range_scenes_route(v: str | None = None):
+        from .floor import range_scenes
+
+        return range_scenes(service, v)
 
     @app.get("/api/floor")
     def floor():
@@ -2175,11 +2181,12 @@ def create_app(cfg=None):
 
         return {"events": floor_replay(service, hours)}
 
-    @app.get("/floor")
-    def floor_page():
+    @app.get("/range")
+    @app.get("/floor")                              # its old name: bookmarks and spare screens
+    def range_page():
         from fastapi.responses import RedirectResponse
 
-        return RedirectResponse("/#/floor?kiosk=1")
+        return RedirectResponse("/#/range?kiosk=1")
 
     # --- seedbox jobs: pull / purge / report, run by Peaks ------------------------
 

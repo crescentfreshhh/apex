@@ -34,7 +34,7 @@ const LIBRARY_WRITES = /^\/api\/(catalogue\/(grade|restore|grade-bulk|restore-bu
 // on (Duplicates) are never served from a copy.
 const SWR = new Map();                  // path -> { data, text, at }
 const INFLIGHT = new Map();             // path -> Promise
-const SWR_SKIP = /^\/api\/(jobs|activity|perf|memory|duplicates|dupes|login|logout|floor|warm|hold|watch|seedbox|seedjobs|ingest|today)|\/progress|\/status|[?&](refresh|fresh)=/;
+const SWR_SKIP = /^\/api\/(jobs|activity|perf|memory|duplicates|dupes|login|logout|floor|range|warm|hold|watch|seedbox|seedjobs|ingest|today)|\/progress|\/status|[?&](refresh|fresh)=/;
 const SWR_MAX = 100;                     // pages remembered in memory (the oldest go first)
 const swrDB = (() => {
   let db = null;
@@ -201,7 +201,7 @@ function pparam(extra = {}) {
 function ptag() { return PROFILE.isDefault() ? undefined : PROFILE.name; }
 
 // --- navigation: sidebar pages, remembered in the URL hash ----------------------
-const VIEWS = ["foryou", "board", "explore", "performers", "studios", "upgrades", "floor", "catalogue", "review", "dupes",
+const VIEWS = ["foryou", "board", "explore", "performers", "studios", "upgrades", "range", "catalogue", "review", "dupes",
   "statistics", "lab", "taste", "activity", "seedbox", "dashboard", "perfreview", "highlights"];
 // a video plays only where you can see it: not on a page you've left, not in a hidden
 // pane or the closed scene viewer. Leaving a page pauses its videos, and any play that
@@ -223,9 +223,9 @@ document.addEventListener("play", (e) => {
 const AREAS = {
   watch: ["foryou", "highlights", "board"],
   library: ["explore", "catalogue", "performers", "studios"],
-  curate: ["review", "perfreview", "dupes", "floor", "upgrades"],
+  curate: ["review", "perfreview", "dupes", "upgrades"],
   understand: ["statistics", "taste", "lab"],
-  system: ["activity", "seedbox", "dashboard"],
+  system: ["activity", "range", "seedbox", "dashboard"],
 };
 const areaOf = (view) => Object.keys(AREAS).find((a) => AREAS[a].includes(view)) || "watch";
 const areaLast = {};
@@ -234,7 +234,7 @@ function showArea(area) {
   document.querySelectorAll(".area[data-area]").forEach((x) => x.classList.toggle("active", x.dataset.area === area));
   document.querySelectorAll("#subtabs .nav[data-area], #subtabs .subact[data-area]").forEach((x) => { x.hidden = x.dataset.area !== area; });
 }
-// an area's badge: what's waiting in its pages (reviews, duplicates, floor, upgrades, jobs…)
+// an area's badge: what's waiting in its pages (reviews, duplicates, upgrades, jobs…)
 function areaBadges() {
   for (const a of Object.keys(AREAS)) {
     let n = 0;
@@ -298,13 +298,17 @@ function showView(name) {
 })();
 // open a page and load what it shows
 function go(name) {
+  if (name === "floor") {                              // its old name, still bookmarked
+    name = "range";
+    history.replaceState(null, "", location.hash.replace("#/floor", "#/range"));
+  }
   showView(name);
   if (name === "activity") { loadNotes(); pollActlog(); refreshDashboard(); loadRenamerMoves(); loadCleanup(); loadCopies(); loadWatch(); }
   if (name === "foryou") openForYou();
   if (name === "performers") openPerformers();
   if (name === "studios") openStudios();
   if (name === "upgrades") openUpgrades();
-  if (typeof openFloor === "function") { if (name === "floor") openFloor(); else stopFloor(); }
+  if (typeof openRange === "function") { if (name === "range") openRange(); else stopRange(); }
   if (name === "catalogue") {
     const qs = location.hash.split("?")[1];
     if (qs) applyCatParams(qsToParams(qs));       // a bookmarked / shared list
