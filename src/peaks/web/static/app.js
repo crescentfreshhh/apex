@@ -5556,7 +5556,7 @@ function cxDraw(say = "") {
   const c = cxList.find((x) => x.slug === cxT.slug) || { name: cxT.slug, yes: 0, no: 0, reliability: "" }, strip = cxStrip(c);
   $("#cx-teach").innerHTML = `<div class="cx-top"><div class="cx-top-t"><span class="faint">Is this</span><h2 title="${esc(c.name)}">${esc(c.name)}</h2></div>
       <div class="cx-strip" title="Frames you said yes to">${strip}</div>
-      <span class="cx-keys faint small" tabindex="0" title="Arrows move, Y or N answers (again takes it back), M shows more, Esc when done. ${c.trained ? "Mostly the frames it's least sure about." : "A first round: some guesses from the words, some at random."}">Keys</span><button class="btn" data-cx-more title="Other frames (M)">More</button>
+      <span class="cx-keys faint small" tabindex="0" title="Arrows move, Y or N answers (again takes it back), M shows more, Esc when done. ${c.yes ? "Frames like the ones you said yes to, and some near misses." : "A first round: some guesses from the name, some at random. Say yes to one and it follows that look."}">Keys</span><button class="btn" data-cx-more title="Other frames (M)">More</button>
       ${cxT.queue.length > 1 ? '<button class="btn" data-cx-next>Next concept</button>' : ""}<button class="btn pri" data-cx-close title="Back to the list (Esc)">Done</button></div>
     <div id="cx-count"></div>
     <div class="cx-grid">${cxT.items.map((x, i) => `<div class="cx-cell" data-i="${i}"><img data-frame="${i}" alt="Frame ${i + 1}" />${x.guess != null ? `<em class="cx-guess">Peaks: ${x.guess >= 0.5 ? `${cxPc(x.guess)}% yes` : `${100 - cxPc(x.guess)}% no`}</em>` : ""}

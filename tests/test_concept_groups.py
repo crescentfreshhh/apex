@@ -177,3 +177,96 @@ def test_it_waits_for_library_work(svc, monkeypatch):
     busy = iter(["Embedding", "Embedding", None])
     monkeypatch.setattr("time.sleep", lambda s: None)
     assert svc.run_concept_groups(wait_on=lambda: next(busy))["groups"] == LOOKS
+
+
+def _marks(svc, slug, looks, each, label, start=0):
+    """Marks written straight to the file, as a concept saved long ago has them."""
+    from peaks.labels import LabelStore
+
+    with LabelStore.editing(svc._cx_labels_path()) as s:
+        for g in looks:
+            for i in range(start, start + each):
+                s.add(f"k{i}", (g * F // LOOKS + i % 5) * 2.0, label, slug, scene_id=str(i))
+
+
+@pytest.fixture
+def words(svc, monkeypatch):
+    """A text search that would point at the wrong frames; says when it's asked."""
+    from peaks.search import Hit
+
+    asked = []
+    idx = svc.index()
+    monkeypatch.setattr(type(svc), "has_clip_index", lambda self: True)
+    monkeypatch.setattr(type(svc), "_clip_query_vector", lambda self, q, template=False: asked.append(q))
+    monkeypatch.setattr(type(idx), "search", lambda self, *a, **k: [Hit(str(i), f"k{i}", 70.0, 0.9) for i in range(30, 40)])
+    return asked
+
+
+def test_teaching_a_saved_batch_follows_its_look_never_its_name(svc, words):
+    svc.run_concept_groups()
+    g = svc.concept_groups()["group"]
+    g["items"] = g["items"][:12]
+    want = look_of(g["items"][0])
+    out = svc.concept_group_name(g["id"], "PD")
+    fr = svc.concept_candidates("pd", 12)
+    assert words == [] and out["no"] == 0 and len(fr) == 12
+    assert sum(look_of(x) == want for x in fr) >= 5                   # the look-alikes come first …
+    assert all(look_of(x) == want for x in fr[:5]) and any(look_of(x) != want for x in fr[5:])     # … with some to say no to
+    assert len({x["scene_id"] for x in fr}) == 12
+
+
+def test_a_concept_saved_before_follows_its_look_too(svc, words):
+    slug = svc.concept_create("PD")["slug"]
+    _marks(svc, slug, [1], 8, 1)
+    fr = svc.concept_candidates(slug, 12)
+    assert words == [] and all(look_of(x) == 1 for x in fr[:5])
+    _marks(svc, slug, [3], 3, 0, start=10)                            # and once it has learned
+    svc.concept_train(slug)
+    short = svc.concept_candidates(slug, 12)
+    _marks(svc, slug, [3], 8, 0, start=20)
+    svc.concept_train(slug)
+    before = svc._cx_labels_path().read_bytes()
+    fr = svc.concept_candidates(slug, 12)
+    assert words == [] and fr[0]["guess"] is not None and sum(look_of(x) == 1 for x in fr) >= 10
+    assert 3 <= sum(look_of(x) != 1 for x in short) <= 8                   # short of noes: more to say no to
+    more = svc.concept_candidates(slug, 12, skip=[x["scene_id"] for x in fr])
+    assert not {x["scene_id"] for x in more} & {x["scene_id"] for x in fr}
+    assert svc._cx_labels_path().read_bytes() == before               # looking changes nothing
+
+
+def test_two_batches_under_one_name_keep_both_looks(svc, words):
+    slug = svc.concept_create("PD")["slug"]
+    _marks(svc, slug, [0, 2], 6, 1)
+    looks, _ = svc._cx_looks(slug, svc.index())
+    assert len(looks["edge"]) == 2
+    assert {look_of(x) for x in svc.concept_candidates(slug, 12)[:4]} == {0, 2}
+
+
+def test_what_you_said_no_to_drops_back(svc, words):
+    slug = svc.concept_create("PD")["slug"]
+    _marks(svc, slug, [0], 6, 1)
+    _marks(svc, slug, [3], 2, 0, start=8)
+    idx = svc.index()
+    looks, _ = svc._cx_looks(slug, idx)
+    of = np.arange(idx.size) % F * LOOKS // F
+    assert looks["no"][of == 3].mean() > 0.95 and looks["no"][of == 0].mean() < 0.05
+
+
+def test_a_typed_name_starts_from_its_words_until_the_first_yes(svc, words):
+    slug = svc.concept_create("window light")["slug"]
+    assert len(svc.concept_candidates(slug, 12)) == 12 and words == ["window light"]
+    svc.concept_label(slug, "k1", 0.0, 0, scene_id="1")
+    svc.concept_candidates(slug, 12)
+    assert len(words) == 2                                            # a no alone says nothing about the look
+    svc.concept_label(slug, "k2", 24.0, 1, scene_id="2")
+    fr = svc.concept_candidates(slug, 12)
+    assert len(words) == 2 and look_of(fr[0]) == 1
+
+
+def test_yes_frames_whose_scenes_are_gone_do_no_harm(svc, words):
+    slug = svc.concept_create("PD")["slug"]
+    svc.concept_label(slug, "gone", 4.0, 1, scene_id="gone")
+    assert len(svc.concept_candidates(slug, 12)) == 12 and words == []        # nothing to follow, still not its name
+    svc.concept_label(slug, "k2", 24.0, 1, scene_id="2")
+    assert look_of(svc.concept_candidates(slug, 12)[0]) == 1
+    assert len(svc.concept_candidates(slug, 2)) == 2

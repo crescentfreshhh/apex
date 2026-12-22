@@ -40,6 +40,8 @@ def _sigmoid(x):
     return 1.0 / (1.0 + np.exp(-x))
 
 
+LOOKS, NO_LOOKS = 4, 8         # a concept taught from several batches keeps their looks apart
+APART = 0.65                   # frames less alike than this (1 - cosine) are different looks
 GOAL, GOAL_MARKS = 0.85, 12    # "taught well": right this often on unseen scenes, from this many marks
 
 
@@ -69,6 +71,23 @@ def whats_next(pos: int, neg: int, acc: float | None, yes_right: float | None = 
     if yes_right is None or no_right is None or abs(yes_right - no_right) < 0.05:
         return "more marks of both kinds"
     return "more No marks. It says yes too easily" if no_right < yes_right else "more Yes marks. It misses some"
+
+
+def _looks(X: np.ndarray, most: int) -> tuple[np.ndarray, dict]:
+    """The separate looks in these frames, at most `most`: their centres, and which
+    look each frame belongs to."""
+    X = X / np.maximum(np.linalg.norm(X, axis=1, keepdims=True), 1e-9)
+    if len(X) > 1500:
+        X = X[np.linspace(0, len(X) - 1, 1500).astype(int)]
+    of = np.zeros(len(X), int)
+    if len(X) > 1:
+        from sklearn.cluster import AgglomerativeClustering as Agg
+
+        of = Agg(None, metric="cosine", linkage="average", distance_threshold=APART).fit_predict(X)
+        if of.max() >= most:
+            of = Agg(most, metric="cosine", linkage="average").fit_predict(X)
+    c = np.stack([X[of == g].mean(axis=0) for g in range(of.max() + 1)])
+    return (c / np.maximum(np.linalg.norm(c, axis=1, keepdims=True), 1e-9)).astype(np.float32), {"X": X, "of": of}
 
 
 def _unseen_accuracy(clf, X, y, groups) -> tuple[float, float] | None:
@@ -205,9 +224,10 @@ class ConceptsMixin:
     # --- teaching ------------------------------------------------------------------------
 
     def concept_candidates(self, name_or_slug: str, n: int = SEED_N, skip=()) -> list[dict]:
-        """Frames to mark yes/no. Before a concept is trained: half from a CLIP
-        text match on its name (when CLIP is embedded), half deliberately varied.
-        After: mostly the frames it's least sure about, plus a few it's sure of.
+        """Frames to mark yes/no. They follow the look of the frames you said yes to;
+        the name is only a label. Half look-alikes, half near misses; once trained,
+        mostly the look-alikes it's least sure about. Only a concept with no yes yet
+        starts from its name (a CLIP text match) and some varied frames.
         `skip`: scenes already shown this sitting, so "More" is always new ones."""
         slug = self._cx_slug_of(name_or_slug)
         idx = self.index(self._model_name())
@@ -220,6 +240,8 @@ class ConceptsMixin:
         deep = max(400, n * 20) if not seen_scene else 20000          # past the ones already shown
 
         def take(rows, k):
+            if len(picked) >= k:
+                return
             for i in rows:
                 i = int(i)
                 sid = idx.scene_ids[i]
@@ -230,15 +252,16 @@ class ConceptsMixin:
                 if len(picked) >= k:
                     return
 
-        probe, p = self._cx_probe(slug), None
-        if probe is not None:
-            p = self._cx_frame_probs(slug)
-            order = np.argsort(np.abs(p - 0.5))[:deep]          # least sure first
-            take(order, n - n // 3)
+        p = self._cx_frame_probs(slug)
+        looks, taught = self._cx_looks(slug, idx)
+        if looks is not None:
+            self._cx_by_look(looks, p, n, take, picked)
+        elif p is not None:
+            take(np.argsort(np.abs(p - 0.5))[:deep], n - n // 3)          # least sure first
             take(np.argsort(-p)[:deep], n)                      # a few it's sure of
         else:
-            try:
-                if self.has_clip_index():
+            try:                                                # no yes yet: the name is all there is to go on
+                if not taught and self.has_clip_index():
                     clip = self.index(self._clip_name())
                     hits = clip.search(self._clip_query_vector(self._cx_reg()[slug]["name"], template=True),
                                        top_k=n * 4, per_scene=1)
@@ -255,6 +278,81 @@ class ConceptsMixin:
         return [{"key": idx.keys[i], "t": round(float(idx.times[i]), 2), "scene_id": idx.scene_ids[i],
                  "guess": None if p is None else round(float(p[i]), 2),       # shown only once you've answered
                  "thumb": f"/api/frame?key={idx.keys[i]}&t={float(idx.times[i]):g}"} for i in picked[:n]]
+
+    def _cx_looks(self, slug: str, idx) -> tuple[dict | None, bool]:
+        """How much every frame looks like the ones you said yes to → (looks, has yes
+        marks). `look`: which of its looks each frame is nearest; `sim`: how near;
+        `no`: nearer to a frame you said no to; `edge`/`mid`: per look, where your yes
+        frames end, and halfway from there to an ordinary frame. Kept for the last
+        concept until its marks (or the index) change."""
+        rows, taught = {0: set(), 1: set()}, False
+        for lab in self._cx_store().for_profile(slug):
+            taught |= bool(lab.label)
+            span = idx._key_rows.get(lab.key)
+            if span and span[1] > span[0]:                      # its scene may be gone
+                a, b = span
+                rows[int(bool(lab.label))].add(a + int(np.argmin(np.abs(idx.times[a:b] - lab.time))))
+        if not rows[1]:
+            return None, taught
+        gen = getattr(idx, "gen", id(idx))
+        sig = (slug, gen, frozenset(rows[1]), frozenset(rows[0]))
+        hit = self.__dict__.get("_cx_look")
+        if hit and hit[0] == sig:
+            return hit[1], taught
+        avg = self.__dict__.get("_cx_mean")
+        if not avg or avg[0] != gen:
+            avg = self._cx_mean = (gen, idx.take(np.unique(np.linspace(0, idx.size - 1, 4096).astype(int))).mean(axis=0))
+        mean = avg[1]
+        yes, group = _looks(idx.take(sorted(rows[1])) - mean, LOOKS)
+        no = _looks(idx.take(sorted(rows[0])) - mean, NO_LOOKS)[0] if rows[0] else yes[:0]
+        # cosine of (frame - mean) with each look, for every frame in one pass
+        q = np.concatenate([yes, no, mean[None]]).T
+        d = idx.dot(q)
+        far = np.sqrt(np.maximum(1 - 2 * d[:, -1] + float(mean @ mean), 1e-6))
+        s = (d[:, :-1] - (mean @ q[:, :-1])) / far[:, None]
+        k = len(yes)
+        look = s[:, :k].argmax(axis=1).astype(np.int8)
+        sim = s[:, :k].max(axis=1).astype(np.float32)
+        usual = float(np.median(sim))
+        edge = []
+        for g in range(k):
+            m = group["X"][group["of"] == g]
+            if len(m) >= 3:                                     # each against the others, not itself
+                rest = m.sum(axis=0) - m
+                e = float(np.quantile((m * rest).sum(1) / np.maximum(np.linalg.norm(rest, axis=1), 1e-6), 0.1))
+            else:
+                e = float(np.quantile(sim, 0.99))               # too few to tell: the closest 1%
+            edge.append(max(e, usual))
+        out = {"look": look, "sim": sim, "no": s[:, k:].max(axis=1) > sim if len(no) else np.zeros(len(sim), bool),
+               "few_no": len(rows[0]) * 2 < len(rows[1]), "edge": edge, "mid": [(e + usual) / 2 for e in edge], "usual": usual}
+        self._cx_look = (sig, out)
+        return out, taught
+
+    @staticmethod
+    def _cx_by_look(lk: dict, p, n: int, take, picked: list) -> None:
+        """Pick n frames on the looks: see concept_candidates."""
+        sim, look, no = lk["sim"], lk["look"], lk["no"]
+        few = p is None or lk["few_no"]
+        easy = 0 if n < 4 else max(1, n // 4) if few else 1     # clear noes: more while it's short of them, so it learns what it isn't
+        k = len(lk["edge"])
+        near = 0 if not few else (n - easy) // (2 if p is None else 3)
+        best = [np.flatnonzero((look == g) & ~no) for g in range(k)] if few else []
+        best = [r[np.argsort(-sim[r])] for r in best]
+        if p is None:
+            for i in range(n - easy - near):
+                take(best[i % k], len(picked) + 1)
+        else:
+            on = np.flatnonzero(sim >= np.asarray(lk["mid"], np.float32)[look])
+            sure = n // 3                                       # always some that are plainly on the look
+            take(on[np.argsort(np.abs(p[on] - 0.5) + no[on])], n - easy - near - sure)    # least sure first
+            take(on[np.argsort(-p[on])], n - easy - near)       # a few it's sure of
+        for i in range(near):                                   # near misses: step down from where your yes frames end
+            g = i % k
+            want = lk["edge"][g] - (i // k + 1) / (near // k + 1) * (lk["edge"][g] - lk["mid"][g])
+            take(best[g][np.searchsorted(-sim[best[g]], -want):], len(picked) + 1)
+        other = np.flatnonzero(sim < lk["usual"])
+        take(np.random.default_rng().permutation(other)[:20000], min(n, len(picked) + easy))
+        take(np.argsort(no * 4.0 - sim), n)                     # still short: the next closest
 
     def concept_random_frames(self, n: int = 24) -> list[dict]:
         """A fresh handful of random frames — one per scene, rejects left out — to
