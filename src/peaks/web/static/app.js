@@ -4163,7 +4163,7 @@ document.addEventListener("click", async (e) => {
 });
 
 // --- the Lab page: everything experimental in one place ---------------------------------------
-let labCur = "sound";
+let labCur = "concepts";
 function openLabPage() { labShow(labCur); }
 function labShow(t) {
   labCur = t;
