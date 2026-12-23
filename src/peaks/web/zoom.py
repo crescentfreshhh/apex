@@ -679,5 +679,10 @@ class ZoomMixin:
             total = len({str(m.get("scene_id")) for m in idx.key_meta.values()})
         except Exception:  # noqa: BLE001
             total = None
-        return {"zoomed": len(d["scenes"]), "embedded": total, "model": d.get("model"),
+        model = d.get("model")
+        if model and model.get("weights"):               # your concepts, by the name they go by now
+            reg = self._cx_reg()
+            model = {**model, "weights": [{**w, "words": f"◇ {c['name']}"} if (c := reg.get(str(w.get("feature", "")).removeprefix("concept:"))) and str(w["feature"]).startswith("concept:") and c.get("name") else w
+                                          for w in model["weights"]]}
+        return {"zoomed": len(d["scenes"]), "embedded": total, "model": model,
                 "settings": self.zoom_settings()}

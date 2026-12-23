@@ -208,13 +208,12 @@ class ConceptsMixin:
         return LabelStore(self._cx_labels_path())
 
     def _cx_slug_of(self, name_or_slug: str) -> str:
+        """An id, else the name it goes by now (an id doesn't change when the name does)."""
         reg = self._cx_reg()
-        s = _slug(name_or_slug)
-        for x in (name_or_slug, s):
-            if x in reg:
-                return x
-        for k, v in reg.items():
-            if v.get("name", "").strip().lower() == (name_or_slug or "").strip().lower():
+        if name_or_slug in reg:
+            return name_or_slug
+        for vr in (False, True):
+            if k := self._cx_find(name_or_slug, vr, reg):
                 return k
         raise LookupError(f"no concept called “{name_or_slug}”")
 
@@ -224,6 +223,19 @@ class ConceptsMixin:
     def _cx_slug_for(name: str, vr: bool = False) -> str:
         s = _slug(name)
         return s + VR_END if s and vr else s              # (a name can't make two dashes in a row)
+
+    def _cx_find(self, name: str, vr: bool = False, reg: dict | None = None) -> str | None:
+        """The id of the concept that goes by this name on this side (capitals, spaces and punctuation aside)."""
+        s = _slug(name)
+        return next((k for k, v in (self._cx_reg() if reg is None else reg).items()
+                     if s and self._cx_is_vr(k) == vr and _slug(v.get("name") or k.removesuffix(VR_END)) == s), None)
+
+    def _cx_free_id(self, name: str, vr: bool, reg: dict) -> str:
+        """An id for a new concept: another may still have this one from before it was renamed."""
+        s, n = _slug(name), 1
+        while (k := self._cx_slug_for(s if n == 1 else f"{s[:36]}-{n}", vr)) in reg:
+            n += 1
+        return k
 
     @staticmethod
     def _cx_is_vr(slug: str) -> bool:
@@ -279,21 +291,23 @@ class ConceptsMixin:
                     shutil.copy2(f, part / f.name)
                 part.rename(keep)
             # both sides are marked to learn again first: cut short here, nothing is forgotten
+            into = {}
             for slug in todo:
-                to = self._cx_slug_for(slug, True)
-                reg.setdefault(to, {"name": reg[slug].get("name", slug), "created": time.time(), "report": None})
+                name = reg[slug].get("name", slug)
+                to = into[slug] = self._cx_find(name, True, reg) or self._cx_free_id(name, True, reg)
+                reg.setdefault(to, {"name": name, "created": time.time(), "report": None})
                 for s in (slug, to):
                     reg[s].update(relearn=True, checks=[], score=None)
             self._cx_save_reg(reg)
             with LabelStore.editing(self._cx_labels_path()) as store:
                 for lab in [x for x in store if x.profile in todo and isvr(x)]:
-                    store.move(lab, self._cx_slug_for(lab.profile, True))
+                    store.move(lab, into[lab.profile])
                 left = {slug: any(store.for_profile(slug)) for slug in todo}
             reg = self._cx_reg()
             for slug, some in left.items():
                 if not some:                              # taught on VR only: it moved over whole
                     old = reg.pop(slug)
-                    to = reg[self._cx_slug_for(slug, True)]
+                    to = reg[into[slug]]
                     to["created"] = min(to["created"], old.get("created") or to["created"])
                     (self._cx_dir() / f"{slug}.npz").unlink(missing_ok=True)
             self._cx_save_reg(reg)
@@ -405,15 +419,62 @@ class ConceptsMixin:
 
     def concept_create(self, name: str, vr: bool = False) -> dict:
         name = (name or "").strip()[:60]
-        slug = self._cx_slug_for(name, vr)
-        if not slug:
+        if not _slug(name):
             raise ValueError("give the concept a name — a few plain words")
         with self._cx_lock():
             reg = self._cx_reg()
-            if slug not in reg:
+            slug = self._cx_find(name, vr, reg)
+            if slug is None:
+                slug = self._cx_free_id(name, vr, reg)
                 reg[slug] = {"name": name, "created": time.time(), "report": None}
                 self._cx_save_reg(reg)
         return next(c for c in self._visual_concepts() if c["slug"] == slug)
+
+    def concept_yes_frames(self, name_or_slug: str) -> dict:
+        """Every frame you said yes to, newest first: to look over when a concept has shifted."""
+        slug = self._cx_slug_of(name_or_slug)
+        yes = sorted((x for x in self._cx_store().for_profile(slug) if x.label == 1 and x.source == "explicit"), key=lambda x: -(x.ts or 0.0))
+        return {"slug": slug, "name": self._cx_reg()[slug].get("name", slug),
+                "frames": [{"key": x.key, "t": x.time, "scene_id": x.scene_id, "thumb": f"/api/frame?key={x.key}&t={x.time:g}"} for x in yes]}
+
+    def concept_rename(self, name_or_slug: str, name: str, no=(), yes=()) -> dict:
+        """Another name for it. Its id stays, so nothing it learned is touched. `no` / `yes`
+        ([[key, t], …]): marks to switch as well, then it learns once. `undo` puts it all back."""
+        from ..labels import LabelStore
+
+        name = (name or "").strip()[:60]
+        if not _slug(name):
+            raise ValueError("give the concept a name — a few plain words")
+        turn = {(str(k), round(float(t), 2)): label for label, rows in ((0, no or ()), (1, yes or ())) for k, t in rows}
+        with self._cx_lock():
+            slug = self._cx_slug_of(name_or_slug)
+            reg = self._cx_reg()
+            other = self._cx_find(name, self._cx_is_vr(slug), {k: v for k, v in reg.items() if k != slug})
+            if other is not None:
+                raise ValueError(f"you already have a concept called “{reg[other].get('name', other)}”")
+            old = reg[slug].get("name", slug)
+            reg[slug]["name"] = name
+            self._cx_save_reg(reg)
+            done: dict[int, list] = {0: [], 1: []}
+            pos = neg = 0
+            if turn:
+                with LabelStore.editing(self._cx_labels_path()) as store:
+                    for x in list(store.for_profile(slug)):          # only marks you made, and only those that change
+                        to = turn.get((x.key, round(float(x.time), 2)))
+                        if to is not None and x.source == "explicit" and int(x.label) != to:
+                            store.add(x.key, x.time, to, slug, scene_id=x.scene_id)
+                            done[to].append([x.key, round(float(x.time), 2)])
+                    pos, neg = store.counts(slug)
+                checks = {(c["key"], c["t"]) for c in reg[slug].get("checks") or []}
+                for to, rows in done.items():
+                    for k, t in rows:
+                        if (k, t) in checks:
+                            self._cx_note_check(slug, k, t, to, None)
+        self._cg_renamed(slug, old, name)
+        if (done[0] or done[1]) and ((pos >= MIN_EACH and neg >= MIN_EACH) or (reg[slug].get("report") or {}).get("trained")):
+            self.concept_train(slug)
+        return {"slug": slug, "name": name, "was": old, "turned": len(done[0]) + len(done[1]),
+                "undo": {"name": old, "no": done[1], "yes": done[0]}}
 
     def concept_delete(self, name_or_slug: str) -> dict:
         if (name_or_slug or "").split(":", 1)[0] in ("sound", "motion"):
@@ -728,7 +789,7 @@ class ConceptsMixin:
         t = round(float(times[int(np.argmin(np.abs(times - float(t))))]), 2)
         vr = sid in self._cx_vr_scenes()
         with self._cx_lock():
-            made = self._cx_slug_for(name, vr) not in self._cx_reg()
+            made = self._cx_find(name, vr) is None
             c = self.concept_create(name, vr)
             was = next((x.label for x in self._cx_store().for_profile(c["slug"]) if (x.key, round(x.time, 2)) == (key, t)), None)
             out = self.concept_label(c["slug"], key, t, int(label), scene_id=sid)

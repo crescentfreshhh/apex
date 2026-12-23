@@ -1141,6 +1141,10 @@ body.picks-off .pick-chip, body.picks-off .pick-mk { display: none !important; }
 }
 
 /* concepts: your own words */
+#cx-ren { width: min(1100px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); box-sizing: border-box; overflow: hidden; } #cx-ren form { display: flex; flex-direction: column; max-height: calc(100dvh - 72px); }
+#cx-ren h2 { overflow-wrap: anywhere; } #cx-ren input { width: 100%; font-size: 17px; height: 42px; box-sizing: border-box; } #cx-ren-e { margin: 6px 0; min-height: 20px; color: var(--ano); } #cx-ren .row { gap: 10px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
+.cx-ren-f:not([hidden]) { display: flex; flex-direction: column; min-height: 0; } .cx-ren-f p { margin: 0 0 10px; } .cx-ren-g { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(46%, 200px), 1fr)); gap: 8px; grid-auto-rows: max-content; align-content: start; overflow-y: auto; overscroll-behavior: contain; min-height: 0; padding: 2px; } .cx-ren-g .cx-cell { aspect-ratio: 16 / 9; }
+@media (min-width: 3000px) { #cx-ren { width: 1900px; font-size: 18px; } #cx-ren input { font-size: 22px; height: 54px; } .cx-ren-g { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); } #cx-ren .btn { font-size: 17px; height: 44px; } }
 .cx-tools { gap: 12px; margin: 16px 0 0; flex-wrap: wrap; align-items: center; } #cx-find { width: 260px; } #cx-order span { cursor: pointer; }
 .cx-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 16px; margin: 14px 0 4px; }
 .cx-card { border: 1px solid var(--line); border-radius: 14px; background: var(--panel2); overflow: hidden; display: flex; flex-direction: column; }

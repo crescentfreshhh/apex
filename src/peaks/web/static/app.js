@@ -5675,7 +5675,7 @@ function renderConcepts() {
         <div class="cx-acts"><button class="btn sm pri" data-cx-teach>Teach</button>
           ${c.trained ? `<button class="btn sm ghost" data-cx-find>Find</button><button class="btn sm ghost" data-cx-cat>In Catalogue</button>
           <a class="btn sm ghost" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank" title="A megaboard of its strongest moments">Megaboard</a>` : ""}
-          <span class="grow"></span><button class="btn sm ghost" data-cx-del title="Forget this concept and your marks for it" aria-label="Forget ${esc(c.name)}">✕</button></div></div></div>`).join("")
+          <span class="grow"></span><button class="btn sm ghost" data-cx-ren title="Give it another name">Rename</button><button class="btn sm ghost" data-cx-del title="Forget this concept and your marks for it" aria-label="Forget ${esc(c.name)}">✕</button></div></div></div>`).join("")
     : `<p class="faint small">${all.length ? "No concept by that name." : cxVr ? "No VR concepts yet. Teach one here, or name a pattern above." : "No concepts yet."}</p>`;
 }
 document.addEventListener("error", (e) => {              // a yes frame whose scene has gone: the next one takes its place
@@ -5693,7 +5693,7 @@ const cxShort = (c) => { const r = c.reliability, w = r[0].toUpperCase() + r.sli
   return `<span class="cxp-st ${r === "taught well" ? "ok" : r === "getting there" || r === "checking" ? "mid" : ""}">${esc(w)}${c.accuracy != null ? `, ${cxPc(c.accuracy)}%` : r === "checking" ? `, ${c.checks || 0} of ${c.checks_need || 12}` : ""}</span>`; };
 const cxSlug = (s) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);      // as the server names them
 const cxpSide = (id) => (id === "cxm-name" ? cxmSide() : cxVisual());      // in the player it's the scene that says Flat or VR
-const cxNamed = (name, id) => { const s = cxSlug(name); return s ? cxpSide(id).find((c) => c.slug.replace(/--vr$/, "") === s) : null; };
+const cxNamed = (name, id) => { const s = cxSlug(name); return s ? cxpSide(id).find((c) => cxSlug(c.name) === s) : null; };
 const cxpIs = (name, id) => { const c = cxNamed(name, id); return c ? cxShort(c) : cxSlug(name) ? '<span class="cxp-new">New concept</span>' : ""; };
 const cxpBox = (id, name, hint) => `<span class="cxp-w"><input id="${id}" class="cxp-in" value="${esc(name)}" maxlength="60" placeholder="${hint}" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cxp" aria-describedby="${id}-is" /><span class="cxp-is" id="${id}-is">${cxpIs(name, id)}</span></span>`;
 const cxP = { id: null, at: -1, rows: [], el: null, typed: false };        // the box it's open for, the highlighted row, and whether to narrow it to what you typed
@@ -5806,7 +5806,7 @@ async function cxMore() {
 }
 function cxDraw(say = "") {
   const c = cxList.find((x) => x.slug === cxT.slug) || { name: cxT.slug, yes: 0, no: 0, reliability: "" }, strip = cxStrip(c);
-  $("#cx-teach").innerHTML = `<div class="cx-top"><div class="cx-top-t"><span class="faint">Is this</span><h2 title="${esc(c.name)}">${esc(c.name)}${cxTag(c)}</h2></div>
+  $("#cx-teach").innerHTML = `<div class="cx-top"><div class="cx-top-t"><span class="faint">Is this</span><h2 title="${esc(c.name)}">${esc(c.name)}${cxTag(c)}</h2>${c.slug ? '<button class="btn sm ghost" data-cx-ren title="Give it another name">Rename</button>' : ""}</div>
       <div class="cx-strip" title="Frames you said yes to">${strip}</div>
       <span class="cx-keys faint small" tabindex="0" title="Arrows move, Y or N answers (again takes it back), M shows more, Esc when done. ${c.yes ? "Frames like the ones you said yes to, and some near misses." : "A first round: some guesses from the name, some at random. Say yes to one and it follows that look."}">Keys</span><button class="btn" data-cx-more title="Other frames (M)">More</button>
       ${cxT.queue.length > 1 ? '<button class="btn" data-cx-next>Next concept</button>' : ""}<button class="btn pri" data-cx-close title="Back to the list (Esc)">Done</button></div>
@@ -5879,7 +5879,7 @@ async function cxDone() {
   await cxT.saves; loadConcepts(true);
 }
 document.addEventListener("keydown", (e) => {            // (capture: before anything else closes on Esc)
-  if (!cxOn() || !$("#lab").classList.contains("active") || labCur !== "concepts" || !$("#viewer").hidden || !$("#cmdk").hidden) return;
+  if (!cxOn() || !$("#lab").classList.contains("active") || labCur !== "concepts" || !$("#viewer").hidden || !$("#cmdk").hidden || document.querySelector("dialog[open]")) return;
   if (e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.("input, select, textarea")) return;
   const k = e.key.toLowerCase(), step = { arrowright: 1, arrowleft: -1, arrowdown: cxT.cols, arrowup: -cxT.cols }[k];
   if (step) { e.preventDefault(); cxMove(cxT.at + step); }
@@ -5905,6 +5905,7 @@ document.addEventListener("click", async (e) => {
     cat.view = ""; cat.tier = ""; cat.sortTouched = true; go("catalogue");
     await loadConcepts(); $("#cat-sort").value = "concept:" + row.dataset.cx; openCatalogue(); return;
   }
+  if (e.target.closest("[data-cx-ren]")) return cxRename(row ? row.dataset.cx : cxT.slug);
   if (row && e.target.closest("[data-cx-del]")) {
     if (!confirm(`Forget “${cxName(row.dataset.cx)}” and your marks for it?`)) return;
     try { await api(`/api/concepts/${encodeURIComponent(row.dataset.cx)}`, { method: "DELETE" }); } catch (err) { toast(err.message, true); }
@@ -5918,6 +5919,56 @@ document.addEventListener("click", async (e) => {
   if (ans) cxAnswer(+ans.closest(".cx-cell").dataset.i, ans.hasAttribute("data-cx-y") ? 1 : 0);
 });
 $("#cx-new")?.addEventListener("keydown", (e) => { if (e.key === "Enter") $("#cx-add").click(); });
+
+// --- another name for a concept, and its yes frames to look over when it has shifted ---------------
+async function cxRename(slug) {
+  const c = cxList.find((x) => x.slug === slug); if (!c || $("#cx-ren")) return;
+  const dlg = document.createElement("dialog"), off = new Set(); dlg.id = "cx-ren"; dlg.className = "dlg"; dlg.setAttribute("aria-label", `Rename ${c.name}`);
+  let frames = [], busy = false;
+  dlg.innerHTML = `<form><h2>Rename “${esc(c.name)}”${cxTag(c)}</h2>
+      <input id="cx-ren-n" value="${esc(c.name)}" maxlength="60" autocomplete="off" aria-label="New name" aria-describedby="cx-ren-e" /><p id="cx-ren-e" role="alert"></p>
+      <div class="cx-ren-f" hidden><p class="small"><b>Has it shifted?</b> These are the frames you said yes to, newest first. Click any that don't fit the new name and they become no's.</p><div class="cx-ren-g"></div></div>
+      <div class="row"><button class="btn pri" type="submit">Rename</button><button class="btn ghost" type="button" data-x>Cancel</button><span class="faint small">Everything it learned stays.</span></div></form>`;
+  document.body.append(dlg);
+  const inp = dlg.querySelector("input"), go = dlg.querySelector("[type=submit]"), err = dlg.querySelector("#cx-ren-e");
+  const label = () => { go.textContent = off.size ? `Rename, and ${off.size} to no` : "Rename"; };
+  const send = (body) => api(`/api/concepts/${encodeURIComponent(slug)}/rename`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.addEventListener("cancel", (e) => { if (busy) e.preventDefault(); });
+  inp.addEventListener("input", () => { err.textContent = ""; });
+  dlg.addEventListener("click", (e) => {
+    if (e.target.closest("[data-x]") && !busy) return dlg.close();
+    const b = e.target.closest("[data-ren]"); if (!b || busy) return;
+    const i = +b.dataset.ren; off.has(i) ? off.delete(i) : off.add(i);
+    b.classList.toggle("no", off.has(i)); b.setAttribute("aria-pressed", off.has(i)); label();
+  });
+  dlg.querySelector("form").addEventListener("submit", async (e) => {
+    e.preventDefault(); if (busy) return;
+    const name = inp.value.trim();
+    if (!name) { err.textContent = "Give it a name first."; return inp.focus(); }
+    if (name === c.name && !off.size) return dlg.close();
+    busy = true; go.disabled = true; if (off.size) go.textContent = "Learning…";
+    try {
+      const r = await send({ name, no: [...off].map((i) => [frames[i].key, frames[i].t]) });
+      dlg.close(); await cxRenamed(slug, r.was, r.name);
+      vmenuUndo(r.name === r.was ? `“${r.name}”: ${plural(r.turned, "frame")} switched to no.` : `“${r.was}” is now “${r.name}”${r.turned ? `, ${plural(r.turned, "frame")} switched to no` : ""}.`,
+        async () => { await send(r.undo); await cxRenamed(slug, r.name, r.was); });
+    } catch (x) { err.textContent = x.message; busy = false; go.disabled = false; label(); inp.focus(); }
+  });
+  dlg.showModal(); inp.focus(); inp.select();
+  try { frames = (await api(`/api/concepts/${encodeURIComponent(slug)}/yes`)).frames; } catch { return; }          // the name can be changed without them
+  if (!dlg.open || !frames.length) return;
+  dlg.querySelector(".cx-ren-g").innerHTML = frames.map((x, i) => `<button type="button" class="cx-cell cg-cell" data-ren="${i}" aria-pressed="false"><img data-lsrc="${x.thumb}&size=640" alt="Yes frame ${i + 1}" /></button>`).join("");
+  dlg.querySelector(".cx-ren-f").hidden = false;
+}
+async function cxRenamed(slug, was, now) {               // everywhere the old name was still showing, or waiting in a box
+  if (cxM.name === was) cxM.name = now; if (cg.name === was) cg.name = now; if (cxR.name === was) cxR.name = now;
+  hl.facetCache.clear(); hl.facetsFor = null;
+  for (const v of [$("#rv-v"), $("#viewer-v")]) if (v && cxlOn && cxlW.get(v)) cxlGet(v, true).catch(() => {});
+  await loadConcepts(true);
+  if (!cg.round) await cgLoad(); else if (cg.round.slug === slug) { cg.round.name = now; cgRender(); }
+  if (cxT.slug === slug) { const c = cxList.find((x) => x.slug === slug), h = $("#cx-teach .cx-top h2"); if (c && h) { h.title = c.name; h.innerHTML = esc(c.name) + cxTag(c); $("#cx-teach .cx-strip").innerHTML = cxStrip(c); cxPaint(); } }
+}
 
 // --- browse random frames, pick the ones that show something, and name it -----------
 document.addEventListener("input", (e) => { if (e.target.id === "cxr-name") cxR.name = e.target.value; });
@@ -6136,7 +6187,7 @@ $("#cg")?.addEventListener("click", (e) => {
   if (on("[data-cg-undo]")) return cgDo(async () => { await cgPost("undo"); cg.round = null; await Promise.all([cgLoad(), loadConcepts(true)]); });
 });
 document.addEventListener("keydown", (e) => {            // Enter saves · N new batch · B blacklists
-  if (!cgOpen() || cxOn() || !$("#viewer").hidden || !$("#cmdk").hidden || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  if (!cgOpen() || cxOn() || !$("#viewer").hidden || !$("#cmdk").hidden || document.querySelector("dialog[open]") || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   if (e.target.id === "cg-name") { if (e.key === "Enter") { e.preventDefault(); cgSave(); } return; }
   if (e.target.closest("input, select, textarea") || !(cg.round || cg.d?.group)) return;
   const k = e.key.toLowerCase();

@@ -2877,6 +2877,23 @@ def create_app(cfg=None):
         except LookupError as exc:
             raise HTTPException(404, str(exc))
 
+    @app.get("/api/concepts/{name}/yes")
+    def concepts_yes(name: str):
+        try:
+            return service.concept_yes_frames(name)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+
+    @app.post("/api/concepts/{name}/rename")
+    def concepts_rename(name: str, body: dict = Body(...)):
+        """{name, no: [[key, t], …], yes: […]}: another name, and marks to switch with it."""
+        try:
+            return service.concept_rename(name, str(body.get("name") or ""), no=body.get("no") or [], yes=body.get("yes") or [])
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, str(exc))
+
     @app.get("/api/concepts-random")
     def concepts_random(n: int = 24, vr: bool = False):
         return service.concept_random_frames(max(1, min(n, 96)), vr=vr)

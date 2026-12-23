@@ -609,11 +609,24 @@ class ConceptGroupsMixin:
 
     # --- naming -----------------------------------------------------------------------------------
 
+    def _cg_renamed(self, slug: str, old: str, new: str) -> None:
+        """A concept goes by another name now: so do the patterns that mention it."""
+        said = "looks like “{}”, which you already have".format
+        with self._cg_lock():
+            for bank in BANKS:
+                if bank.endswith("vr") != self._cx_is_vr(slug):
+                    continue
+                hit = [g for g in self._cg_state(bank)["groups"] if g.get("why") == said(old)]
+                for g in hit:
+                    g["why"], g["names"] = said(new), [new if n == old else n for n in g["names"]]
+                if hit:
+                    self._cg_save(bank)
+
     def _cg_mark(self, name: str, items: list[dict], bank: str = "") -> tuple[dict, list]:
         """Save marks, and what they replaced (for Undo): [key, t, label before or None, its scene]."""
         vr = bank.endswith("vr")
-        slug = self._cx_slug_for(name, vr)
-        was = {(x.key, round(x.time, 2)): int(x.label) for x in self._cx_store().for_profile(slug)}
+        slug = self._cx_find(name, vr)
+        was = {} if slug is None else {(x.key, round(x.time, 2)): int(x.label) for x in self._cx_store().for_profile(slug)}
         out = self.concept_label_many(name, items, vr=vr)
         return out, [[x["key"], round(float(x["t"]), 2), was.get((x["key"], round(float(x["t"]), 2))),
                       x.get("scene_id")] for x in items]
@@ -634,9 +647,9 @@ class ConceptGroupsMixin:
             items = [{**f, "label": 0 if (f["key"], f["t"]) in off else 1} for f in self._cg_frames(self._cg_own(g["items"], bank)[:n])]
             if not any(x["label"] for x in items):
                 raise ValueError("every frame is marked as not it — blacklist the batch instead")
-            slug = self._cx_slug_for(name, bank.endswith("vr"))
-            new = slug not in self._cx_reg()
+            new = self._cx_find(name, bank.endswith("vr")) is None
             out, was = self._cg_mark(name, items, bank)
+            slug = out["slug"]
             st["groups"].pop(i)
             st["seen"].append({"id": gid, "centre": g["centre"], "slug": slug, "at": time.time()})
             st["last"] = {"kind": "name", "label": f"“{out['name']}”", "group": g, "slug": slug, "new": new, "was": was}
