@@ -4814,22 +4814,23 @@ async function cxmOpen(v) {
 }
 function cxmClose(play = true) {
   if (!cxM.v) return;
+  if (cxP.id === "cxm-name") cxpClose();
   const v = cxM.v; cxM.el.remove(); cxM.v = cxM.el = null;
   if (play && cxM.play) v.play().catch(() => {});
 }
 const cxmSide = () => cxList.filter((c) => (c.kind || "visual") === "visual" && !!c.vr === !!cxlW.get(cxM.v).d.vr).sort((a, b) => b.last - a.last);
 function cxmDraw() {
-  const { el, i, name } = cxM, st = cxlW.get(cxM.v), d = st.d, t = d.times[i], all = cxmSide(), typing = el.contains(document.activeElement) && document.activeElement.tagName === "INPUT";
+  const { el, i, name } = cxM, st = cxlW.get(cxM.v), d = st.d, t = d.times[i], all = cxmSide(), box = document.activeElement, typing = box?.id === "cxm-name" && [box.selectionStart, box.selectionEnd];
   const chips = all.slice(0, 6), same = (c) => c.name.toLowerCase() === name.trim().toLowerCase();
   el.innerHTML = `<div class="cxm-pic"><img src="/api/frame?key=${encodeURIComponent(d.key)}&t=${t}&size=960" alt="The frame that will be saved" />
       <button data-m-step="-1" title="The frame before (←)" ${i ? "" : "disabled"}>‹</button><button data-m-step="1" title="The frame after (→)" ${i < d.times.length - 1 ? "" : "disabled"}>›</button></div>
     <div class="cxm-cap"><span>This frame, at ${fmt(t)}</span>${d.vr ? '<span class="cx-vr">VR</span>' : ""}<span class="grow"></span><button class="btn sm ghost" data-m-close title="Close (Esc)">Close</button></div>
     <div class="cxm-names">${chips.map((c) => `<button class="btn sm ${same(c) ? "on" : ""}" data-m-name="${esc(c.name)}">${esc(c.name)}</button>`).join("")}</div>
-    <input id="cxm-name" list="cxm-list" value="${esc(name)}" maxlength="60" placeholder="${all.length ? "Or type another, or a new one" : "Name what you see"}" autocomplete="off" />
-    <datalist id="cxm-list">${all.map((c) => `<option value="${esc(c.name)}">`).join("")}</datalist>
+    ${cxpBox("cxm-name", name, all.length ? "Or type another, or a new one" : "Name what you see")}
     <div class="cxm-ans"><button class="btn pri" data-m-ans="1" title="This frame shows it (Y)">Yes, it is</button><button class="btn" data-m-ans="0" title="This frame doesn't (N)">No, it isn't</button></div>
     <div class="cxm-said">${cxM.last ? `<span>${esc(cxM.last.text)}</span><button class="btn sm ghost" data-m-undo>Undo</button>` : ""}</div>`;
-  if (typing) { const x = $("#cxm-name"); x.focus(); x.setSelectionRange(x.value.length, x.value.length); }
+  if (typing) { const x = $("#cxm-name"); x.focus({ preventScroll: true }); x.setSelectionRange(...typing); }
+  if (cxP.id === "cxm-name") cxpDraw();
 }
 function cxmStep(by) { const n = cxlW.get(cxM.v).d.times.length; cxM.i = Math.max(0, Math.min(n - 1, cxM.i + by)); cxmDraw(); }
 async function cxmPost(body) {
@@ -5691,28 +5692,31 @@ $("#cx-order")?.addEventListener("click", (e) => {
 const cxShort = (c) => { const r = c.reliability, w = r[0].toUpperCase() + r.slice(1);
   return `<span class="cxp-st ${r === "taught well" ? "ok" : r === "getting there" || r === "checking" ? "mid" : ""}">${esc(w)}${c.accuracy != null ? `, ${cxPc(c.accuracy)}%` : r === "checking" ? `, ${c.checks || 0} of ${c.checks_need || 12}` : ""}</span>`; };
 const cxSlug = (s) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);      // as the server names them
-const cxNamed = (name) => { const s = cxSlug(name); return s ? cxVisual().find((c) => c.slug.replace(/--vr$/, "") === s) : null; };
-const cxpIs = (name) => { const c = cxNamed(name); return c ? cxShort(c) : cxSlug(name) ? '<span class="cxp-new">New concept</span>' : ""; };
-const cxpBox = (id, name, hint) => `<span class="cxp-w"><input id="${id}" class="cxp-in" value="${esc(name)}" maxlength="60" placeholder="${hint}" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cxp" aria-describedby="${id}-is" /><span class="cxp-is" id="${id}-is">${cxpIs(name)}</span></span>`;
-const cxP = { id: null, at: -1, rows: [], el: null };        // the box it's open for, the highlighted row
+const cxpSide = (id) => (id === "cxm-name" ? cxmSide() : cxVisual());      // in the player it's the scene that says Flat or VR
+const cxNamed = (name, id) => { const s = cxSlug(name); return s ? cxpSide(id).find((c) => c.slug.replace(/--vr$/, "") === s) : null; };
+const cxpIs = (name, id) => { const c = cxNamed(name, id); return c ? cxShort(c) : cxSlug(name) ? '<span class="cxp-new">New concept</span>' : ""; };
+const cxpBox = (id, name, hint) => `<span class="cxp-w"><input id="${id}" class="cxp-in" value="${esc(name)}" maxlength="60" placeholder="${hint}" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cxp" aria-describedby="${id}-is" /><span class="cxp-is" id="${id}-is">${cxpIs(name, id)}</span></span>`;
+const cxP = { id: null, at: -1, rows: [], el: null, typed: false };        // the box it's open for, the highlighted row, and whether to narrow it to what you typed
 const cxpIn = () => (cxP.id ? document.getElementById(cxP.id) : null);
 function cxpClose() {
   if (!cxP.id) return;
   const i = cxpIn(); i?.setAttribute("aria-expanded", "false"); i?.removeAttribute("aria-activedescendant");
   cxP.id = null; cxP.at = -1; cxP.el.hidden = true;
 }
-function cxpOpen(input) {
+function cxpOpen(input, typed = false) {
   if (!cxP.el) {
-    const el = cxP.el = document.createElement("div"); el.id = "cxp"; el.setAttribute("role", "listbox"); el.setAttribute("aria-label", "Your concepts"); document.body.append(el);
+    const el = cxP.el = document.createElement("div"); el.id = "cxp"; el.setAttribute("role", "listbox"); el.setAttribute("aria-label", "Your concepts");
     el.addEventListener("mousedown", (e) => { if (e.target.closest("[data-cxp]")) e.preventDefault(); });       // the box keeps the cursor
     el.addEventListener("click", (e) => { const r = e.target.closest("[data-cxp]"); if (r) cxpPick(+r.dataset.cxp); });
   }
+  const on = document.fullscreenElement || document.body; if (cxP.el.parentNode !== on) on.append(cxP.el);
   if (cxP.id !== input.id) { cxP.id = input.id; cxP.at = -1; }
+  cxP.typed = typed;
   cxpDraw();
 }
 function cxpDraw() {
   const i = cxpIn(), el = cxP.el; if (!i || !i.offsetParent) return cxpClose();
-  const q = i.value.trim().toLowerCase(), s = cxSlug(i.value), all = cxVisual().sort(CX_BY.last);
+  const q = cxP.typed ? i.value.trim().toLowerCase() : "", s = cxP.typed ? cxSlug(i.value) : "", all = cxpSide(i.id).sort(CX_BY.last);
   const maybe = i.id === "cg-name" ? (cg.d?.group?.names || []).map((n) => cxNamed(n)?.slug) : [];
   const rank = (c) => { const n = c.name.toLowerCase(); return !q ? (maybe.includes(c.slug) ? 0 : 1) : n.startsWith(q) ? 0 : n.includes(q) ? 1 : s && c.slug.includes(s) ? 2 : 9; };
   const rows = all.map((c) => [rank(c), c]).filter(([k]) => k < 9).sort((a, b) => a[0] - b[0]).map(([, c]) => c);
@@ -5720,7 +5724,7 @@ function cxpDraw() {
   const name = (n) => { const k = q ? n.toLowerCase().indexOf(q) : -1; return k < 0 ? esc(n) : `${esc(n.slice(0, k))}<b>${esc(n.slice(k, k + q.length))}</b>${esc(n.slice(k + q.length))}`; };
   const row = (k, cls, html) => `<div class="cxp-r ${cls}" role="option" id="cxp-${k}" data-cxp="${k}" aria-selected="${k === cxP.at}">${html}</div>`;
   let html = rows.map((c, k) => row(k, "", `<span class="cxp-n">${name(c.name)}${!q && maybe.includes(c.slug) ? '<i>fits this batch</i>' : ""}</span>${cxShort(c)}<span class="cxp-m">${c.yes} yes · ${c.no} no</span>`)).join("");
-  if (s && !cxNamed(i.value)) { html += row(rows.length, "new", `<span class="cxp-n">New concept: “${esc(i.value.trim())}”</span>`); cxP.rows.push(i.value.trim()); }
+  if (s && !cxNamed(i.value, i.id)) { html += row(rows.length, "new", `<span class="cxp-n">New concept: “${esc(i.value.trim())}”</span>`); cxP.rows.push(i.value.trim()); }
   if (!html) return cxpClose();
   cxP.at = Math.min(cxP.at, cxP.rows.length - 1);
   const top = el.hidden ? 0 : el.scrollTop; el.innerHTML = html; el.hidden = false; el.scrollTop = top;
@@ -5733,6 +5737,10 @@ function cxpPlace() {                                    // over the box; under 
   el.style.width = `${w}px`; el.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
   el.style.maxHeight = `${Math.min(over ? up : down, innerHeight * .5)}px`;
   el.style.top = over ? "auto" : `${r.bottom + 6}px`; el.style.bottom = over ? `${innerHeight - r.top + 6}px` : "auto";
+  const m = i.closest(".cxm")?.getBoundingClientRect(); if (!m) return;
+  if (m.left >= w + 16) {                                // the player's box: beside it, so the frame you're naming stays in view
+    el.style.left = `${m.left - w - 8}px`; el.style.top = "auto"; el.style.bottom = `${innerHeight - m.bottom}px`; el.style.maxHeight = `${Math.min(m.bottom - 16, innerHeight * .5)}px`;
+  } else el.style.maxHeight = `${Math.min(over ? up : down, 240)}px`;
 }
 function cxpMark() {
   const i = cxpIn(); cxP.el.querySelectorAll("[data-cxp]").forEach((x, k) => { x.classList.toggle("on", k === cxP.at); x.setAttribute("aria-selected", k === cxP.at); });
@@ -5747,8 +5755,8 @@ function cxpPick(k) {                                    // it only fills the bo
 }
 document.addEventListener("input", (e) => {
   if (!e.target.classList?.contains("cxp-in")) return;
-  document.getElementById(`${e.target.id}-is`).innerHTML = cxpIs(e.target.value);
-  cxP.at = -1; if (cxP.el) cxP.el.scrollTop = 0; cxpOpen(e.target);
+  document.getElementById(`${e.target.id}-is`).innerHTML = cxpIs(e.target.value, e.target.id);
+  cxP.at = -1; if (cxP.el) cxP.el.scrollTop = 0; cxpOpen(e.target, true);
 });
 document.addEventListener("click", (e) => { if (e.target.classList?.contains("cxp-in") && !cxP.id) cxpOpen(e.target); });
 document.addEventListener("pointerdown", (e) => { if (cxP.id && e.target !== cxpIn() && !e.target.closest?.("#cxp")) cxpClose(); }, true);
@@ -5756,7 +5764,7 @@ document.addEventListener("focusin", (e) => { if (cxP.id && !e.target.classList?
 document.addEventListener("scroll", (e) => { if (cxP.id && e.target !== cxP.el) cxpPlace(); }, true);
 addEventListener("resize", () => { if (cxP.id) cxpPlace(); });
 addEventListener("hashchange", cxpClose);
-document.addEventListener("keydown", (e) => {            // before the page's own keys: Enter on a row picks it, and doesn't save
+window.addEventListener("keydown", (e) => {              // before the page's own keys and the player's: Enter on a row picks it, and doesn't save
   if (!e.target.classList?.contains("cxp-in") || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
   const eat = () => { e.preventDefault(); e.stopImmediatePropagation(); }, by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
   if (by) {

@@ -1936,11 +1936,11 @@ html.hide-nums #stats-body .pd-stat b .num { display: none; }
 .cg-cell.yes::after { content: "Yes"; position: absolute; left: 8px; bottom: 8px; padding: 1px 8px; border-radius: 99px; background: #000a; color: var(--ok); font-weight: 600; font-size: 13px; }
 .cg-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .cg-bar { position: sticky; bottom: 0; z-index: 2; margin-top: 12px; padding: 12px 0; gap: 10px; flex-wrap: wrap; align-items: center; background: var(--panel); }
-.cxp-w { position: relative; flex: 0 1 480px; min-width: 300px; } .cxp-w input { width: 100%; padding-right: 200px; text-overflow: ellipsis; } .cxp-w input:placeholder-shown { padding-right: 12px !important; }
+.cxp-w { position: relative; flex: 0 1 480px; min-width: 300px; } .cxp-w input { width: 100%; padding-right: 200px; text-overflow: ellipsis; } .cxm .cxp-w { display: block; min-width: 0; } .cxp-w input:placeholder-shown { padding-right: 12px !important; }
 .cxp-is { position: absolute; right: 12px; top: 0; bottom: 0; display: flex; align-items: center; pointer-events: none; font-size: 12px; } .cxp-new { color: var(--accent2); }
 .cxp-st { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; color: var(--ano); } .cxp-st.mid { color: var(--fg); } .cxp-st.ok { color: var(--ok); }
 .cxp-st::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; }
-#cxp { position: fixed; z-index: 50; box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; padding: 6px; border: 1px solid var(--line2); border-radius: 12px; background: var(--panel2); box-shadow: 0 12px 40px #000a; }
+#cxp { position: fixed; z-index: 75; box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; padding: 6px; border: 1px solid var(--line2); border-radius: 12px; background: var(--panel2); box-shadow: 0 12px 40px #000a; }
 .cxp-r { display: grid; grid-template-columns: minmax(0, 1fr) 172px 112px; gap: 12px; align-items: center; min-height: 36px; padding: 0 10px; border-radius: 8px; cursor: pointer; font-size: 14px; }
 .cxp-r:hover { background: rgba(255, 255, 255, .06); } .cxp-r.on { background: rgba(255, 255, 255, .14); } .cxp-r .cxp-st { font-size: 12px; }
 .cxp-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); } .cxp-n i { margin-left: 8px; font-style: normal; font-size: 12px; color: var(--dim); }
