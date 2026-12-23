@@ -13,10 +13,10 @@ page only reads what it kept.
 Flat and VR scenes are looked through apart, each with its own list.
 
 "What I love" starts from your Légendaires and keeps the patterns clearly more
-common there than in the rest of your graded scenes. "My moments" starts from the
-moments you saved or gave a 👍, and compares each with the rest of its own scene:
-same performer, same studio, so what differs is the moment. To keep both honest,
-a pattern found in one half of the scenes is counted in the other half.
+common there than in the rest of your graded scenes: a pattern found in one half
+of the scenes is counted in the other half. "My moments" lists every look that
+keeps coming back in the moments you saved or gave a 👍; the ones clearly more
+common there than in the rest of the same scenes come first.
 
 State: state/concept_groups.json (and _vr, _love, _moments …) — the groups still to look at, what you named
 or blacklisted (recognised by likeness, so it stays gone after a refresh), what
@@ -48,11 +48,14 @@ LOVE_MIN = 40              # "What I love" needs this many Légendaires, and as 
 LOVE_REST = 1200           # …of which it reads at most this many
 LOVE_SURE, LOVE_MORE = 3.0, 1.3     # more common in your Légendaires beyond luck (standard errors), and by this much
 MOMENTS_MIN, MOMENTS_IN = 40, 20    # "My moments" needs this many, in this many scenes
-MOMENT_SCENES = 6          # a pattern of your moments is in at least this many of them
+MOMENT_SCENES = 5          # a look is listed when your moments show it in at least this many scenes
+MOMENTS_MOST = 6000        # more moments than this: an even draw of them
 MOMENT_SAME = 4.0          # seconds: a save and a 👍 this close are one moment
 MOMENT_FRAME = 8.0         # …and the frame that stands for a moment is at most this far from it
+MOMENT_STRAY = 0.6         # a moment that fits its look less than this, next to the others in it, isn't one of them
 MOMENT_AWAY, MOMENT_REST = 30.0, 40    # its scene's other frames: this far from any moment, at most this many
-MOMENT_SIZES = (10, 30)    # looks for patterns of about this many moments
+MOMENT_ALIKE = (0.9, 0.8, 0.7, 0.6, 0.5)     # how far apart moments of one look may be, from loose to strict …
+MOMENT_SPLIT = 0.6         # … going stricter while that separates looks that are less alike than this
 COVERED = 0.7              # this share already shows a concept you taught
 ENDS = 0.02                # first / last share of a scene
 WAIT_FOR = ("ingest", "embed", "fix", "warmup", "sync", "backup", "restore")
@@ -161,7 +164,7 @@ class ConceptGroupsMixin:
         else:
             k = int(np.clip(len(X) // FRAMES_PER_GROUP, 2, GROUPS))
             lab = MiniBatchKMeans(k, batch_size=4096, n_init=3, max_iter=60, random_state=0).fit_predict(X)
-            groups = [(np.flatnonzero(lab == g), None) for g in range(k)]
+            groups = [(np.flatnonzero(lab == g), {}) for g in range(k)]
 
         def item(i):
             return [spans[which[i]][2], round(float(t[i]), 2), sids[which[i]]]
@@ -182,23 +185,30 @@ class ConceptGroupsMixin:
         with self._cg_lock():
             # what you named or blacklisted on either list of this side
             had = [s for b in BANKS if b.endswith("vr") == vr for s in self._cg_state(b)["seen"]]
-            gone = [np.asarray(s["centre"], np.float32) for s in had]
-        gone = _unit(np.stack([g for g in gone if len(g) == len(mean)]) - mean) if any(
-            len(g) == len(mean) for g in gone) else None
+            had = [s for s in had if len(s["centre"]) == len(mean)]
+        gone = _unit(np.asarray([s["centre"] for s in had], np.float32) - mean) if had else None
+        tally = {"stamp": "", "scenes": 0, "found": 0, "named": 0, "blacklisted": 0, "skipped": 0}
+
+        def drop(s):
+            tally["named" if s.get("slug") else "blacklisted" if s.get("black") else "skipped"] += 1
+
         few = MOMENT_SCENES if moments else MIN_SCENES
-        stamp, found = format(int(time.time()), "x"), []
-        for g, (mem, share) in enumerate(groups):
+        stamp, found = format(time.time_ns() // 1000, "x"), []
+        tally["stamp"] = stamp
+        for g, (mem, more) in enumerate(groups):
             if stopped():
                 return {"groups": 0}
             if len(mem) < few:
                 continue
             centre = _unit(X[mem].mean(axis=0))
-            if gone is not None and float((gone @ centre).max()) >= SAME:
-                continue                               # you named or blacklisted this one before
             sim = X @ centre
             order = mem[np.argsort(-sim[mem])]
             best = one_per_scene(order, KEEP_FRAMES)
             if len(best) < few:
+                continue
+            tally["found"] += 1
+            if gone is not None and float((like := gone @ centre).max()) >= SAME:
+                drop(had[int(like.argmax())])          # you named or blacklisted this one before
                 continue
             show = best[:SHOW]
             inside = np.zeros(len(X), bool)
@@ -211,30 +221,41 @@ class ConceptGroupsMixin:
             mix = [x for pair in zip(outside, fringe) for x in pair]
             mix += [x for x in outside + fringe if x not in mix]
             why = self._cg_doubt(show, sids, which, pool, ends, raw)
+            if more.get("disliked"):
+                why = "just as common where you gave a 👎"
             found.append({"id": f"{stamp}-{g}", "scenes": len({int(w) for w in which[mem]}),
                           "items": [item(i) for i in best], "edge": [item(i) for i in mix], "far": [item(i) for i in far],
                           "centre": [round(float(x), 5) for x in raw[mem].mean(axis=0)], "why": why,
-                          "tight": float(sim[show].mean()), "names": [], "share": share})
+                          "tight": float(sim[show].mean()), "names": [], **more})
             if job is not None and g % 20 == 0:
                 job.progress = {"stage": "grouping look-alikes", "done": g, "total": len(groups)}
         stage("checking them against your concepts")
         self._cg_covered(found, vr)
-        if love or moments:                            # something new to put a name to
-            found = [f for f in found if not (f["why"] or "").startswith("looks like")]
         self._cg_names(found)
         with self._cg_lock():
             passed = state["later"][:]
         for f in found:
             f["again"] = self._cg_is_seen(f["centre"], passed, mean)
-        # new ones first, then those you passed on; the clearest patterns in the most
-        # scenes first, the doubtful ones at the back
-        found.sort(key=lambda x: (x["again"], bool(x["why"]), -(x["share"][0] - x["share"][1]) if x["share"]
-                                  else -x["tight"] * np.log(x["scenes"])))
+        # new ones first, then those you passed on; the clearest patterns in the most scenes
+        # first, the doubtful ones behind them, and what a concept already covers at the back
+        def turn(x):
+            how = (-(x["share"][0] - x["share"][1]),) if love else (-x["clear"], -x["scenes"]) if moments \
+                else (-x["tight"] * np.log(x["scenes"]),)
+            return (x["again"], bool(x.get("covered")) and (love or moments), bool(x["why"]), *how)
+
+        found.sort(key=turn)
         with self._cg_lock():
             # named or blacklisted while this ran: still gone
             seen_now = state["seen"][:]
-            fresh = [f for f in found if not self._cg_is_seen(f["centre"], seen_now, mean)]
-            state.update(groups=fresh, mean=[round(float(x), 5) for x in mean], at=time.time(), last=None)
+            fresh = []
+            for f in found:
+                s = next((s for s in seen_now if self._cg_is_seen(f["centre"], [s], mean)), None)
+                drop(s) if s else fresh.append(f)
+            at1 = kind == 1 if moments else np.array([pool[sids[w]].get("tier") == "legendaire" for w in which], bool)
+            tally["scenes"] = len({int(w) for w in which[at1]})
+            if moments:
+                tally["moments"] = int(at1.sum())
+            state.update(groups=fresh, tally=tally if love or moments else None, mean=[round(float(x), 5) for x in mean], at=time.time(), last=None)
             self._cg_save(bank)
         return {"groups": len(fresh), "frames": len(X), "scenes": len({int(w) for w in which})}
 
@@ -291,6 +312,9 @@ class ConceptGroupsMixin:
             what = "VR " if vr else ""
             raise RuntimeError(f"Not enough yet: this needs {MOMENTS_MIN} saved or liked moments in {MOMENTS_IN} {what}scenes that Peaks has "
                                f"looked at, and you have {n} in {len(got)}")
+        if n > MOMENTS_MOST:
+            keep = set(np.random.default_rng(0).permutation([i for f in got.values() for i in f])[:MOMENTS_MOST].tolist())
+            got = {s: f for s, w in got.items() if (f := [i for i in w if i in keep])}
         at, kind = [], []
         for s, f in got.items():
             a, b = idx._key_rows[idx.sid_key[s]]
@@ -309,75 +333,77 @@ class ConceptGroupsMixin:
 
     @staticmethod
     def _cg_moments(X, which, kind) -> list:
-        """[(the moments that show a pattern, [its share of your moments, its share of
-        the rest of those scenes])]: only what's clearly more common at your moments,
-        scene by scene, and not just as common where you gave a 👎."""
-        from sklearn.cluster import MiniBatchKMeans
+        """[(the moments that show one look, {"count", "of", "clear", "disliked"})] for every
+        look in MOMENT_SCENES scenes or more. `clear`: how much more common it is at your
+        moments than in the rest of those scenes, when that's beyond luck, else 0."""
+        from scipy.cluster.hierarchy import fcluster, linkage
 
-        def per_scene(hit, k):
-            """{scene: the share of its frames of this kind that show it}"""
-            i = np.flatnonzero(kind == k)
+        fav = np.flatnonzero(kind == 1)
+        M = X[fav].astype(np.float64)
+        if len(fav) < 2:
+            return []
+        tree = linkage(M, "average", metric="cosine")
+        cuts = [fcluster(tree, d, "distance") for d in MOMENT_ALIKE]
+
+        def looks(m, level) -> list:
+            """The looks inside these moments: one, or the several that a stricter cut tells apart."""
+            for lv in range(level, len(cuts)):
+                parts = [p for g in np.unique(cuts[lv][m]) if len(np.unique(which[fav[p := m[cuts[lv][m] == g]]])) >= MOMENT_SCENES]
+                if len(parts) > 1:
+                    C = _unit(np.stack([M[p].sum(axis=0) for p in parts]))
+                    if float((C @ C.T).min()) < MOMENT_SPLIT:
+                        return [x for p in parts for x in looks(p, lv + 1)]
+            return [m]
+
+        def per_scene(hit, k, side):
+            """{scene: the share of its frames of this kind that show it}, on one side"""
+            i = np.flatnonzero((kind == k) & side)
             s, inv = np.unique(which[i], return_inverse=True)
             return s, np.bincount(inv, hit[i], len(s)) / np.maximum(1, np.bincount(inv, minlength=len(s)))
 
-        fav = kind == 1
-        scenes = np.unique(which[fav])
+        def compare(m) -> tuple[float, bool]:
+            """Learned from the moments in one half of the scenes, counted in the other half, both ways."""
+            a, b, d = [], [], []
+            for h in (0, 1):
+                here, own = half[which] == h, m[half[which[m]] == h]
+                if len(own) < 3:
+                    continue
+                whole = X[own].sum(axis=0)
+                sim = X @ _unit(whole)
+                fair = sim.copy()                      # its own moments are judged against the others in it
+                fair[own] = (_unit(whole - X[own]) * X[own]).sum(axis=1)
+                mine, rest = fair[here & (kind == 1)], fair[here & (kind == 2)]
+                # where it ends: what tells moments from the rest best
+                edge = max(np.quantile(fair[own], np.linspace(0.02, 0.98, 25)), key=lambda e: (mine >= e).mean() - (rest >= e).mean())
+                hit = (sim >= edge).astype(float)
+                s1, x = per_scene(hit, 1, ~here)
+                s2, y = per_scene(hit, 2, ~here)
+                both = np.intersect1d(s1, s2)
+                a.append(x[np.searchsorted(s1, both)])
+                b.append(y[np.searchsorted(s2, both)])
+                d.append(per_scene(hit, 3, half[which] != h)[1])
+            if not a:
+                return 0.0, False
+            a, b, d = np.concatenate(a), np.concatenate(b), np.concatenate(d)
+            gain = a - b
+            sure = (len(gain) >= 3 and (gain > 0).sum() >= 3 and a.mean() >= LOVE_MORE * b.mean()
+                    and gain.mean() >= LOVE_SURE * max(float(gain.std(ddof=1)), 1e-6) / np.sqrt(len(gain)))
+            return float(gain.mean()) if sure else 0.0, len(d) >= 10 and float(d.mean()) * LOVE_MORE >= float(a.mean()) > 0
+
+        scenes = np.unique(which)
         half = np.zeros(int(which.max()) + 1, int)
         half[scenes] = np.random.default_rng(1).permutation(len(scenes)) % 2
-        kept: list = []
-        for h in (0, 1):
-            mine = np.flatnonzero(fav & (half[which] == h))
-            for size in MOMENT_SIZES:
-                k = int(np.clip(len(mine) // size, 2, GROUPS // 2))
-                lab = MiniBatchKMeans(k, batch_size=4096, n_init=5, max_iter=60, random_state=0).fit_predict(X[mine])
-                for g in range(k):
-                    m = mine[lab == g]
-                    if len(np.unique(which[m])) < 3:
-                        continue
-                    here = half[which] == h
-                    best = None
-                    # as grouped, then without the half that fits least; each with many places to
-                    # end it. What tells moments from the rest best wins, in the half it was found in
-                    for _ in range(2):
-                        whole = X[m].sum(axis=0)
-                        c = _unit(whole)
-                        # its own moments are judged against the others in it: a new one can't do better
-                        own = (_unit(whole - X[m]) * X[m]).sum(axis=1)
-                        fair = X @ c
-                        fair[m] = own
-                        for e in np.quantile(fair[mine], np.linspace(0.02, 0.98, 25)):
-                            won = float((fair[here & fav] >= e).mean() - (fair[here & (kind == 2)] >= e).mean())
-                            if best is None or won > best[0]:
-                                best = (won, c, e)
-                        m = m[own >= np.median(own)]
-                        if len(m) < 3:
-                            break
-                    _, c, edge = best
-                    edge = float(edge)
-                    sim = X @ c
-                    hit = (sim >= edge).astype(float)
-                    s1, a = per_scene(hit, 1)
-                    s2, b = per_scene(hit, 2)
-                    both = np.intersect1d(s1[half[s1] != h], s2)
-                    if len(both) < 3:
-                        continue
-                    a, b = a[np.searchsorted(s1, both)], b[np.searchsorted(s2, both)]
-                    gain, spread = a - b, float((a - b).std(ddof=1))
-                    share = [float(a.mean()), float(b.mean())]
-                    if gain.mean() < LOVE_SURE * max(spread, 1e-6) / np.sqrt(len(both)) or share[0] < LOVE_MORE * share[1]:
-                        continue
-                    if (gain > 0).sum() < 3:
-                        continue
-                    s3, d = per_scene(hit, 3)
-                    if len(s3) >= 10 and (share[0] < LOVE_MORE * d.mean() or share[0] - d.mean()
-                                          < 2 * np.sqrt(a.var(ddof=1) / len(a) + d.var(ddof=1) / len(d))):
-                        continue
-                    kept.append((float(gain.mean()), c, np.flatnonzero(fav & (hit > 0)), [round(x, 3) for x in share]))
-        out: list = []
-        for _, c, mem, share in sorted(kept, key=lambda x: -x[0]):       # one that's mostly the same moments as another adds nothing
-            if not any(float(c @ o[0]) >= SAME or np.isin(mem, o[1]).mean() > MOSTLY for o in out):
-                out.append((c, mem, share))
-        return [(mem, share) for _, mem, share in out]
+        out = []
+        for g in np.unique(cuts[0]):
+            for m in looks(np.flatnonzero(cuts[0] == g), 1):
+                whole = M[m].sum(axis=0)
+                own = (_unit(whole - M[m]) * M[m]).sum(axis=1)
+                m = fav[m[own >= MOMENT_STRAY * np.median(own)]]
+                if len(np.unique(which[m])) < MOMENT_SCENES:
+                    continue
+                clear, disliked = compare(m)
+                out.append((m, {"count": len(m), "of": len(fav), "clear": round(clear, 4), "disliked": disliked}))
+        return out
 
     @staticmethod
     def _cg_love(X, which, sids, pool) -> list:
@@ -418,7 +444,7 @@ class ConceptGroupsMixin:
         for gain, c, mem, share in sorted(kept, key=lambda x: -x[0]):       # both halves find the same ones: once each
             if not any(float(c @ o[0]) >= SAME for o in out):
                 out.append((c, mem, share))
-        return [(mem, share) for _, mem, share in out]
+        return [(mem, {"share": share}) for _, mem, share in out]
 
     @staticmethod
     def _cg_sample(idx, sk, pool):
@@ -468,7 +494,7 @@ class ConceptGroupsMixin:
             for slug, nm in taught:
                 p = self._cx_says(slug, [(k, t) for k, t, _ in f["items"][:8]])
                 if len(p) and float((p > 0.5).mean()) >= COVERED:
-                    f["why"] = f"looks like “{nm}”, which you already have"
+                    f["why"], f["covered"] = f"looks like “{nm}”, which you already have", True
                     f["names"] = [nm]
                     break
 
@@ -523,11 +549,17 @@ class ConceptGroupsMixin:
             st = self._cg_state(bank)
             out = {"at": st["at"], "left": len(st["groups"]), "group": None,
                    "undo": (st["last"] or {}).get("label"),
-                   "skipped": sum(self._cg_old_skip(s) for s in st["seen"])}
+                   "skipped": sum(self._cg_old_skip(s) for s in st["seen"]), "tally": None}
+            if t := st.get("tally"):                   # with what you named or blacklisted since it looked
+                now = [s for s in st["seen"] if str(s.get("id", "")).startswith(t["stamp"] + "-")]
+                out["tally"] = {**{k: v for k, v in t.items() if k != "stamp"},
+                                "named": t["named"] + sum(bool(s.get("slug")) for s in now),
+                                "blacklisted": t["blacklisted"] + sum(bool(s.get("black")) for s in now)}
             if st["groups"]:
                 g = st["groups"][0]
                 out["group"] = {"id": g["id"], "scenes": g["scenes"], "why": g["why"], "names": g["names"][:5],
                                 "again": bool(g.get("again")), "share": g.get("share"),
+                                "count": g.get("count"), "of": g.get("of"), "clear": bool(g.get("clear")),
                                 "items": self._cg_frames(self._cg_own(g["items"], bank)[:n])}
             return out
 

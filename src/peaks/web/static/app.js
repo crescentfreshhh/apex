@@ -5943,6 +5943,14 @@ function cgPoll() {                                    // only while you're look
   if (document.hidden) return document.addEventListener("visibilitychange", cgPoll, { once: true });
   cgLoad();
 }
+function cgNone(t) {                                   // an empty list says why, in numbers
+  const mom = cgSrc === "moments", more = mom ? "saved or liked more" : "graded more";
+  if (!t) return "Click Look again: Peaks lists more than it did last time.";
+  const all = [[t.named, "you've named"], [t.blacklisted, "you blacklisted"], [t.skipped, "you skipped"]].filter(([n]) => n);
+  return `Peaks compared ${mom ? `${plural(t.moments, "moment")} in ${plural(t.scenes, "scene")}` : `${plural(t.scenes, "Légendaire")} with your other graded scenes`}. ${
+    !t.found ? (mom ? "No look came back in 5 different scenes yet." : "Nothing is clearly more common in your Légendaires yet.")
+      : `It found ${plural(t.found, "look")}: ${all.map(([n, s]) => `${n} ${s}`).join(", ")}.`} Look again after you've ${more}.`;
+}
 const cgCell = (x, i, cls) => `<button type="button" class="cx-cell cg-cell ${cls}" data-cg="${i}"><img data-lsrc="${cxPic(x, 900)}" alt="Frame ${i + 1}" /></button>`;
 function cgRender() {
   const box = $("#cg"), d = cg.d, g = d?.group; if (!box || !d) return;
@@ -5965,15 +5973,15 @@ function cgRender() {
       <span class="faint small">${run ? esc(d.job.stage || "starting") + "…" : d.at ? `${plural(d.left, "pattern")} to look at` : ""}</span>
       <span class="grow"></span>${undo}${d.skipped && !run ? `<button class="btn sm ghost" data-cg-unskip title="The old Skip button hid these for good">Bring back ${d.skipped} skipped</button>` : ""}${find}</div>`;
   if (!g) {
-    box.innerHTML = head + `<p class="cap">${why ? esc(why) + "." : cgSrc === "moments" ? (d.at ? "Nothing else stands out at your moments that your concepts don't already cover. Look again after you've saved or liked more."
-      : `Peaks looks for what shows up more at the ${cxVr ? "VR " : ""}moments you saved or gave a 👍 than in the rest of those scenes, and you say what it is.`)
-      : cgSrc ? (d.at ? "Nothing else stands out in your Légendaires that your concepts don't already cover. Look again after you've graded more."
+    box.innerHTML = head + `<p class="cap">${why ? esc(why) + "." : cgSrc === "moments" ? (d.at ? cgNone(d.tally)
+      : `Peaks looks for what keeps coming back in the ${cxVr ? "VR " : ""}moments you saved or gave a 👍, and you say what it is.`)
+      : cgSrc ? (d.at ? cgNone(d.tally)
       : `Peaks looks for what shows up more in your ${cxVr ? "VR " : ""}Légendaires than in the rest of your graded scenes, and you say what it is.`) : d.at ? "That's all of them. Look again after you've added scenes, and new patterns will show up here."
       : `Peaks looks through your Légendaire and Exceptionnelle ${cxVr ? "VR " : ""}scenes for frames that look alike, and you say what they are.`}</p>`;
     return;
   }
   box.innerHTML = head + `<div class="cg-ask"><b>What do these have in common?</b>
-      <span class="faint small">${g.share ? `In about <b class="cg-share">${cxPc(g.share[0])}%</b> of your ${cgSrc === "moments" ? "moments" : "Légendaires"}, ${cxPc(g.share[1])}% of the rest${cgSrc === "moments" ? " of those scenes" : ""}` : `Seen in ${plural(g.scenes, "scene")}`}${g.why ? ` · ${esc(g.why)}` : ""}${g.again ? " · you passed on this one before" : ""}. Click any that don't belong.</span></div>
+      <span class="faint small">${g.count ? `<b class="cg-share">${g.count}</b> of your ${plural(g.of, "moment")}, in ${plural(g.scenes, "scene")}${g.clear ? ". Clearly more than in the rest of those scenes" : ""}` : g.share ? `In about <b class="cg-share">${cxPc(g.share[0])}%</b> of your ${cgSrc === "moments" ? "moments" : "Légendaires"}, ${cxPc(g.share[1])}% of the rest${cgSrc === "moments" ? " of those scenes" : ""}` : `Seen in ${plural(g.scenes, "scene")}`}${g.why ? ` · ${esc(g.why)}` : ""}${g.again ? " · you passed on this one before" : ""}. Click any that don't belong.</span></div>
     <div class="cg-grid">${g.items.map((x, i) => cgCell(x, i, cg.no.has(i) ? "no" : "")).join("")}</div>
     <div class="row cg-bar"><input id="cg-name" list="cg-names" value="${esc(cg.name)}" maxlength="60" placeholder="Name it: a new concept, or one you have" />
       <datalist id="cg-names">${cxVisual().map((c) => `<option value="${esc(c.name)}">`).join("")}</datalist>

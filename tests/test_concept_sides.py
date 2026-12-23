@@ -329,6 +329,8 @@ def test_what_i_love_finds_what_sets_the_legendaires_apart(lovers):
     out = svc.concept_group_name(g["id"], "The one", bank="love")
     svc.concept_group_round(out["slug"], [{**x, "label": int(_shows(svc, x) == 3)} for x in out["round"]], bank="love")
     assert out["slug"] == "the-one" and svc.run_concept_groups(bank="love")["groups"] == 0
+    none = svc.concept_groups(bank="love")
+    assert none["group"] is None and none["tally"] == {"scenes": 60, "found": 1, "named": 1, "blacklisted": 0, "skipped": 0}
     left = svc.run_concept_groups()["groups"]                            # named here: gone from the other list too
     seen = [_shows(svc, x) for f in svc._cg_state()["groups"] for x in svc._cg_frames(f["items"][:5])]
     assert left and 3 not in seen
@@ -417,38 +419,126 @@ def _suggested(svc, bank="moments"):
     return svc._cg_state(bank)["groups"]
 
 
-def test_my_moments_finds_the_look_you_pick_out(moments):
+def _look(svc, g):
+    """The look of a batch, which all its shown frames share (bar a few)."""
+    seen = [_at(svc, x) for x in svc._cg_frames(g["items"][:24])]
+    top = max(set(seen), key=seen.count)
+    assert seen.count(top) >= 0.8 * len(seen)
+    return top
+
+
+def test_my_moments_lists_what_keeps_coming_back_and_the_look_you_pick_out_first(moments):
     svc = moments
     svc.save([(str(i), svc.at_burst(str(i)) + 2.5) for i in range(0, 40)])             # half saved, half 👍
     svc.mark([(str(i), svc.at_burst(str(i))) for i in range(40, 80)] + _anywhere(svc, map(str, range(80, 120))), 1)
     groups = _suggested(svc)
-    first = svc._cg_frames(groups[0]["items"])
-    assert {_at(svc, x) for x in first[:24]} == {4} and len(first) >= 40          # the ones shown
-    assert all(x["scene_id"] in {str(i) for i in range(120)} for x in first)
-    assert np.mean([_at(svc, x) == 4 for x in first]) > 0.8
-    assert groups[0]["share"][0] > 0.4 and groups[0]["share"][1] < 0.1
-    said = [{(x[0], x[1]) for x in g["items"]} for g in groups]           # no batch that mostly repeats another
-    assert all(len(b & a) <= 0.6 * len(b) for i, a in enumerate(said) for b in said[i + 1:])
-    assert {_at(svc, x) for g in groups for x in svc._cg_frames(g["items"][:10])} == {4}      # look 0 is all over those scenes: not about the moments
+    looks = [_look(svc, g) for g in groups]
+    assert looks[0] == 4 and len(set(looks)) == len(looks) >= 3           # one batch a look
+    assert groups[0]["clear"] and not any(g["clear"] for g in groups[1:])
+    assert 80 <= groups[0]["count"] <= 88 and groups[0]["of"] == 120
+    shown = svc.concept_groups(bank="moments")["group"]
+    assert shown["clear"] is True and (shown["count"], shown["of"]) == (groups[0]["count"], 120)
+    assert [g["scenes"] for g in groups[1:]] == sorted((g["scenes"] for g in groups[1:]), reverse=True)
 
+    first = svc._cg_frames(groups[0]["items"])
     out = svc.concept_group_name(groups[0]["id"], "The one", bank="moments")
     assert len(out["round"]) == 12 and not {x["scene_id"] for x in out["round"]} & {x["scene_id"] for x in first[:24]}
     svc.concept_group_round(out["slug"], [{**x, "label": int(_at(svc, x) == 4)} for x in out["round"]], bank="moments")
-    assert _suggested(svc) == []                                          # named: it doesn't come back
+    assert 4 not in [_look(svc, g) for g in _suggested(svc)]              # named: it doesn't come back
 
 
-def test_moments_all_over_the_place_suggest_nothing(moments):
-    for k in range(3):
-        moments.mark(_anywhere(moments, map(str, range(SCENES))), 1)
-        assert _suggested(moments) == []
+def test_an_empty_list_says_what_became_of_every_look(moments):
+    svc = moments
+    svc.mark([(str(i), svc.at_burst(str(i))) for i in range(60)] + _anywhere(svc, map(str, range(60, 120))), 1)
+    n = len(_suggested(svc))
+    svc.concept_group_name(svc._cg_state("moments")["groups"][0]["id"], "The one", bank="moments")
+    for g in list(svc._cg_state("moments")["groups"]):
+        svc.concept_group_blacklist(g["id"], bank="moments")
+    want = {"moments": 120, "scenes": 120, "found": n, "named": 1, "blacklisted": n - 1, "skipped": 0}
+    assert n >= 3 and svc.concept_groups(bank="moments")["tally"] == want
+    assert _suggested(svc) == [] and svc.concept_groups(bank="moments")["tally"] == want       # the same after looking again
 
 
-def test_a_look_you_dislike_as_often_is_left_out(moments):
+def test_a_list_kept_from_the_version_before_still_opens(moments):
     svc = moments
     svc.mark([(str(i), svc.at_burst(str(i))) for i in range(60)], 1)
-    assert _suggested(svc)
+    st = svc._cg_state("moments")
+    assert len(_suggested(svc)) == 1
+    del st["tally"]
+    for k in ("count", "of", "clear", "disliked"):
+        del st["groups"][0][k]
+    st["groups"][0]["share"] = [0.5, 0.1]
+    d = svc.concept_groups(bank="moments")
+    assert d["tally"] is None and d["group"]["share"] == [0.5, 0.1] and d["group"]["count"] is None
+
+
+def test_looks_a_concept_covers_go_last_and_can_still_be_saved(moments, monkeypatch):
+    svc = moments
+    svc.mark([(str(i), svc.at_burst(str(i))) for i in range(60)] + _anywhere(svc, map(str, range(60, 120))), 1)
+    monkeypatch.setattr(type(svc), "trained_concepts", lambda self, vr=None: [("burst", "Burst")])
+    monkeypatch.setattr(type(svc), "_cx_says", lambda self, slug, at: np.array([float(svc.look[k[1:]][int(t // 8)] == 4) for k, t in at]))
+    groups = _suggested(svc)
+    assert len(groups) >= 3 and _look(svc, groups[-1]) == 4 and groups[-1]["clear"]
+    assert groups[-1]["why"] == "looks like “Burst”, which you already have" and groups[-1]["names"][0] == "Burst"
+    assert not any(g.get("covered") for g in groups[:-1])
+    assert svc.concept_group_name(groups[-1]["id"], "Burst", bank="moments")["yes"] == 24
+
+
+def test_moments_all_over_the_place_are_never_called_clear(moments):
+    for k in range(3):
+        moments.mark(_anywhere(moments, map(str, range(SCENES))), 1)
+        groups = _suggested(moments)
+        assert groups and not any(g["clear"] for g in groups)
+
+
+def test_random_picks_are_never_clear_and_favoured_looks_are_listed():
+    from peaks.web.cxgroups import ConceptGroupsMixin as C
+
+    def world(seed, tilt):
+        r = np.random.default_rng(seed)
+        unit = lambda m: m / np.linalg.norm(m, axis=-1, keepdims=True)
+        look, w = unit(r.standard_normal((12, 64))), np.r_[np.full(3, tilt), np.ones(9)]
+        X, which, kind, true = [], [], [], []
+        for s in range(100):
+            here = r.choice(12, 6, replace=False)
+            for k, c, p in ((1, 1 + int(r.random() < 0.4), w[here]), (2, 20, np.ones(6))):
+                x = r.choice(here, c, p=p / p.sum())
+                X.append(look[x] + 0.3 * unit(r.standard_normal(64)) + 0.6 * r.standard_normal((c, 64)) / 8)
+                which += [s] * c
+                kind += [k] * c
+                true += list(x)
+        X = np.concatenate(X)
+        return unit(X - X.mean(axis=0)), np.array(which), np.array(kind), np.array(true)
+
+    for seed in range(20):
+        assert not any(d["clear"] for _, d in C._cg_moments(*world(seed, 1.0)[:3]))
+    for seed in range(5):
+        X, which, kind, true = world(seed, 3.0)
+        got = C._cg_moments(X, which, kind)
+        top = [int(np.bincount(true[m]).argmax()) for m, _ in got]
+        assert {0, 1, 2} <= set(top)
+        assert min(np.bincount(true[m]).max() / len(m) for m, _ in got) >= 0.8
+
+
+def test_five_scenes_make_a_look_and_four_do_not(moments):
+    from peaks.web.cxgroups import ConceptGroupsMixin as C
+
+    look = np.eye(4, 32)
+    def run(n, each=1):
+        lk = np.r_[np.repeat(0, n * each), np.repeat(1, 9)]
+        X = look[lk] + 0.02 * np.random.default_rng(0).standard_normal((len(lk), 32))
+        which = np.r_[np.repeat(np.arange(n), each), 50 + np.arange(9)]
+        return sorted(d["count"] for _, d in C._cg_moments(X / np.linalg.norm(X, axis=1, keepdims=True), which, np.ones(len(lk), np.int8)))
+    assert run(5) == [5, 9] and run(4) == [9] and run(4, each=3) == [9]
+
+
+def test_a_look_you_dislike_as_often_goes_behind_the_others(moments):
+    svc = moments
+    svc.mark([(str(i), svc.at_burst(str(i))) for i in range(60)] + _anywhere(svc, map(str, range(60, 120))), 1)
+    assert _look(svc, _suggested(svc)[0]) == 4
     svc.mark([(str(i), svc.at_burst(str(i))) for i in range(60, 120)], 0)
-    assert _suggested(svc) == []
+    groups = _suggested(svc)
+    assert _look(svc, groups[-1]) == 4 and groups[-1]["why"] == "just as common where you gave a 👎"
 
 
 def test_one_scene_cant_carry_a_pattern(moments):
@@ -456,7 +546,7 @@ def test_one_scene_cant_carry_a_pattern(moments):
     svc.look["0"][:] = 4
     svc._index[svc._model_name()].matrix[:PER] = svc._index[svc._model_name()].matrix[PER + svc.burst["1"] + 1]
     svc.mark([("0", i * 8.0) for i in range(30)] + _anywhere(svc, map(str, range(1, 40))), 1)
-    assert not [g for g in _suggested(svc) if _at(svc, svc._cg_frames(g["items"])[0]) == 4]
+    assert not [g for g in _suggested(svc) if _look(svc, g) == 4]
 
 
 def test_what_counts_as_a_moment(moments):
