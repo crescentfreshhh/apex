@@ -43,8 +43,10 @@ def _sigmoid(x):
 
 LOOKS, NO_LOOKS = 4, 8         # a concept taught from several batches keeps their looks apart
 APART = 0.65                   # frames less alike than this (1 - cosine) are different looks
-GOAL, SCORE_FROM, SCORE_LAST = 0.85, 12, 24    # "taught well": right this often when it's sure, from this many checks; over the last …
-KEEP_CHECKS = 60
+GOAL, SCORE_FROM, SCORE_LAST = 0.85, 12, 24    # "taught well": right this often on its surest scenes, from this many checks; over the last …
+KEEP_CHECKS, CHECKS_FRESH = 60, 40             # …of those answered lately: older ones tested what it knew then
+DEEP = 8                       # …and this many of them from the further half before it claims that far
+FEWEST = 20                    # its surest scenes: never a claim about fewer
 EYES_FROM, EYES_AGAIN = 20, 12 # marks before "both" is put to the test, and new marks before it's tested again
 EYES_WIN = 0.05                # …and how much better another choice must be to replace the one in use
 CLOSE = 4.0                    # seconds: the two models' frames of one moment
@@ -69,7 +71,35 @@ def whats_next(pos: int, neg: int, score: float | None, checks: int = 0) -> str:
         return f"{k} more check{'s' if k > 1 else ''} to get a score. Every set has a few"
     if score >= GOAL:
         return "taught well. More marks still help"
-    return "keep going, some of its sure ones are still wrong"
+    return "keep going, some of its surest are still wrong"
+
+
+def trusted(order: list, known: dict, checks: list) -> tuple[float, int] | None:
+    """How far down its surest scenes it can be trusted → (share right, how many
+    scenes): the most of them that are still GOAL right, else its few surest.
+    `order`: scenes, surest first. `known`: {scene: 1 right, 0 wrong} from your marks.
+    `checks`: [(rank, yes)], oldest first; they stand for the scenes you haven't marked."""
+    sizes, k = [], FEWEST
+    while k < len(order):
+        sizes.append(k)
+        k = int(k * 1.25)
+    first = best = None
+    for k in sizes + ([len(order)] if order else []):
+        near = [c for c in checks[-CHECKS_FRESH:] if c[0] < k][-SCORE_LAST:]
+        left = k - sum(s in known for s in order[:k])
+        deep, open_ = sum(n >= k // 2 for n, _ in near), sum(s not in known for s in order[k // 2:k])
+        if (len(near) < SCORE_FROM and left > 0.1 * k) or (first and deep < DEEP and open_ > 0.1 * k):
+            continue                                       # too few answers this near the top, or this far down, to say
+        rate = (sum(y for _, y in near) + 1) / (len(near) + 2)      # a few lucky answers aren't certainty
+        right = 0.0
+        for a, b in ((0, k // 2), (k // 2, k)):            # it's less right further down: each half by its own answers
+            mine = [y for n, y in near if a <= n < b]
+            seen = [known[s] for s in order[a:b] if s in known]
+            right += sum(seen) + (b - a - len(seen)) * (sum(mine) + 2 * rate) / (len(mine) + 2)
+        first = first or (right / k, k)
+        if right / k >= GOAL:
+            best = (right / k, k)
+    return best or first
 
 
 def _best_eyes(Xs: np.ndarray, Xd: np.ndarray, y: np.ndarray, groups: np.ndarray, now: str) -> str:
@@ -195,47 +225,72 @@ class ConceptsMixin:
         return out
 
     def _cx_standing(self, v: dict, pos: int, neg: int) -> dict:
-        """How a concept is doing. Its score comes only from the checks: frames from
-        scenes it was sure about, picked at random and answered by you. The tricky
+        """How a concept is doing. Its score is about its surest scenes (see `trusted`):
+        what you've marked of them, and checks picked at random for the rest. The tricky
         frames it learns from would drag the score down the better it gets."""
         rep = v.get("report") or {}
         trained = bool(rep.get("trained"))
-        ch = v.get("checks") or []
-        if v.get("checks_model") != self._cx_eyes_model(rep):
-            ch = []
-        last = [c["yes"] for c in ch[-SCORE_LAST:]]
-        score = round(sum(last) / len(last), 3) if trained and len(ch) >= SCORE_FROM else None
-        return {"accuracy": score, "checks": len(last), "checks_need": SCORE_FROM,
+        same = v.get("checks_model") == self._cx_eyes_model(rep)
+        n = sum("rank" in c for c in v.get("checks") or []) if same else 0        # (older checks didn't say how sure it was)
+        got = v.get("score") if same and trained and n >= SCORE_FROM else None
+        score = got["right"] if got else None
+        return {"accuracy": score, "scenes": got["scenes"] if got else None,
+                "checks": min(n, SCORE_FROM) if score is None else n, "checks_need": SCORE_FROM,
                 "reliability": reliability(score, trained, rep.get("reliability")),
                 "eyes": rep.get("eyes") if trained else None, "unseen": rep.get("unseen") if trained else None,
-                "next": whats_next(pos, neg, score, len(ch))}
+                "next": whats_next(pos, neg, score, n)}
 
     def _cx_eyes_model(self, rep: dict) -> str:
         """What the checks were a test of: another picture model starts a new score."""
         model = self._model_name()
         return (rep.get("eyes_model") or model) if rep.get("model") == model else model
 
-    def _cx_note_check(self, slug: str, key: str, t: float, label: int | None, check: bool) -> None:
-        """Keep, change or drop the answer to a check. Any other mark isn't one."""
+    def _cx_note_check(self, slug: str, key: str, t: float, label: int | None, rank: int | None) -> None:
+        """Keep, change or drop the answer to a check (`rank`: how many scenes it was
+        surer of; None for any other mark). The score is worked out again when a set's
+        checks are all answered, so it doesn't jump with every click."""
         with self._cx_lock():
             reg = self._cx_reg()
             v = reg.get(slug)
             if v is None:
                 return
             model, at = self._cx_eyes_model(v.get("report") or {}), (key, round(float(t), 2))
-            ch = list(v.get("checks") or []) if v.get("checks_model") == model else []
+            same = v.get("checks_model") == model
+            ch = [c for c in v.get("checks") or [] if "rank" in c] if same else []
+            now = (self.__dict__.get("_cx_round") or {}).get(slug)
             i = next((i for i, c in enumerate(ch) if (c["key"], c["t"]) == at), None)
-            if i is not None:
+            changed = i is not None
+            if changed:
                 if label is None:
                     ch.pop(i)
+                    if now is not None:
+                        now["left"].add(at)
                 else:
                     ch[i] = {**ch[i], "yes": int(label)}
-            elif check and label is not None:
-                ch.append({"key": key, "t": at[1], "yes": int(label)})
-            else:
+            elif rank is not None and label is not None:
+                ch.append({"key": key, "t": at[1], "yes": int(label), "rank": int(rank)})
+                if now is not None and at in now["left"]:
+                    now["left"].discard(at)
+                    changed = not now["left"]
+            elif now is None or not now["due"]:
                 return
-            v["checks"], v["checks_model"] = ch[-KEEP_CHECKS:], model
+            score = v.get("score") if same else None
+            if now is not None and (changed or now["due"]) and len(ch) >= SCORE_FROM:
+                got = trusted(now["order"], self._cx_known(slug, now), [(c["rank"], c["yes"]) for c in ch])
+                score = {"right": round(got[0], 3), "scenes": got[1]} if got else score
+                now["due"] = False
+            v["checks"], v["checks_model"], v["score"] = ch[-KEEP_CHECKS:], model, score if len(ch) >= SCORE_FROM else None
             self._cx_save_reg(reg)
+
+    def _cx_known(self, slug: str, now: dict) -> dict:
+        """{scene: 1 or 0} for the scenes your marks settle: a yes anywhere in it, or a
+        no at the moment it's surest of (a no elsewhere says nothing about the rest)."""
+        out: dict[str, int] = {}
+        for x in self._cx_store().for_profile(slug):
+            s = now["scene"].get(x.key)
+            if s is not None and (x.label or abs(float(x.time) - now["order_t"][s]) <= CLOSE):
+                out[s] = max(out.get(s, 0), int(x.label))
+        return out
 
     def concept_create(self, name: str) -> dict:
         name = (name or "").strip()[:60]
@@ -303,7 +358,8 @@ class ConceptsMixin:
             looks, taught = None, True                          # what it goes by isn't the look
         else:
             looks, taught = self._cx_looks(slug, idx)
-        checks = self._cx_checks(slug, idx, p, max(1, n // 3) if n > 1 else int(rng.random() < 0.3), seen_scene, rng)
+        ranks = self._cx_checks(slug, idx, p, max(1, n // 3) if n > 1 else int(rng.random() < 0.3), seen_scene, rng)
+        checks = list(ranks)
         seen_scene |= {str(idx.scene_ids[i]) for i in checks}
         total, n = n, n - len(checks)
         if looks is not None and not (looks["spread"] and p is not None):
@@ -331,28 +387,42 @@ class ConceptsMixin:
         if checks:
             out = [out[i] for i in rng.permutation(len(out))]   # nothing gives a check away
         return [{"key": idx.keys[i], "t": round(float(idx.times[i]), 2), "scene_id": idx.scene_ids[i],
-                 "check": i in checks,
+                 "check": i in ranks, "rank": ranks.get(i),
                  "guess": None if p is None else round(float(p[i]), 2),       # shown only once you've answered
                  "thumb": f"/api/frame?key={idx.keys[i]}&t={float(idx.times[i]):g}"} for i in out]
 
-    def _cx_checks(self, slug: str, idx, p, k: int, skip: set, rng) -> list[int]:
-        """Up to k frames that make a fair test: the clearest frame of scenes drawn at
-        random from the surer half of those it picks out, none you've marked."""
+    def _cx_checks(self, slug: str, idx, p, k: int, skip: set, rng) -> dict[int, int]:
+        """Up to k frames that make a fair test → {frame: how many scenes it was surer
+        of}: the clearest frame of scenes drawn at random from its surest ones, as far
+        as twice where it can be trusted now, none your marks settle already."""
         if p is None or k < 1 or not self._cx_final(slug):
-            return []
+            return {}
         scores = self.concept_scene_scores(slug)
         order = sorted(scores, key=lambda s: -scores[s])
-        on = sum(1 for s in order if scores[s] > 0.5) or 20     # picks out none yet: its best guesses
-        marks = self._cx_store().for_profile(slug)
-        done = {str(x.scene_id) for x in marks} | {str((idx.key_meta.get(x.key) or {}).get("scene_id")) for x in marks} | skip
-        half = -(-on // 2)
-        pool = [s for s in order[:half] if s not in done]
-        pool = [pool[i] for i in rng.permutation(len(pool))[:k]]
-        pool += [s for s in order[half:on] if s not in done][:k - len(pool)]      # you've marked most of the half: the next surest
-        out = []
-        for s in pool:
+        on = max(FEWEST, sum(1 for s in order if scores[s] > 0.5))
+        v = self._cx_reg().get(slug) or {}
+        got = v.get("score") or {}
+        line = got["scenes"] if got.get("right", 0) >= GOAL else 0
+        order = order[:min(on, 2 * max(2 * FEWEST, line))]
+        best = {}
+        for s in order:
             a, b = idx._key_rows[idx.sid_key[s]]
-            out.append(a + int(np.argmax(p[a:b])))
+            best[s] = a + int(np.argmax(p[a:b]))
+        rounds = self.__dict__.setdefault("_cx_round", {})
+        was = rounds.pop(slug, None)
+        now = {"order": order, "order_t": {s: float(idx.times[i]) for s, i in best.items()},
+               "scene": {idx.keys[i]: s for s, i in best.items()}}
+        known = self._cx_known(slug, now)
+        done = self._cx_store().labeled_ids(slug)
+        pool = [n for n, s in enumerate(order) if s not in known and s not in skip
+                and (idx.keys[best[s]], round(now["order_t"][s], 2)) not in done]
+        out = {best[order[n]]: int(n) for n in (pool[i] for i in rng.permutation(len(pool))[:k])}
+        now["left"] = {(idx.keys[i], round(float(idx.times[i]), 2)) for i in out}
+        # the last set wasn't finished, or has no score yet: this one's first answer scores it
+        now["due"] = not out or bool(was and (was["left"] or was["due"])) or (not got and len(v.get("checks") or []) >= SCORE_FROM)
+        while len(rounds) >= 8:
+            rounds.pop(next(iter(rounds)), None)
+        rounds[slug] = now
         return out
 
     def _cx_looks(self, slug: str, idx) -> tuple[dict | None, bool]:
@@ -470,8 +540,8 @@ class ConceptsMixin:
         return out
 
     def concept_label(self, name_or_slug: str, key: str, t: float, label: int | None,
-                      scene_id: str | None = None, check: bool = False) -> dict:
-        """One mark: 1 yes, 0 no, None takes it back. `check`: it was offered as one."""
+                      scene_id: str | None = None, rank: int | None = None) -> dict:
+        """One mark: 1 yes, 0 no, None takes it back. `rank`: it was offered as a check, with this rank."""
         from ..labels import LabelStore
 
         if label is not None and int(label) not in (0, 1):
@@ -483,7 +553,7 @@ class ConceptsMixin:
             else:
                 store.add(key, float(t), int(label), slug, scene_id=scene_id)
             pos, neg = store.counts(slug)
-        self._cx_note_check(slug, key, t, label, check)
+        self._cx_note_check(slug, key, t, label, rank)
         out = {"slug": slug, "yes": pos, "no": neg}
         was = ((self._cx_reg().get(slug) or {}).get("report") or {}).get("trained")
         if (pos >= MIN_EACH and neg >= MIN_EACH) or (label is None and was):   # taken back below the least: it forgets

@@ -5492,12 +5492,12 @@ const CX_BY = {
 const cxSorted = () => cxVisual().sort(CX_BY[cxOrder] || CX_BY.last);
 const cxRel = (r) => `<span class="cx-rel ${r === "taught well" ? "ok" : r === "getting there" || r === "checking" ? "mid" : ""}">${esc(r)}</span>`;
 const cxStrip = (c) => (c.frames || []).map((f) => `<img data-lsrc="${f.thumb}&size=640" alt="" />`).join("");
-// how often it's right when it's sure, against the 85% it needs. Before there's a score: how far off one is
+// how often it's right on its surest scenes (and how many those are), against the 85% it needs. Before there's a score: how far off one is
 const CX_GOAL = 85, cxPc = (v) => Math.round(v * 100);
 const cxMeter = (c) => { const p = c.accuracy == null ? null : cxPc(c.accuracy);
-  const say = p != null ? `${p}% right when it's sure` : c.trained ? `Checking: ${c.checks || 0} of ${c.checks_need || 12}` : "Not learning yet";
+  const say = p != null ? `${p}% right on its ${Number(c.scenes).toLocaleString()} surest scenes` : c.trained ? `Checking: ${c.checks || 0} of ${c.checks_need || 12}` : "Not learning yet";
   return `<span class="cx-bar ${p >= CX_GOAL ? "ok" : ""}" role="img" aria-label="${say}, goal ${CX_GOAL}%"><i style="width:${p || 0}%"></i></span>
-    <b title="${p != null ? `Your last ${c.checks} answers on scenes picked at random from the ones it's surest about. Tricky frames don't count.` : "A few frames in every set test what it's sure about. Your answers to those make the score."}">${say}</b> <span class="faint">goal ${CX_GOAL}%</span>`; };
+    <b title="${p != null ? `How far down its surest scenes Peaks can be trusted. Scenes you've marked count as they are; the rest go by your answers to frames picked at random. As you teach, the number of scenes should grow.` : "A few frames in every set test what it's sure about. Your answers to those make the score."}">${say}</b> <span class="faint">goal ${CX_GOAL}%</span>`; };
 // which picture model it goes by (measured on your marks), and whether one hasn't seen much of them
 const cxEyes = (c) => (!c.trained || !c.eyes ? "" : `<div class="small faint" title="Peaks tries both on your marks and keeps what works best for this concept">Learns best from: ${{ shape: "shape and position", detail: "colour and detail", both: "shape and colour together" }[c.eyes] || ""}${c.unseen >= 0.2 ? ` · no colour data for ${cxPc(c.unseen)}% of your marks. <a href="#" data-go="activity" title="Embedding → Options → Model: CLIP">Fill it in</a>` : ""}</div>`);
 const cxNextUp = (c) => (/^taught well/.test(c.next || "") ? "Taught well. More marks still help." : `<b>Next:</b> ${esc(c.next || "")}`);
@@ -5534,7 +5534,7 @@ const cxScroller = () => { let e = $("#lab"); while (e && !/auto|scroll/.test(ge
 async function cxTeach(slug) {
   const box = $("#cx-teach"), sc = cxScroller();
   if (!cxOn()) { cxT.back = sc.scrollTop; cxT.queue = cxSorted().map((c) => c.slug); }      // "Next concept" follows the list as you saw it
-  if (cxT.slug !== slug) { cxT.shown.clear(); cxT.from = (cxList.find((c) => c.slug === slug) || {}).accuracy ?? null; }
+  if (cxT.slug !== slug) { cxT.shown.clear(); const c0 = cxList.find((c) => c.slug === slug) || {}; cxT.from = c0.accuracy == null ? null : [c0.accuracy, c0.scenes]; }
   cxT.slug = slug; $("#lab").classList.add("teaching"); box.hidden = false;
   box.style.setProperty("--cx-pad", getComputedStyle(sc).paddingTop);      // the heading sticks right under the top bar
   sc.scrollTop = 0; document.activeElement?.blur?.();
@@ -5579,9 +5579,11 @@ function cxRefit() {                                     // the same frames, wha
 function cxPaint() {
   const c = cxList.find((x) => x.slug === cxT.slug);
   if (c) {
-    const d = cxT.from == null || c.accuracy == null ? 0 : cxPc(c.accuracy) - cxPc(cxT.from), h = $("#cx-count").offsetHeight;
+    // (reaching further down is progress, even when it's a few % lower)
+    const d = cxT.from == null || c.accuracy == null ? 0 : cxPc(c.accuracy) - cxPc(cxT.from[0]), n = cxT.from == null || c.scenes == null ? 0 : c.scenes - cxT.from[1], h = $("#cx-count").offsetHeight;
     $("#cx-count").innerHTML = `<div class="cx-meter">${cxMeter(c)}
-        <span class="faint">${c.yes} yes, ${c.no} no marks</span>${d ? `<span class="${d > 0 ? "ok" : "faint"}">${d > 0 ? "up" : "down"} ${Math.abs(d)} this session</span>` : ""}</div>
+        <span class="faint">${c.yes} yes, ${c.no} no marks</span>${n > 0 && cxPc(c.accuracy) >= CX_GOAL ? `<span class="ok">trusted on ${n.toLocaleString()} more scene${n > 1 ? "s" : ""} this session</span>`
+        : d ? `<span class="${d > 0 ? "ok" : "faint"}">${d > 0 ? "up" : "down"} ${Math.abs(d)} this session</span>` : ""}</div>
       <div class="cx-meter"><span>${cxNextUp(c)}</span>${cxEyes(c)}</div>`;
     if (h && h !== $("#cx-count").offsetHeight) cxRefit();      // the words took another line: make room
   }
@@ -5598,12 +5600,12 @@ function cxAnswer(i, v) {                                // the same answer agai
   cxT.saves = cxT.saves.then(async () => {               // one at a time, in the order you gave them
     try {
       const r = await api(`/api/concepts/${encodeURIComponent(slug)}/label`, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key: x.key, t: x.t, label: now ?? null, scene_id: x.scene_id, check: !!x.check }) });
+        body: JSON.stringify({ key: x.key, t: x.t, label: now ?? null, scene_id: x.scene_id, rank: x.rank ?? null }) });
       const c = cxList.find((y) => y.slug === slug);
       if (c) {
-        for (const k of ["yes", "no", "next", "accuracy", "checks", "reliability", "eyes", "unseen"]) c[k] = r[k];
+        for (const k of ["yes", "no", "next", "accuracy", "scenes", "checks", "reliability", "eyes", "unseen"]) c[k] = r[k];
         if (r.report) c.trained = !!r.report.trained;
-        if (cxT.slug === slug) cxT.from ??= c.accuracy;       // its first score: what the rest of this session is measured from
+        if (cxT.slug === slug && c.accuracy != null) cxT.from ??= [c.accuracy, c.scenes];       // its first score: what the rest of this session is measured from
       }
     } catch (err) { toast(err.message, true); if (g === cxT.gen) cxT.ans[i] = was; }
     if (cxT.slug === slug && $("#cx-count")) cxPaint();

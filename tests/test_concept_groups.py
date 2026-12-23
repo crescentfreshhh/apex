@@ -280,19 +280,84 @@ def test_checks_are_drawn_from_the_scenes_it_is_surest_about(svc, words):
     svc.concept_train(slug)
     before = svc._cx_reg_path().read_bytes()
     scores = svc.concept_scene_scores(slug)
-    on = sorted((s for s in scores if scores[s] > 0.5), key=lambda s: -scores[s])
-    half = set(on[: -(-len(on) // 2)])
+    order = sorted(scores, key=lambda s: -scores[s])
+    marked = {str(i) for i in range(6)}                               # a yes settles its scene
     where, seen = set(), set()
     for _ in range(12):
         fr = svc.concept_candidates(slug, 12)
         ch = [x for x in fr if x["check"]]
         assert len(fr) == 12 and len({x["scene_id"] for x in fr}) == 12 and len(ch) == 4
-        assert {x["scene_id"] for x in ch} <= half and not {x["scene_id"] for x in ch} & {str(i) for i in range(12)}
+        assert all(order[x["rank"]] == x["scene_id"] for x in ch) and not {x["scene_id"] for x in ch} & marked
+        assert all((x["rank"] is None) != x["check"] for x in fr)
         where |= {i for i, x in enumerate(fr) if x["check"]}
         seen |= {x["scene_id"] for x in ch}
     assert len(where) > 6 and len(seen) > 4                           # any place in the set, not always the same scenes
     assert svc._cx_reg_path().read_bytes() == before                  # looking changes nothing
     assert len(svc.concept_candidates(slug, 2)) == 2 and len(svc.concept_candidates(slug, 1)) == 1
+
+
+def _answer(svc, slug, fr, yes):
+    out = [svc.concept_label(slug, x["key"], x["t"], int(yes(x)), scene_id=x["scene_id"], rank=x["rank"]) for x in fr]
+    return out
+
+
+def test_the_score_moves_once_a_set(svc, words):
+    slug = svc.concept_create("PD")["slug"]
+    _marks(svc, slug, [1], 6, 1)
+    _marks(svc, slug, [3], 6, 0, start=6)
+    svc.concept_train(slug)
+    yes, said, o = (lambda x: look_of(x) == 1), [], None
+    for k in range(1, 5):
+        fr = svc.concept_candidates(slug, 9)
+        ch = [x for x in fr if x["check"]]
+        assert len(ch) == 3
+        out = _answer(svc, slug, fr, yes)
+        said.append([o["accuracy"] for o in out])
+        assert out[-1]["checks"] == 3 * k
+    assert all(x is None for s in said[:3] for x in s)                # 9 checks: too few
+    last = [x for x in said[3]]
+    assert last[-1] >= 0.85 and out[-1]["scenes"] >= 20 and out[-1]["reliability"] == "taught well"
+    assert len(set(last)) == 2                                        # nothing, then the score: when the last check was answered
+    c = next(x for x in svc.concepts() if x["slug"] == slug)
+    assert (c["accuracy"], c["scenes"]) == (out[-1]["accuracy"], out[-1]["scenes"])
+    x = ch[0]
+    svc.concept_label(slug, x["key"], x["t"], 1 - int(yes(x)), scene_id=x["scene_id"], rank=x["rank"])
+    changed = next(v for v in svc.concepts() if v["slug"] == slug)
+    assert changed["checks"] == 12 and changed["accuracy"] < c["accuracy"]     # changed your mind: the same check, scored again
+    o = svc.concept_label(slug, x["key"], x["t"], None, scene_id=x["scene_id"], rank=x["rank"])
+    assert o["accuracy"] is None and o["checks"] == 11                # taken back
+    before = svc._cx_reg_path().read_bytes()
+    svc.concepts()
+    svc.concept_candidates(slug, 9)
+    assert svc._cx_reg_path().read_bytes() == before                  # looking changes nothing
+
+
+def test_a_set_left_unfinished_is_scored_with_the_next(svc, words):
+    slug = svc.concept_create("PD")["slug"]
+    _marks(svc, slug, [1], 6, 1)
+    _marks(svc, slug, [3], 6, 0, start=6)
+    svc.concept_train(slug)
+    yes, o = (lambda x: look_of(x) == 1), None
+    for _ in range(6):
+        fr = [x for x in svc.concept_candidates(slug, 12) if x["check"]]
+        o = _answer(svc, slug, fr[:-1], yes)[-1]
+    assert o["checks"] >= 12 and o["accuracy"] is not None
+
+
+def test_checks_from_before_start_over_and_the_name_stays(svc, words):
+    slug = svc.concept_create("PD")["slug"]
+    _marks(svc, slug, [1], 6, 1)
+    _marks(svc, slug, [3], 6, 0, start=6)
+    svc.concept_train(slug)
+    reg = svc._cx_reg()
+    reg[slug]["report"]["reliability"] = "taught well"
+    reg[slug]["checks"] = [{"key": "k1", "t": 0.0, "yes": i % 2} for i in range(24)]       # no rank: how it was kept
+    reg[slug]["checks_model"] = svc._cx_eyes_model(reg[slug]["report"])
+    svc._cx_save_reg(reg)
+    c = next(x for x in svc.concepts() if x["slug"] == slug)
+    assert c["accuracy"] is None and c["checks"] == 0 and c["reliability"] == "taught well"
+    ch = [x for x in svc.concept_candidates(slug, 12) if x["check"]]
+    assert _answer(svc, slug, ch, lambda x: look_of(x) == 1)[-1]["checks"] == len(ch)
 
 
 def test_a_detail_seen_in_every_look_is_taught_from_all_of_them(svc):
@@ -392,7 +457,8 @@ def test_concepts_taught_before_learn_again_from_their_marks(svc, colour):
     np.savez(f, **{k: z[k] for k in ("w", "b", "model")})             # as it was kept before
     reg = svc._cx_reg()
     reg[slug]["report"] = {"trained": True, "yes": 8, "no": 16, "model": svc._model_name(), "reliability": "taught well"}
-    reg[slug]["checks"], reg[slug]["checks_model"] = [{"key": "k1", "t": 0.0, "yes": 1}] * 14, svc._model_name()
+    reg[slug]["checks"], reg[slug]["checks_model"] = [{"key": "k1", "t": 0.0, "yes": 1, "rank": 3}] * 14, svc._model_name()
+    reg[slug]["score"] = {"right": 1.0, "scenes": 20}
     svc._cx_save_reg(reg)
     marks = svc._cx_labels_path().read_bytes()
     assert next(x for x in svc.concepts() if x["slug"] == slug)["accuracy"] == 1.0

@@ -202,7 +202,7 @@ def test_it_says_what_it_still_needs():
     assert nx(3, 1, None) == "2 more No marks and it can start learning"
     assert nx(2, 0, None) == "1 more Yes mark and 3 more No marks and it can start learning"
     assert nx(5, 5, None, 5).startswith("7 more checks to get a score")
-    assert nx(20, 9, 0.78, 14) == "keep going, some of its sure ones are still wrong"
+    assert nx(20, 9, 0.78, 14) == "keep going, some of its surest are still wrong"
     assert nx(20, 9, 0.85, 14) == "taught well. More marks still help"
     assert reliability(0.85, True) == "taught well" and reliability(0.5, True, "taught well") == "needs more examples"
     assert reliability(None, True, "taught well") == "taught well" and reliability(None, True, "getting there") == "checking"
@@ -217,26 +217,21 @@ def _taught(tmp_path, monkeypatch):
     return svc, leg, exc
 
 
-def test_only_the_checks_make_the_score(tmp_path, monkeypatch):
-    svc, leg, exc = _taught(tmp_path, monkeypatch)
-    say = lambda fr, v, check=False: svc.concept_label("golden-look", fr[0], fr[1], v, scene_id=fr[2], check=check)
-    fr = leg[1:60:2]
-    for i in range(11):
-        o = say(fr[i], 1, True)
-        assert o["accuracy"] is None and o["checks"] == i + 1        # no percentage from too few
-    assert say(fr[11], 0, True)["accuracy"] == round(11 / 12, 3)
-    for f in exc[1:9:2]:
-        assert say(f, 1)["accuracy"] == round(11 / 12, 3)            # any other mark, however wrong, never moves it
-    assert say(fr[11], 1, True)["accuracy"] == 1.0                    # changed your mind: the same check, not another
-    o = say(fr[11], None, True)
-    assert o["accuracy"] is None and o["checks"] == 11                # taken back
-    for i in range(11, 30):
-        o = say(fr[i], int(i >= 16), True)
-    c = next(x for x in svc.concepts() if x["slug"] == "golden-look")
-    assert o["checks"] == 24 and o["accuracy"] == c["accuracy"] == round(14 / 24 + 5 / 24, 3)   # the last 24 of them
-    monkeypatch.setattr(type(svc), "_model_name", lambda self, alias=None: "another")
-    c = next(x for x in svc.concepts() if x["slug"] == "golden-look")
-    assert c["accuracy"] is None and c["checks"] == 0                 # another picture model: its own score
+def test_how_far_down_it_can_be_trusted():
+    from peaks.web.concepts import trusted
+
+    order = [str(i) for i in range(200)]
+    top = [(r, 1) for r in range(0, 60, 4)]                               # 15 right answers near the top
+    deep = [(r, 0) for r in range(90, 180, 6)]                            # and 15 wrong ones far down
+    right, scenes = trusted(order, {}, top + deep)
+    assert right >= 0.85 and 40 <= scenes <= 90                           # a miss far down doesn't pull down the top
+    assert trusted(order, {}, [(r, 0) for r in range(0, 60, 4)])[0] < 0.2
+    assert trusted(order, {}, top[:11]) is None                           # too few answers to say
+    half = [(r, r // 4 % 2) for r in range(0, 48, 4)]
+    known = {str(i): 1 for i in range(40)}
+    assert trusted(order, {}, half)[0] < 0.6 and trusted(order, known, half)[0] >= 0.85        # what you've marked counts
+    assert trusted(order, {str(i): 0 for i in range(40)}, top)[0] < trusted(order, {}, top)[0]
+    assert trusted([], {}, []) is None
 
 
 def test_a_concept_taught_before_keeps_its_name_until_it_has_a_score(tmp_path, monkeypatch):
@@ -246,9 +241,14 @@ def test_a_concept_taught_before_keeps_its_name_until_it_has_a_score(tmp_path, m
     svc._cx_save_reg(reg)
     c = next(x for x in svc.concepts() if x["slug"] == "golden-look")
     assert c["reliability"] == "taught well" and c["accuracy"] is None and c["checks"] == 0
+    svc.concept_candidates("golden-look", 12)
     for i, f in enumerate(leg[1:25:2]):
-        o = svc.concept_label("golden-look", f[0], f[1], int(i < 3), scene_id=f[2], check=True)
-        assert (o["reliability"] == "taught well") == (i < 11)
+        o = svc.concept_label("golden-look", f[0], f[1], int(i < 3), scene_id=f[2], rank=i)
+        assert o["reliability"] == "taught well"
+    svc.concept_candidates("golden-look", 12)                         # the next set: scored now
+    f = leg[27]
+    o = svc.concept_label("golden-look", f[0], f[1], 0, scene_id=f[2])
+    assert o["reliability"] == "needs more examples"
     assert o["reliability"] == "needs more examples"
 
 
