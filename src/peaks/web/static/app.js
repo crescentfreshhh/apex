@@ -1885,12 +1885,14 @@ function openViewer(hit) {
   try { $("#viewer-stash").href = new URL(hit.stream, location.href).origin + "/scenes/" + hit.scene_id; }
   catch { $("#viewer-stash").href = "#"; }
   loadViewerMeta(hit.scene_id);
+  cxlSetup(v, String(hit.scene_id));
   api(`/api/scene/${encodeURIComponent(hit.scene_id)}/picks`).then((picks) => {
     if (currentHit === hit && picks.some((p) => p.score != null)) pickSetup(v, hit.scene_id, picks, $(".viewer-video"), $("#viewer-heat"));
   }).catch(() => {});
 }
 function closeViewer() {
   const V = $("#viewer"), v = $("#viewer-v");
+  if (cxM.v === v) cxmClose(false);
   try { v.pause(); } catch {}
   v.removeAttribute("src"); v.load(); V.hidden = true;
 }
@@ -4739,6 +4741,150 @@ function pickTick(v) {
   }
   st.chip.hidden = false;
 }
+// --- your concepts in the player: where this scene has them, and teaching one from the frame on screen -----
+// One strip each under the video. The frame a mark is saved on is one Peaks looked at (about every 8 s), so
+// the box shows that frame, with the ones before and after an arrow away.
+let cxlOn = (() => { try { return localStorage.getItem("peaks.cxStrips") !== "0"; } catch { return true; } })();
+const cxlW = new WeakMap();                    // video → {sid, d, p, el}
+const cxlEl = (v) => $(v.id === "rv-v" ? "#rv-cxl" : "#viewer-cxl");
+const cxlVideo = () => ($("#viewer").hidden ? ($("#review").classList.contains("active") ? $("#rv-v") : null) : $("#viewer-v"));
+function cxlPaintToggle() {
+  document.body.classList.toggle("cxl-on", cxlOn);
+  document.querySelectorAll(".cxl-toggle").forEach((b) => { b.classList.toggle("on", cxlOn); b.setAttribute("aria-pressed", cxlOn);
+    b.title = cxlOn ? "Your concepts are shown under the video. Click to hide them" : "Show where this scene has your concepts"; });
+}
+cxlPaintToggle();
+function cxlGet(v, again = false) {                          // the scene's strips and frame times, asked for once
+  const st = cxlW.get(v); if (!st) return Promise.reject(new Error("nothing is playing"));
+  if (!st.p || again) {
+    const p = st.p = apiSoon(`/api/scene/${encodeURIComponent(st.sid)}/concepts`);
+    p.then((d) => { if (cxlW.get(v) === st && st.p === p) { st.d = d; cxlDraw(v); } }).catch(() => { if (st.p === p) st.p = null; });
+  }
+  return st.p;
+}
+function cxlSetup(v, sid) {
+  const was = cxlW.get(v);
+  if (was && was.sid === sid) return;
+  if (cxM.v === v) cxmClose(false);
+  cxlW.set(v, { sid, d: null, p: null }); cxlEl(v).innerHTML = "";
+  if (!v._cxlWired) { v._cxlWired = true; v.addEventListener("timeupdate", () => cxlHead(v)); v.addEventListener("loadedmetadata", () => cxlDraw(v)); }
+  if (cxlOn) cxlGet(v).catch(() => {});
+}
+function cxlDraw(v) {
+  const el = cxlEl(v), st = cxlW.get(v), d = st?.d; if (!el || !d || !cxlOn) return;
+  const dur = v.duration || (d.times.length ? d.times[d.times.length - 1] + 8 : 0);
+  el.innerHTML = !d.strips.length || !dur ? `<div class="cxl-none">${!d.ready ? "" : !d.times.length ? "Peaks hasn't looked at this scene yet." : "None of your concepts here. Press C to teach one."}</div>`
+    : d.strips.map((s, i) => `<div class="cxl-r" data-s="${i}"><button class="cxl-n" title="${esc(s.name)}: go to its strongest moment">${esc(s.name)}</button>
+      <div class="cxl-t">${s.spans.map(([a, b, t, p]) => `<i data-at="${a}" style="left:${(100 * a / dur).toFixed(2)}%;width:${(100 * (Math.min(b, dur) - a) / dur).toFixed(2)}%;opacity:${(0.35 + 0.65 * Math.max(0, (p - 0.5) * 2)).toFixed(2)}" title="${esc(s.name)} ${fmt(a)}–${fmt(Math.min(b, dur))}"></i>`).join("")}</div></div>`).join("") + `<div class="cxl-ph"><i></i></div>`;
+  cxlHead(v);
+}
+function cxlHead(v) { const i = cxlOn && cxlEl(v)?.querySelector(".cxl-ph i"); if (i && v.duration) i.style.left = (100 * v.currentTime / v.duration).toFixed(2) + "%"; }
+function cxlGo(v, t) { rv.touched = true; v.currentTime = Math.max(0, t); if (v.id === "rv-v") rvLanded(v.currentTime); v.play().catch(() => {}); }
+document.addEventListener("click", (e) => {
+  if (e.target.closest(".cxl-toggle")) {
+    cxlOn = !cxlOn; try { localStorage.setItem("peaks.cxStrips", cxlOn ? "1" : "0"); } catch { /* private window */ }
+    cxlPaintToggle();
+    for (const v of [$("#rv-v"), $("#viewer-v")]) if (cxlOn && cxlW.has(v) && v === cxlVideo()) { cxlGet(v).catch(() => {}); cxlDraw(v); }
+    return;
+  }
+  if (e.target.closest(".cxm-open")) { const v = cxlVideo(); e.target.closest("button").blur(); return cxM.v ? cxmClose() : cxmOpen(v); }
+  const row = e.target.closest(".cxl-r"); if (!row) return;
+  const v = row.closest("#viewer-cxl") ? $("#viewer-v") : $("#rv-v"), s = cxlW.get(v)?.d?.strips[+row.dataset.s]; if (!s) return;
+  if (e.target.closest(".cxl-n")) { e.target.blur(); return cxlGo(v, s.spans.reduce((a, b) => (b[3] > a[3] ? b : a))[2]); }
+  const span = e.target.closest("[data-at]"), box = row.querySelector(".cxl-t").getBoundingClientRect();
+  if (span) cxlGo(v, +span.dataset.at); else if (e.target.closest(".cxl-t") && v.duration) cxlGo(v, v.duration * (e.clientX - box.left) / box.width);
+});
+document.addEventListener("fullscreenchange", () => {        // full screen shows only the player: the strips ride along over its foot
+  const el = $("#rv-cxl"), box = $(".rv-player"), full = !!document.fullscreenElement?.contains(box);
+  if (!el || el.classList.contains("over") === full) return;
+  el.classList.toggle("over", full); full ? box.append(el) : box.after(el);
+});
+const cxM = { v: null, el: null, i: 0, at: 0, name: "", last: null, busy: false, play: false };
+async function cxmOpen(v) {
+  const st = v && cxlW.get(v); if (!st) return;
+  const at = v.currentTime, play = !v.paused; v.pause();
+  let d; try { d = st.d || await cxlGet(v); } catch (e) { if (play) v.play().catch(() => {}); return toast(e.message, true); }
+  if (cxlW.get(v) !== st || cxM.v) return;                   // you moved on meanwhile
+  if (!d.times.length) { st.p = st.d = null; if (play) v.play().catch(() => {}); return toast(d.ready ? "Peaks hasn't looked at this scene yet" : "Peaks is still starting. Try again in a minute", true); }
+  const near = d.times.reduce((b, t, i) => (Math.abs(t - at) < Math.abs(d.times[b] - at) ? i : b), 0);
+  Object.assign(cxM, { v, i: near, at, play, last: null, busy: false });
+  const el = cxM.el = document.createElement("div"); el.className = "cxm"; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Teach a concept");
+  (v.id === "rv-v" ? v.parentElement : $(".viewer-video")).append(el);
+  cxmDraw();
+}
+function cxmClose(play = true) {
+  if (!cxM.v) return;
+  const v = cxM.v; cxM.el.remove(); cxM.v = cxM.el = null;
+  if (play && cxM.play) v.play().catch(() => {});
+}
+const cxmSide = () => cxList.filter((c) => (c.kind || "visual") === "visual" && !!c.vr === !!cxlW.get(cxM.v).d.vr).sort((a, b) => b.last - a.last);
+function cxmDraw() {
+  const { el, i, name } = cxM, st = cxlW.get(cxM.v), d = st.d, t = d.times[i], all = cxmSide(), typing = el.contains(document.activeElement) && document.activeElement.tagName === "INPUT";
+  const chips = all.slice(0, 6), same = (c) => c.name.toLowerCase() === name.trim().toLowerCase();
+  el.innerHTML = `<div class="cxm-pic"><img src="/api/frame?key=${encodeURIComponent(d.key)}&t=${t}&size=960" alt="The frame that will be saved" />
+      <button data-m-step="-1" title="The frame before (←)" ${i ? "" : "disabled"}>‹</button><button data-m-step="1" title="The frame after (→)" ${i < d.times.length - 1 ? "" : "disabled"}>›</button></div>
+    <div class="cxm-cap"><span>This frame, at ${fmt(t)}</span>${d.vr ? '<span class="cx-vr">VR</span>' : ""}<span class="grow"></span><button class="btn sm ghost" data-m-close title="Close (Esc)">Close</button></div>
+    <div class="cxm-names">${chips.map((c) => `<button class="btn sm ${same(c) ? "on" : ""}" data-m-name="${esc(c.name)}">${esc(c.name)}</button>`).join("")}</div>
+    <input id="cxm-name" list="cxm-list" value="${esc(name)}" maxlength="60" placeholder="${all.length ? "Or type another, or a new one" : "Name what you see"}" autocomplete="off" />
+    <datalist id="cxm-list">${all.map((c) => `<option value="${esc(c.name)}">`).join("")}</datalist>
+    <div class="cxm-ans"><button class="btn pri" data-m-ans="1" title="This frame shows it (Y)">Yes, it is</button><button class="btn" data-m-ans="0" title="This frame doesn't (N)">No, it isn't</button></div>
+    <div class="cxm-said">${cxM.last ? `<span>${esc(cxM.last.text)}</span><button class="btn sm ghost" data-m-undo>Undo</button>` : ""}</div>`;
+  if (typing) { const x = $("#cxm-name"); x.focus(); x.setSelectionRange(x.value.length, x.value.length); }
+}
+function cxmStep(by) { const n = cxlW.get(cxM.v).d.times.length; cxM.i = Math.max(0, Math.min(n - 1, cxM.i + by)); cxmDraw(); }
+async function cxmPost(body) {
+  const v = cxM.v, st = cxlW.get(v), el = cxM.el; cxM.busy = true;
+  try {
+    const o = await api(`/api/scene/${encodeURIComponent(st.sid)}/concept-mark`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    await loadConcepts($("#lab").classList.contains("active"));
+    if (cxlOn && cxlW.get(v) === st) cxlGet(v, true).catch(() => {});       // it learned something: the strips may change
+    return o;
+  } catch (e) { toast(e.message, true); return null; } finally { if (cxM.el === el) cxM.busy = false; }
+}
+async function cxmAnswer(label) {
+  if (cxM.busy) return;
+  const name = cxM.name.trim(), el = cxM.el; if (!name) { toast("Pick a concept or type a name first", true); return $("#cxm-name").focus(); }
+  const o = await cxmPost({ name, t: cxlW.get(cxM.v).d.times[cxM.i], label }); if (!o || cxM.el !== el) return;
+  cxM.name = o.name; cxM.last = { undo: o.undo, text: `Saved ${label ? "yes" : "no"} for “${o.name}”. It has ${o.yes} yes, ${o.no} no.` };
+  document.activeElement?.blur?.(); cxmDraw();
+}
+async function cxmUndo() {
+  if (cxM.busy || !cxM.last) return;
+  const el = cxM.el; if (!await cxmPost({ undo: cxM.last.undo }) || cxM.el !== el) return;
+  cxM.last = null; toast("Taken back"); cxmDraw();
+}
+document.addEventListener("input", (e) => {
+  if (e.target.id !== "cxm-name") return;
+  cxM.name = e.target.value;
+  cxM.el.querySelectorAll("[data-m-name]").forEach((b) => b.classList.toggle("on", b.dataset.mName.toLowerCase() === cxM.name.trim().toLowerCase()));
+});
+document.addEventListener("click", (e) => {
+  const on = (s) => e.target.closest(s); if (!cxM.v || !on(".cxm")) return;
+  if (on("[data-m-step]")) return cxmStep(+on("[data-m-step]").dataset.mStep);
+  if (on("[data-m-name]")) { cxM.name = on("[data-m-name]").dataset.mName; return cxmDraw(); }
+  if (on("[data-m-ans]")) return cxmAnswer(+on("[data-m-ans]").dataset.mAns);
+  if (on("[data-m-undo]")) return cxmUndo();
+  if (on("[data-m-close]")) return cxmClose();
+});
+document.addEventListener("keydown", (e) => {                // C opens it; while it's open, its keys come before the player's
+  if (e.metaKey || e.ctrlKey || e.altKey || !$("#cmdk").hidden) return;
+  const k = e.key.toLowerCase(), eat = () => { e.preventDefault(); e.stopImmediatePropagation(); };
+  if (!cxM.v) {
+    const v = k === "c" && !e.repeat && !e.target.closest?.("input, select, textarea") && !document.querySelector("dialog[open]") ? cxlVideo() : null;
+    if (v) { eat(); cxmOpen(v); }
+    return;
+  }
+  if (cxM.v !== cxlVideo()) return cxmClose(false);
+  if (k === "escape") { eat(); return cxmClose(); }
+  if (e.target.id === "cxm-name") { if (k === "enter") { eat(); cxmAnswer(1); } else e.stopImmediatePropagation(); return; }
+  if (e.target.closest?.("input, select, textarea")) return;
+  if (e.repeat && !/arrow/.test(k)) return eat();
+  if (k === "y" || k === "n") { eat(); cxmAnswer(k === "y" ? 1 : 0); }
+  else if (k === "arrowleft" || k === "arrowright") { eat(); cxmStep(k === "arrowleft" ? -1 : 1); }
+  else if (k === "z") { eat(); cxmUndo(); }
+  else if (k === "c") { eat(); cxmClose(); }
+  else if (/^[0-9]$|^ $|^[tamds]$/.test(k) && !(k === " " && e.target.closest?.("button"))) eat();        // a grade or a skip isn't meant for the scene behind it
+}, true);
 async function pickAnswer(v, label, t) {
   const st = pickW.get(v); if (!st) return;
   const p = st.picks.find((x) => x.t === t);
@@ -8120,6 +8266,7 @@ function renderReview() {
     v.src = r.stream;
     v.onloadedmetadata = () => { v.currentTime = rv.start; v.play().catch(() => {}); };
   }
+  cxlSetup(v, String(r.scene_id));
   // one list drives the ticks, ←/→, the spans and the "your kind of moment?" chip: the
   // scene's picks from the server (spans for a zoomed scene, with what you've answered);
   // the catalogue's frame moments only stand in until they arrive
@@ -8281,6 +8428,7 @@ async function rvMoreFromCatalogue() {
 }
 // leave Review: back to the list you came from, on the scene you were at
 function rvExit() {
+  cxmClose(false);
   $("#rv-v").pause();
   if (rv.source === "highlights") { go("foryou"); return; }
   if (rv.source === "catalogue" && cat.loaded) {

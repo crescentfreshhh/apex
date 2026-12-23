@@ -46,6 +46,7 @@ def _sigmoid(x):
 
 
 LOOKS, NO_LOOKS = 4, 8         # a concept taught from several batches keeps their looks apart
+STRIPS, SHOWN = 5, 0.6         # in the player: this many concepts of a scene, where it's at least this sure
 VR_END = "--vr"                # a VR concept's slug
 APART = 0.65                   # frames less alike than this (1 - cosine) are different looks
 GOAL, SCORE_FROM, SCORE_LAST = 0.85, 12, 24    # "taught well": right this often on its surest scenes, from this many checks; over the last …
@@ -56,6 +57,28 @@ EYES_FROM, EYES_AGAIN = 20, 12 # marks before "both" is put to the test, and new
 EYES_WIN = 0.05                # …and how much better another choice must be to replace the one in use
 CLOSE = 4.0                    # seconds: the two models' frames of one moment
 LOAD_AGAIN = 600.0             # no room to load the text-search frames: how long before trying again
+
+
+def _stretches(times: np.ndarray, p: np.ndarray) -> list:
+    """Where a concept is on screen: [[from, to, strongest moment, how sure], …]. One
+    frame that dips doesn't break a stretch, and a lone frame has to be a sure one."""
+    n = len(p)
+    pad = np.pad(p, 1, mode="edge")
+    on = np.flatnonzero((pad[:-2] + 2 * p + pad[2:]) / 4 >= SHOWN)
+    if not len(on):
+        return []
+    step = float(np.median(np.diff(times))) if n > 1 else 8.0
+    out = []
+    for g in np.split(on, np.flatnonzero(np.diff(on) > 2) + 1):
+        own = [i for i in range(int(g[0]), int(g[-1]) + 1) if p[i] >= SHOWN]      # its ends are frames that show it themselves
+        if not own:
+            continue
+        a, b = own[0], own[-1]
+        k = a + int(np.argmax(p[a:b + 1]))
+        if a == b and p[k] < 0.8:
+            continue
+        out.append([round(max(0.0, float(times[a]) - step / 2), 1), round(float(times[b]) + step / 2, 1), round(float(times[k]), 1), round(float(p[k]), 2)])
+    return out
 
 
 def reliability(score: float | None, trained: bool, was: str | None = None) -> str:
@@ -656,6 +679,72 @@ class ConceptsMixin:
         if (pos >= MIN_EACH and neg >= MIN_EACH) or (label is None and was):   # taken back below the least: it forgets
             out["report"] = self.concept_train(slug)             # small: retrain on every mark
         out.update(self._cx_standing(self._cx_reg().get(slug) or {}, pos, neg))
+        return out
+
+    # --- in the player ---------------------------------------------------------------------
+
+    def scene_concepts(self, scene_id: str) -> dict:
+        """What the player shows: where this scene has your concepts (the strongest
+        few, as stretches), and the times of its frames, for marking one while you
+        watch. Reads this scene's frames only; nothing is loaded, built or written."""
+        sid, idx = str(scene_id), self._hl_loaded(self._model_name())
+        out = {"ready": idx is not None, "vr": sid in self._cx_vr_scenes(), "key": None, "times": [], "strips": []}
+        key = idx.sid_key.get(sid) if idx is not None else None
+        a, b = idx._key_rows.get(key, (0, 0)) if key else (0, 0)
+        if b <= a:
+            return out
+        times, X = idx.times[a:b], idx.rows(a, b)
+        out.update(key=key, times=[round(float(x), 2) for x in times])
+        D = None
+        for c in self._visual_concepts():
+            probe = self._cx_probe(c["slug"]) if c["vr"] == out["vr"] and c["reliability"] != "needs more examples" else None
+            if probe is None:
+                continue
+            p, more = X @ probe[0] + probe[1], self._cx_more(c["slug"])
+            if more is not None:
+                if D is None:                             # that model's view of the same moments, once
+                    D = self._cx_clip_vectors(self._cx_clip_name(), [(key, float(x)) for x in times])
+                    seen = np.asarray([i for i, d in enumerate(D) if d is not None], int)
+                if len(seen):
+                    p[seen] = X[seen] @ more["ws"] + np.stack([D[i] for i in seen]) @ more["wd"] + more["b"]
+            spans = _stretches(times, _sigmoid(p))
+            if spans:
+                top = np.sort(_sigmoid(p))[-max(1, len(p) // 10):]
+                out["strips"].append({"slug": c["slug"], "name": c["name"], "score": round(float(top.mean()), 3), "spans": spans})
+        out["strips"] = sorted(out["strips"], key=lambda s: -s["score"])[:STRIPS]
+        return out
+
+    def scene_concept_mark(self, scene_id: str, name: str, t: float, label: int) -> dict:
+        """Yes or no for the frame nearest `t`, on the scene's own side; a new name
+        makes a new concept. `undo` is what puts it back as it was."""
+        sid, idx = str(scene_id), self._hl_loaded(self._model_name())
+        key = idx.sid_key.get(sid) if idx is not None else None
+        a, b = idx._key_rows.get(key, (0, 0)) if key else (0, 0)
+        if b <= a:
+            raise LookupError("Peaks hasn't looked at this scene yet")
+        if int(label) not in (0, 1):
+            raise ValueError("label is 1 (yes) or 0 (no)")
+        times = idx.times[a:b]
+        t = round(float(times[int(np.argmin(np.abs(times - float(t))))]), 2)
+        vr = sid in self._cx_vr_scenes()
+        with self._cx_lock():
+            made = self._cx_slug_for(name, vr) not in self._cx_reg()
+            c = self.concept_create(name, vr)
+            was = next((x.label for x in self._cx_store().for_profile(c["slug"]) if (x.key, round(x.time, 2)) == (key, t)), None)
+            out = self.concept_label(c["slug"], key, t, int(label), scene_id=sid)
+        return {**out, "name": c["name"], "vr": vr, "t": t, "label": int(label),
+                "undo": {"slug": c["slug"], "key": key, "t": t, "was": was, "made": made}}
+
+    def scene_concept_undo(self, scene_id: str, undo: dict) -> dict:
+        """Take that mark back: the answer from before returns, and a concept it made goes."""
+        slug, was = str(undo["slug"]), undo.get("was")
+        with self._cx_lock():
+            if slug not in self._cx_reg():
+                raise LookupError("that concept is gone")
+            out = self.concept_label(slug, str(undo["key"]), float(undo["t"]), None if was is None else int(was), scene_id=str(scene_id))
+            if undo.get("made") and not self._cx_store().for_profile(slug):
+                self.concept_delete(slug)
+                out["deleted"] = True
         return out
 
     # --- the probe -----------------------------------------------------------------------

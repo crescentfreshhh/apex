@@ -2498,6 +2498,23 @@ def create_app(cfg=None):
     async def scene_picks(scene_id: str):
         return await _side("scene-side", 6, _scene_picks, scene_id)
 
+    @app.get("/api/scene/{scene_id}/concepts")
+    async def scene_concepts(scene_id: str):
+        """Where the scene has your concepts, and its frames' times (peaks.web.concepts)."""
+        return await _side("scene-side", 6, service.scene_concepts, scene_id)
+
+    @app.post("/api/scene/{scene_id}/concept-mark")
+    def scene_concept_mark(scene_id: str, body: dict = Body(...)):
+        """{name, t, label}: the frame nearest t is (not) that concept. {undo}: take the last one back."""
+        try:
+            if body.get("undo"):
+                return service.scene_concept_undo(scene_id, body["undo"])
+            return service.scene_concept_mark(scene_id, str(body.get("name") or ""), float(body["t"]), int(body["label"]))
+        except LookupError as exc:
+            raise HTTPException(404, str(exc).strip("'\""))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, str(exc))
+
     def _scene_picks(scene_id: str):
         done = service.answered_picks(scene_id)
         return [{"t": p["t"], "score": p.get("score"), "thumb": p.get("thumb"),

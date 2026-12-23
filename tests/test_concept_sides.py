@@ -212,3 +212,65 @@ def test_the_routes_know_the_side(svc, monkeypatch):
     assert all(x["scene_id"].startswith("v") for x in c.get("/api/concepts/close--vr/teach?n=6").json())
     assert c.get("/api/concept-groups?bank=nope").status_code == 400
     assert c.delete("/api/concepts/close--vr").json() == {"deleted": "close--vr"}
+
+
+# --- in the player -------------------------------------------------------------------------
+
+def _files(d):
+    return {p: (p.stat().st_mtime_ns, p.stat().st_size) for p in d.rglob("*") if p.is_file() and "concept" in str(p.relative_to(d))}
+
+
+def test_a_scenes_strips_show_where_its_concepts_are(svc, monkeypatch):
+    a, b = _teach(svc, "From above", False, 1), _teach(svc, "From above", True, 2)
+    before = _files(svc._state_dir())
+    monkeypatch.setattr(type(svc), "index", lambda *a, **k: pytest.fail("a scene's strips never load the library"))
+    for sid, slug, look in (("f20", a, 1), ("v20", b, 2)):
+        d = svc.scene_concepts(sid)
+        assert d["ready"] and d["vr"] == sid.startswith("v") and d["key"] == f"k{sid}" and len(d["times"]) == F
+        assert [s["slug"] for s in d["strips"]] == [slug]                  # its own side's only
+        (frm, to, best, sure), = d["strips"][0]["spans"]
+        assert abs(frm - look * 20) <= 6 and abs(to - (look + 1) * 20) <= 6 and frm <= best <= to and sure > 0.6
+    assert _files(svc._state_dir()) == before
+    svc._index = {}
+    assert svc.scene_concepts("f20") == {"ready": False, "vr": False, "key": None, "times": [], "strips": []}
+
+
+def test_only_the_strongest_and_none_that_need_more_examples(svc, monkeypatch):
+    for i in range(7):
+        _teach(svc, f"Look {i}", False, 1)
+    svc.concept_create("Untaught")
+    assert len(svc.scene_concepts("f20")["strips"]) == 5
+    monkeypatch.setattr("peaks.web.concepts.reliability", lambda *a, **k: "needs more examples")
+    assert svc.scene_concepts("f20")["strips"] == []
+
+
+def test_a_stretch_survives_a_dip_but_not_a_doubtful_lone_frame():
+    from peaks.web.concepts import _stretches
+
+    t = np.arange(12) * 8.0
+    p = np.array([0, 0, .9, .9, .3, .9, .9, 0, 0, 0, .7, 0])
+    assert [(a, b) for a, b, *_ in _stretches(t, p)] == [(12.0, 52.0)]
+    assert _stretches(t, np.zeros(12)) == [] and _stretches(t[:1], np.array([.95]))[0][2] == 0.0
+
+
+def test_a_mark_from_the_player_lands_on_the_frame_and_side_and_undo_restores(svc, monkeypatch):
+    from fastapi.testclient import TestClient
+    import peaks.web.app as app_mod
+
+    monkeypatch.setattr(app_mod, "Service", lambda cfg=None: svc)
+    c = TestClient(app_mod.create_app(svc.cfg))
+    say = lambda sid, **k: c.post(f"/api/scene/{sid}/concept-mark", json=k)
+    marks = lambda: {(x.profile, x.key, x.time): x.label for x in svc._cx_store()}
+    a = say("v3", name="Close up", t=21.2, label=1).json()
+    assert a["vr"] and a["t"] == 22.0 and marks() == {("close-up--vr", "kv3", 22.0): 1}
+    b = say("f3", name="Close up", t=0, label=0).json()
+    assert not b["vr"] and marks()[("close-up", "kf3", 0.0)] == 0
+    again = say("v3", name="close up", t=21.9, label=0).json()              # you changed your mind …
+    assert marks()[("close-up--vr", "kv3", 22.0)] == 0 and not again["undo"]["made"]
+    say("v3", undo=again["undo"])                                        # … and back
+    assert marks()[("close-up--vr", "kv3", 22.0)] == 1
+    say("v3", undo=a["undo"])
+    assert [x["slug"] for x in svc.concepts()] == ["close-up"]           # the concept it made goes with its only mark
+    assert say("nope", name="x", t=0, label=1).status_code == 404 and say("v3", name=" ", t=0, label=1).status_code == 400
+    assert say("v3", name="x", t=0, label=5).status_code == 400 and [x["slug"] for x in svc.concepts()] == ["close-up"]
+    assert len(c.get("/api/scene/v3/concepts").json()["times"]) == F
