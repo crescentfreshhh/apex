@@ -877,6 +877,28 @@ def create_app(cfg=None):
             return {**_search_payload(service, hits, enrich=0), **r}
         return await _side("hl-pivot", 4, run)
 
+    @app.get("/api/arrivals")
+    async def arrivals():
+        """New scenes that match your recipes and concepts, as the background found them."""
+        return await _side("hl", 4, service.arrivals)
+
+    @app.get("/api/arrivals/play")
+    async def arrivals_play(kind: str, id: str):
+        return await _side("hl", 4, _rcp, service.arrivals_play, kind, id)
+
+    @app.get("/api/performer/{pid}/concepts")
+    async def performer_concepts(pid: str):
+        """What a performer is strongest in, and who has the same mix."""
+        return await _side("hl-pivot", 4, service.performer_concepts, pid)
+
+    @app.get("/api/performer/{pid}/concepts/{slug}/play")
+    async def performer_concept_play(pid: str, slug: str):
+        return await _side("hl-pivot", 4, _rcp, service.performer_concept_play, pid, slug)
+
+    @app.get("/api/performers/by-concept")
+    async def performers_by_concept(slug: str):
+        return await _side("hl-pivot", 4, service.performers_by_concept, slug)
+
     @app.get("/api/findings")
     async def findings():
         """What makes a Légendaire: read from what the background worked out."""

@@ -1621,6 +1621,13 @@ body.picks-off .pick-span { display: none !important; }
 .hl-bar .hl-auto.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
 .hl-bar .hl-thumbs { display: inline-flex; gap: 2px; }
 .hl-bar.radio .hl-tiers, .hl-bar.radio .hl-order { display: none; }
+/* New scenes for your concepts, and a performer's concepts */
+.fy-new { display: grid; grid-auto-flow: column; grid-auto-columns: 210px; gap: 12px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 16px; }
+.fy-n, .pcx { padding: 0 0 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel2); color: inherit; font: inherit; text-align: left; overflow: hidden; cursor: pointer; display: flex; flex-direction: column; } .fy-n:hover, .pcx:hover { border-color: var(--accent); }
+.fy-n img, .pcx img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; background: #000; } .fy-n b, .pcx b { margin: 9px 12px 0; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .fy-n span, .pcx span { margin: 2px 12px 0; font-size: 13px; color: var(--dim); }
+#pd-cx h3 { margin: 18px 0 8px; } .pcx-g { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(46%, 210px), 1fr)); gap: 12px; max-width: 1500px; } .pcx > i { display: block; height: 6px; margin: 8px 12px 4px; border-radius: 99px; background: var(--line2); overflow: hidden; } .pcx > i > i { display: block; height: 100%; background: var(--accent); }
+@media (max-width: 800px) { .fy-new { grid-auto-columns: 160px; } }
+@media (min-width: 3000px) { .fy-new { grid-auto-columns: 330px; } .fy-n b, .pcx b { font-size: 21px; } .fy-n span, .pcx span { font-size: 17px; } .pcx-g { grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); max-width: 2600px; } }
 /* A concept's strictness, and the check-up of your marks */
 .cx-str { display: grid; grid-template-columns: auto minmax(70px, 1fr) auto; gap: 4px 10px; align-items: center; font-size: 12px; margin-top: 2px; } .cx-str input { width: 100%; accent-color: var(--accent); }
 .cx-str-n { grid-column: 1 / -1; font-size: 13px; } .cx-str-n:empty, .cx-str-f:empty { display: none; } .cx-str-f { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; } .cx-str-f img { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 6px; background: #000; }

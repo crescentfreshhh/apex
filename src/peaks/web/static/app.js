@@ -2018,6 +2018,7 @@ function perfSet(d) {
 }
 async function openPerformers(refresh, quiet = false) {
   const grid = $("#perf-grid"); if (!grid) return;
+  loadConcepts();                      // "Most <concept>" in the sort
   if (!quiet) showPerfDetail(false);   // land on the directory — but a background re-read never closes her page
   if (perfLoaded && !refresh) { renderPerformers(); return; }
   if (!perfDir.length) {
@@ -2099,7 +2100,7 @@ function perfSorted(list) {
     scenes: (p) => [p.scenes, p.lib],
     added: (p) => [p.created || ""],
     az: null,
-  }[sort];
+  }[sort] || (sort.startsWith("cx:") ? (p) => [perfCx.order[p.id] ?? -1, p.lib] : null);
   if (!by) return list.slice().sort((a, b) => a.name.localeCompare(b.name));
   return list.slice().sort((a, b) => {
     const x = by(a), y = by(b);
@@ -2229,7 +2230,16 @@ document.querySelectorAll(".pf-f").forEach((b) => b.addEventListener("click", ()
   b.classList.toggle("on", perfFilters.has(f)); renderPerformers();
 }));
 $("#perf-min")?.addEventListener("change", renderPerformers);
-$("#perf-sort")?.addEventListener("change", renderPerformers);
+const perfCx = { slug: null, order: {} };                 // "Most <concept> first": how each compares with the others
+$("#perf-sort")?.addEventListener("change", async (e) => {
+  const v = e.target.value;
+  if (v.startsWith("cx:")) {
+    try { const d = await apiSoon("/api/performers/by-concept?slug=" + encodeURIComponent(v.slice(3))); if (e.target.value !== v) return; Object.assign(perfCx, { slug: v.slice(3), order: d.order }); }
+    catch (err) { return toast(err.message, true); }
+    if (!Object.keys(perfCx.order).length) toast("Peaks is still working that concept out. Try again in a minute.");
+  }
+  renderPerformers();
+});
 $("#btn-perf-refresh")?.addEventListener("click", () => openPerformers(true));
 $("#btn-perf-roulette")?.addEventListener("click", async () => {
   try { const r = await api("/api/performer/roulette"); if (r.id) playPerformerBoard(r.id, r.name); else toast("No performers yet"); }
@@ -2259,6 +2269,19 @@ async function openPerformerDetail(id) {
   ]);
   if (!prof && !det) { box.innerHTML = '<p class="dim">Couldn\'t load this performer.</p>'; return; }
   renderPerfDetail(det || { id, performer: prof.name, items: [], stats: {} }, prof || {});
+}
+// what a performer is strongest in, next to your other performers, and who has the same mix
+async function loadPerfConcepts(id) {
+  const box = $("#pd-cx"); if (!box) return;
+  let d; try { d = await apiSoon(`/api/performer/${encodeURIComponent(id)}/concepts`); } catch { return; }
+  if (!box.isConnected || box.dataset.pid !== String(id) || !d.ready) return;
+  if (d.scenes < d.need) { box.innerHTML = `<h3>Strongest in</h3><p class="dim small">Peaks has looked at ${plural(d.scenes, "scene")} so far, and needs ${d.need} to compare with your other performers.</p>`; return; }
+  const strong = d.strong.map((x) => `<button class="pcx" data-pid="${esc(String(id))}" data-pcx="${esc(x.slug)}" title="Play these moments">${x.thumb ? `<img data-lsrc="${esc(x.thumb)}&size=640" alt="" />` : ""}<b>${esc(x.name)}</b><i><i style="width:${Math.round(100 * x.above)}%"></i></i><span>more than ${Math.min(99, Math.round(100 * x.above))}% of your performers</span></button>`).join("");
+  const same = d.same.map((p) => { const pp = perfDir.find((x) => x.id === String(p.id)) || { id: p.id, name: p.name, lib: 1 };
+    return `<button class="pd-sim" data-id="${esc(p.id)}" title="${esc(p.both.length ? `Both strong in ${p.both.join(" and ")}` : "A similar mix")}">${perfPicHTML(pp, { clip: false })}<span>${esc(p.name)}</span></button>`; }).join("");
+  box.innerHTML = `<h3>Strongest in <span class="dim small">your concepts, next to your other performers</span></h3>${strong ? `<div class="pcx-g">${strong}</div>` : '<p class="dim small">Nothing stands out: about like your other performers in all of your concepts.</p>'}
+    ${same ? `<h3>Same mix <span class="dim small">strong in the same concepts</span></h3><div class="pd-similar">${same}</div>` : ""}`;
+  box.querySelectorAll(".pd-sim").forEach((b) => b.onclick = () => openPerformerDetail(b.dataset.id));
 }
 const PF_TIERS = ["legendaire", "exceptionnelle", "merveilleuse", "anomaly", "unreviewed", "rejected"];   // best first
 function renderPerfDetail(d, prof = {}) {
@@ -2316,6 +2339,7 @@ function renderPerfDetail(d, prof = {}) {
       </div>
     </div>
     ${studios ? `<h3 style="margin:18px 0 0">Studios</h3><div class="pf-studios">${studios}</div>` : ""}
+    <div id="pd-cx" data-pid="${esc(String(d.id))}"></div>
     <div id="pd-costars"></div>
     <div id="pd-uncredited"></div>
     <div id="pd-grab" data-pid="${esc(String(d.id))}"></div>
@@ -2339,6 +2363,7 @@ function renderPerfDetail(d, prof = {}) {
   wireSceneCards(box, prof.scenes || []);
   loadCostars(d.id, name);
   loadPerfCrit(d.id);
+  loadPerfConcepts(d.id);
   loadUncredited(d.id, name);
   loadPerfGrab(d.id, name);
 }
@@ -4965,10 +4990,39 @@ document.addEventListener("click", (e) => {
 async function openForYou() {
   await tierReady;
   if (!profilesLoaded) await loadProfiles();
+  loadArrivals();            // new scenes that match your concepts
   tdLoad();                  // today's decisions + the to-do board
   await loadForYou(false);   // the small top-moments strip (changes daily)
   loadTasteBands();          // colours the strip's tiles by taste band (cheap)
 }
+
+// --- For You: new scenes that match your concepts and recipes ------------------------------
+async function loadArrivals(asked = false) {
+  const el = $("#fy-new"); clearTimeout(loadArrivals._t);
+  let d; try { d = await apiSoon("/api/arrivals"); } catch { return; }
+  el.hidden = !d.items.length;
+  if (d.items.length) el.innerHTML = `<h2 class="shelf-h">New for your concepts <span class="sub2">${plural(d.scenes, "scene")} from the last ${d.days} days, not graded yet</span></h2>
+    <div class="fy-new">${d.items.map((x) => `<button class="fy-n" data-new="${esc(x.kind)}" data-id="${esc(x.id)}" title="Play ${x.n === 1 ? "it" : "them"}, each from its match"><img data-lsrc="${esc(x.thumb)}${x.thumb.includes("?") ? "&size=640" : ""}" alt="" /><b>${esc(x.name)}</b><span>${plural(x.n, "scene")}${x.kind === "recipe" ? " · recipe" : ""}</span></button>`).join("")}</div>`;
+  if (d.stale && !asked) api("/api/highlights/warm", { method: "POST" }).catch(() => {});       // something changed: matched again behind, then shown
+  if (d.stale) loadArrivals._t = setTimeout(function again() {
+    if (!$("#foryou").classList.contains("active")) return;
+    document.hidden ? (loadArrivals._t = setTimeout(again, 5000)) : loadArrivals(true);
+  }, 5000);
+}
+// a list Peaks made, played in the big player from each scene's match; Back goes to your highlights
+async function hlPlayList(path, btn) {
+  if (btn) btn.disabled = true;
+  let d; try { d = await apiSoon(path); } catch (e) { return toast(e.message, true); } finally { if (btn) btn.disabled = false; }
+  if (hl.source !== "best") { hl.source = "best"; }        // (only for now: what you had chosen is still remembered)
+  const trail = [{ items: [], i: 0, label: "Highlights", fresh: true }];
+  if (hlShowing()) { hl.stack = trail; Object.assign(rv, { items: d.items, i: 0, label: d.label, source: "highlights", note: "" }); hl.facetsFor = null; hlRender(); return renderReview(); }
+  Object.assign(hl, { items: d.items, i: 0, label: d.label, stack: trail, facetsFor: null });
+  go("highlights");
+}
+document.addEventListener("click", (e) => {
+  const n = e.target.closest("[data-new]"); if (n) return hlPlayList(`/api/arrivals/play?kind=${n.dataset.new}&id=${encodeURIComponent(n.dataset.id)}`, n);
+  const p = e.target.closest("[data-pcx]"); if (p) hlPlayList(`/api/performer/${encodeURIComponent(p.dataset.pid)}/concepts/${encodeURIComponent(p.dataset.pcx)}/play`, p);
+});
 
 // --- For You: today's decisions -------------------------------------------------
 // One decision at a time from Peaks' suggestions (saves → Légendaire, let-go
@@ -5632,6 +5686,10 @@ async function loadConcepts(render = false) {
     for (const c of cxTrained()) sel.insertAdjacentHTML("beforeend", `<option data-cx value="concept:${esc(c.slug)}">Most ${CX_ICON[c.kind] || ""}“${esc(cxFull(c))}”</option>`);
     if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
   }
+  const ps = $("#perf-sort");                            // and in the Performers page's
+  if (ps) { const cur = ps.value; ps.querySelectorAll("option[data-cx]").forEach((o) => o.remove());
+    for (const c of cxList) if (c.trained && !c.vr && (c.kind || "visual") === "visual") ps.insertAdjacentHTML("beforeend", `<option data-cx value="cx:${esc(c.slug)}">Most “${esc(c.name)}”</option>`);
+    if ([...ps.options].some((o) => o.value === cur)) ps.value = cur; }
   if (render) renderConcepts();
 }
 loadConcepts();
@@ -5704,7 +5762,7 @@ function renderConcepts() {
       <div class="cx-body"><b>${esc(c.name)}${cxTag(c)}</b>
         <div class="small">${cxRel(c.reliability)} <span class="faint">· ${c.yes} yes · ${c.no} no</span></div>
         <div class="cx-meter">${cxMeter(c)}</div><div class="small">${cxNextUp(c)}</div>${cxEyes(c)}${cxStrictRow(c)}
-          ${c.fix ? `<button class="btn sm ghost cx-fix" data-cx-check>${plural(c.fix, "thing")} to look over</button>` : ""}
+          ${c.new ? `<button class="btn sm ghost cx-fix" data-new="concept" data-id="${esc(c.slug)}" title="Added in the last two weeks, not graded yet">Play ${plural(c.new, "new scene")}</button>` : ""}${c.fix ? `<button class="btn sm ghost cx-fix" data-cx-check>${plural(c.fix, "thing")} to look over</button>` : ""}
         <div class="cx-acts"><button class="btn sm pri" data-cx-teach>Teach</button>
           ${c.trained ? `<button class="btn sm ghost" data-cx-find>Find</button><button class="btn sm ghost" data-cx-cat>In Catalogue</button>
           <a class="btn sm ghost" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank" title="A megaboard of its strongest moments">Megaboard</a>` : ""}
@@ -8949,7 +9007,7 @@ const RCP_NEW = '<button class="btn pri" data-rcp-new>New recipe</button>', RCP_
 $("#rv-empty")?.addEventListener("click", (e) => { if (e.target.closest("[data-rcp-new]")) rcpOpen(); else if (e.target.closest("[data-rcp-edit]")) rcpOpen(rcpNow()); });
 function rcpBar() {
   const el = $("#rcp-bar"); el.hidden = hl.source !== "recipe"; if (el.hidden) return;
-  el.innerHTML = rcpList.map((r) => `<button class="btn sm ${r.id === hl.recipe ? "on" : ""} ${r.missing.length ? "miss" : ""}" data-rcp="${r.id}" aria-pressed="${r.id === hl.recipe}" title="${esc(r.missing.length ? `“${r.missing.join("”, “")}” was deleted: edit it to play it` : r.id === hl.recipe ? "Deal it again" : `Play ${r.name}`)}">${esc(r.name)}</button>`).join("")
+  el.innerHTML = rcpList.map((r) => `<button class="btn sm ${r.id === hl.recipe ? "on" : ""} ${r.missing.length ? "miss" : ""}" data-rcp="${r.id}" aria-pressed="${r.id === hl.recipe}" title="${esc(r.missing.length ? `“${r.missing.join("”, “")}” was deleted: edit it to play it` : r.id === hl.recipe ? "Deal it again" : `Play ${r.name}`)}">${esc(r.name)}${r.new ? ` <span class="faint" title="New scenes that match, not graded yet">${r.new} new</span>` : ""}</button>`).join("")
     + (rcpNow() ? `<button class="btn sm ghost" data-rcp-edit>Edit</button>${rcpNow().missing.length ? "" : `<a class="btn sm ghost" href="/megaboard/?src=recipe&key=${encodeURIComponent(hl.recipe)}" target="_blank" title="Play this recipe on the megaboard">Megaboard</a>`}` : "") + '<button class="btn sm ghost" data-rcp-new>+ New recipe</button>';
 }
 async function hlLoadRecipe() {
@@ -9106,6 +9164,7 @@ $("#hl-bar")?.addEventListener("click", (e) => {
 $("#hl-card")?.addEventListener("input", (e) => hlSaveLayout({ card: +e.target.value }));
 function hlBack() {
   const s = hl.stack.pop(); if (!s) return;
+  if (s.fresh) return hlLoad();
   Object.assign(rv, { items: s.items, i: s.i, label: s.label });
   hl.facetsFor = null; hlRender(); renderReview();
 }

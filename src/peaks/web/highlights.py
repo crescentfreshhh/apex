@@ -302,6 +302,7 @@ class HighlightsMixin:
                         self._hl_save()
                 self.highlights_flush()
                 self.checkups_run()                      # marks to look over, and concepts that are the same thing
+                self.arrivals_run()                      # new scenes that match your concepts and recipes
                 self.findings_run()                      # what makes a Légendaire, when that changed
             except Exception:  # noqa: BLE001 — the next warm carries on
                 pass

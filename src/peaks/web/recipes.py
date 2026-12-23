@@ -66,9 +66,10 @@ class RecipesMixin:
         out["missing"] = [p["name"] for k in ("with", "without") for p in out[k] if p["missing"]]
         return out
 
-    def recipes(self) -> list[dict]:
-        reg = self._cx_reg()
-        return [self._rcp_view(rid, r, reg) for rid, r in self._rcp_all().items()]
+    def recipes(self, new: bool = True) -> list[dict]:
+        """`new`: also how many new scenes match each."""
+        reg, n = self._cx_reg(), self._new_counts("recipes") if new else {}
+        return [{**self._rcp_view(rid, r, reg), **({"new": n.get(rid, 0)} if new else {})} for rid, r in self._rcp_all().items()]
 
     def _rcp_renamed(self, slug: str, name: str) -> None:
         """A concept goes by another name: keep it, to say which one is missing if it's deleted."""

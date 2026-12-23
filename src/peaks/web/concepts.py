@@ -320,7 +320,8 @@ class ConceptsMixin:
 
     def concepts(self) -> list[dict]:
         """Visual concepts, then your named sound / motion concepts (kind tells them apart)."""
-        out = self._visual_concepts()
+        new = self._new_counts("concepts")
+        out = [{**c, "new": new.get(c["slug"], 0)} for c in self._visual_concepts()]
         try:
             out += self.sense_concepts()
         except Exception:  # noqa: BLE001 — the senses are extra
@@ -994,16 +995,22 @@ class ConceptsMixin:
             return hit[1]
         out = np.full(idx.size, -1, dtype=np.int32)
         for key, (a, b) in idx._key_rows.items():
-            span = clip._key_rows.get(key)
-            if not span or span[1] <= span[0] or b <= a:
-                continue
-            t, c = idx.times[a:b], clip.times[span[0]:span[1]]
-            j = np.clip(np.searchsorted(c, t), 1, max(1, len(c) - 1)) if len(c) > 1 else np.zeros(b - a, int)
-            if len(c) > 1:
-                j = j - (np.abs(t - c[j - 1]) <= np.abs(c[j] - t))
-            out[a:b] = np.where(np.abs(c[j] - t) <= CLOSE, span[0] + j, -1)
+            out[a:b] = self._cx_pair_rows(idx, clip, key)
         self._cx_pair = (gen, out)
         return out
+
+    @staticmethod
+    def _cx_pair_rows(idx, clip, key: str) -> np.ndarray:
+        """The same for one scene's frames."""
+        a, b = idx._key_rows[key]
+        span = clip._key_rows.get(key)
+        if not span or span[1] <= span[0] or b <= a:
+            return np.full(max(0, b - a), -1, dtype=np.int32)
+        t, c = idx.times[a:b], clip.times[span[0]:span[1]]
+        j = np.clip(np.searchsorted(c, t), 1, max(1, len(c) - 1)) if len(c) > 1 else np.zeros(b - a, int)
+        if len(c) > 1:
+            j = j - (np.abs(t - c[j - 1]) <= np.abs(c[j] - t))
+        return np.where(np.abs(c[j] - t) <= CLOSE, span[0] + j, -1).astype(np.int32)
 
     def concepts_relearn(self) -> int:
         """Concepts taught before they could learn from both models (or from another
