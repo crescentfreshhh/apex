@@ -3415,7 +3415,36 @@ document.addEventListener("click", async (e) => {
     catch (err) { toast(err.message, true); }
   }
 });
-wireTabs("#taste-tabs", (t) => { if (t === "picker" && !pickItems.length) loadPicks(); if (t === "teach") loadNextSwipe(); $("#taste")?.classList.toggle("pic-wide", t === "picture");   // the players get the whole width
+// --- What makes a Légendaire: what turns up more in them than in your other graded scenes ----------
+async function loadFindings() {
+  const el = $("#fnd"); clearTimeout(loadFindings._t);
+  let d; try { d = await apiSoon("/api/findings"); } catch (e) { el.innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
+  if (el.hidden) return;
+  const L = esc(gradeName("legendaire")), pc = (x) => `${Math.round(100 * x)}%`, w = (x) => `width:${Math.max(1, 100 * x).toFixed(1)}%`;
+  const busy = d.stale && !d.loading;
+  if (busy) {                                            // your grades or concepts changed: worked out behind, then shown
+    if (Date.now() - (loadFindings._ask || 0) > 20000) { loadFindings._ask = Date.now(); api("/api/highlights/warm", { method: "POST" }).catch(() => {}); }
+    const again = () => { if (el.hidden || !$("#taste").classList.contains("active")) return; document.hidden ? (loadFindings._t = setTimeout(again, 3000)) : loadFindings(); };
+    loadFindings._t = setTimeout(again, 3000);
+  }
+  const card = (c, up) => `<article class="fnd-c"><div class="fnd-p">${c.frames.map((x) => `<img data-lsrc="${esc(x.thumb)}&size=640" alt="" />`).join("")}</div><div class="fnd-b"><b>${c.names.map(esc).join(" + ")}</b>
+      <div class="fnd-r ${up ? "up" : ""}"><span>Your ${L}s</span><i style="${w(c.in)}"></i><em>${pc(c.in)}</em></div><div class="fnd-r"><span>Your other grades</span><i style="${w(c.others)}"></i><em>${pc(c.others)}</em></div>
+      ${up ? `<div class="row"><button class="btn sm pri" data-fnd-mix="${esc(c.concepts.join(","))}">Make it a recipe</button><a class="btn sm ghost" href="/megaboard/?src=mix&with=${encodeURIComponent(c.concepts.join(","))}" target="_blank">Megaboard</a></div>` : ""}</div></article>`;
+  const left = d.left_out.length ? `<p class="faint small">Left out until they're taught well: ${d.left_out.slice(0, 12).map(esc).join(", ")}${d.left_out.length > 12 ? ` and ${d.left_out.length - 12} more` : ""}.</p>` : "";
+  let body;
+  if (!d.ready) body = `<p class="dim">${d.loading ? "Peaks is still loading your library's frames. Try again in a minute." : busy ? "Comparing your concepts with your grades… This takes a minute or two the first time." : "Nothing worked out yet."}</p>`;
+  else if (!d.taught) body = '<p class="dim">None of your Flat concepts is taught well yet. Once one is, Peaks can compare it with your grades.</p>';
+  else if (d.best < d.need || d.others < d.need) body = `<p class="dim">Not enough to go on yet. Peaks has looked at ${plural(d.best, `${L}`)} and ${plural(d.others, "other graded scene")} of yours, and needs ${d.need} of each.</p>`;
+  else body = (d.more.length ? `<div class="fnd-list">${d.more.map((c) => card(c, true)).join("")}</div>` : `<p class="dim">None of your ${plural(d.used, "concept")}, alone or in pairs, turns up clearly more often in your ${L}s. More concepts give it more to find.</p>`)
+    + (d.less.length ? `<h3>Less often in your ${L}s</h3><div class="fnd-list">${d.less.map((c) => card(c, false)).join("")}</div>` : "");
+  el.innerHTML = `<h3>What makes a ${L}</h3><p class="cap">Which of your concepts turn up more often in your ${L}s than in the other scenes you graded. Only what's too strong to be luck is shown.${busy && d.ready ? " Updating…" : ""}</p>${body}${left}`;
+}
+$("#fnd")?.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-fnd-mix]"); if (!b) return;
+  const slugs = b.dataset.fndMix.split(",");
+  rcpOpen(null, slugs.map((slug) => ({ slug, name: slug })));
+});
+wireTabs("#taste-tabs", (t) => { if (t === "why") loadFindings(); if (t === "picker" && !pickItems.length) loadPicks(); if (t === "teach") loadNextSwipe(); $("#taste")?.classList.toggle("pic-wide", t === "picture");   // the players get the whole width
   if (t === "concepts") loadConcepts(true);
   if (t === "picture") { loadPic(); picToTop(); } else stopPicVideos(); });
 
@@ -8796,7 +8825,7 @@ $("#rv-empty")?.addEventListener("click", (e) => { if (e.target.closest("[data-r
 function rcpBar() {
   const el = $("#rcp-bar"); el.hidden = hl.source !== "recipe"; if (el.hidden) return;
   el.innerHTML = rcpList.map((r) => `<button class="btn sm ${r.id === hl.recipe ? "on" : ""} ${r.missing.length ? "miss" : ""}" data-rcp="${r.id}" aria-pressed="${r.id === hl.recipe}" title="${esc(r.missing.length ? `“${r.missing.join("”, “")}” was deleted: edit it to play it` : r.id === hl.recipe ? "Deal it again" : `Play ${r.name}`)}">${esc(r.name)}</button>`).join("")
-    + (rcpNow() ? '<button class="btn sm ghost" data-rcp-edit>Edit</button>' : "") + '<button class="btn sm ghost" data-rcp-new>+ New recipe</button>';
+    + (rcpNow() ? `<button class="btn sm ghost" data-rcp-edit>Edit</button>${rcpNow().missing.length ? "" : `<a class="btn sm ghost" href="/megaboard/?src=recipe&key=${encodeURIComponent(hl.recipe)}" target="_blank" title="Play this recipe on the megaboard">Megaboard</a>`}` : "") + '<button class="btn sm ghost" data-rcp-new>+ New recipe</button>';
 }
 async function hlLoadRecipe() {
   const g = ++rcpAsk, mine = () => g === rcpAsk && hl.source === "recipe" && hlShowing();
@@ -8832,12 +8861,12 @@ function rcpSuggest() {
   const w = rcpB.parts.filter((p) => !p.no).map(rcpNameOf), n = rcpB.parts.filter((p) => p.no).map(rcpNameOf);
   return (w.join(" + ") + (n.length ? `, no ${n.join(" or ")}` : "")).slice(0, 60).trim();
 }
-async function rcpOpen(r = null) {
+async function rcpOpen(r = null, parts = null) {
   if ($("#rcp")) return;
   const play = !$("#rv-v").paused; $("#rv-v").pause();
   await loadConcepts();
   if ($("#rcp")) return;
-  Object.assign(rcpB, { id: r?.id || null, named: !!r, parts: r ? [...r.with.map((p) => ({ ...p })), ...r.without.map((p) => ({ ...p, no: true }))] : [] });
+  Object.assign(rcpB, { id: r?.id || null, named: !!r, parts: r ? [...r.with.map((p) => ({ ...p })), ...r.without.map((p) => ({ ...p, no: true }))] : (parts || []).filter((p) => cxList.some((c) => c.slug === p.slug)) });
   const dlg = document.createElement("dialog"); dlg.id = "rcp"; dlg.className = "dlg"; dlg.setAttribute("aria-label", r ? `Edit ${r.name}` : "New recipe");
   dlg.innerHTML = `<form><h2>${r ? "Edit recipe" : "New recipe"}</h2><p class="muted">Plays scenes with a moment that has all of it at once. Click With to switch it to Without.</p>
       <span class="cxp-w"><input id="rcp-add" class="cxp-in" autocomplete="off" maxlength="60" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cxp" aria-label="Add a concept" /><span class="cxp-is" id="rcp-add-is"></span></span>
@@ -8859,13 +8888,13 @@ async function rcpOpen(r = null) {
   });
   dlg.querySelector("form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const go = dlg.querySelector("[type=submit]"), name = $("#rcp-name").value.trim() || rcpSuggest(); if (go.disabled) return;
-    go.disabled = true;
+    const save = dlg.querySelector("[type=submit]"), name = $("#rcp-name").value.trim() || rcpSuggest(); if (save.disabled) return;
+    save.disabled = true;
     try {
       const d = await rcpPut({ id: rcpB.id, name, with: rcpB.parts.filter((p) => !p.no).map((p) => p.slug), without: rcpB.parts.filter((p) => p.no).map((p) => p.slug) });
       saved = true; hl.source = "recipe"; hl.recipe = d.id; lsSet("peaks.hl.source", "recipe"); lsSet("peaks.hl.recipe", d.id);
       dlg.close(); if (hlShowing()) hlLoad(); else { hl.items = null; go("highlights"); }
-    } catch (x) { $("#rcp-e").textContent = x.message; go.disabled = false; }
+    } catch (x) { $("#rcp-e").textContent = x.message; save.disabled = false; }
   });
   dlg.showModal(); rcpDraw(); $("#rcp-add").focus();
 }

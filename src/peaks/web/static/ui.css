@@ -1621,6 +1621,14 @@ body.picks-off .pick-span { display: none !important; }
 .hl-bar .hl-auto.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
 .hl-bar .hl-thumbs { display: inline-flex; gap: 2px; }
 .hl-bar.radio .hl-tiers, .hl-bar.radio .hl-order { display: none; }
+/* What makes a Légendaire: your concepts against your grades */
+.fnd-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); gap: 16px; margin: 14px 0 22px; }
+.fnd-c { border: 1px solid var(--line); border-radius: 14px; background: var(--panel2); overflow: hidden; display: flex; flex-direction: column; }
+.fnd-p { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; background: #000; } .fnd-p img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+.fnd-b { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 10px; flex: 1; } .fnd-b > b { font-size: 18px; overflow-wrap: anywhere; } .fnd-b .row { margin-top: auto; gap: 8px; }
+.fnd-r { display: grid; grid-template-columns: 150px minmax(0, 1fr) 44px; gap: 10px; align-items: center; font-size: 14px; color: var(--dim); } .fnd-r i { display: block; height: 8px; border-radius: 99px; background: var(--dim); min-width: 2px; } .fnd-r em { font-style: normal; text-align: right; } .fnd-r.up { color: var(--fg); } .fnd-r.up i { background: var(--accent); }
+@media (max-width: 800px) { .fnd-r { grid-template-columns: 116px minmax(0, 1fr) 40px; } }
+@media (min-width: 3000px) { .fnd-list { grid-template-columns: repeat(auto-fill, minmax(640px, 1fr)); } .fnd-b > b { font-size: 24px; } .fnd-r { font-size: 17px; grid-template-columns: 200px minmax(0, 1fr) 56px; } }
 /* Recipes: your mixes in the bar, and the box you build them in */
 .rcp-bar:not([hidden]) { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; } .rcp-bar .btn { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rcp-bar .btn.on { background: var(--fg); color: #0b0b0e; border-color: var(--fg); } .rcp-bar .btn.miss { color: var(--dim); border-style: dashed; }

@@ -56,6 +56,7 @@ from .discover import DiscoverMixin
 from .perfgrab import PerfGrabMixin
 from .highlights import HighlightsMixin
 from .recipes import RecipesMixin
+from .findings import FindingsMixin
 from .timeline import TimelineMixin
 from .criteria import CriteriaMixin
 from .senses_explore import SenseExploreMixin
@@ -78,7 +79,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
               PictureMixin, UpgradesMixin, SeedJobsMixin, OrphansMixin,
               ArbiterMixin, MomentCheckMixin, TrendMixin, ConceptsMixin, ConceptGroupsMixin, ZoomMixin, LabMixin, SettleMixin,
               HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, DiscoverMixin, PerfGrabMixin, TimelineMixin, CriteriaMixin,
-              PickMarkersMixin, HeadsetMixin, HighlightsMixin, RecipesMixin):
+              PickMarkersMixin, HeadsetMixin, HighlightsMixin, RecipesMixin, FindingsMixin):
     @property
     def gpu(self) -> GpuLease:
         """The GPU lease (peaks.gpu): who holds the card, batches, text-search borrows."""
@@ -1679,7 +1680,8 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         except Exception:  # noqa: BLE001 — concepts are extra
             concepts = []
         return {"tag": self.cfg.markers.tag_name, "collections": self.list_collections(),
-                "tiers": tiers, "concepts": concepts}
+                "tiers": tiers, "concepts": concepts,
+                "recipes": [{"key": r["id"], "label": r["name"]} for r in self.recipes() if not r["missing"]]}
 
     def run_playlist(self, job=None, tags=None, log=None) -> dict:
         """(Re)build the megaboard playlist from Stash markers → the mounted

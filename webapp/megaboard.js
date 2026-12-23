@@ -605,7 +605,7 @@ function updateStatus() {
   }
   const label = State.shuffle
     ? `shuffle · ${(State.pool || []).length} scenes`
-    : (State.source || "").startsWith("concept:") ? conceptCount({ moments: State.apexes.length, scenes: new Set(State.apexes.map((a) => a.scene_id)).size })
+    : /^(concept|recipe|mix):/.test(State.source || "") ? conceptCount({ moments: State.apexes.length, scenes: new Set(State.apexes.map((a) => a.scene_id)).size })
     : `${State.apexes.length} ${State.searchMode ? "moments" : "saved moments"}`;
   setStatus(`${pivot}${label} · ${State.tiles.length} tiles · ${steer()}`);
 }
@@ -1535,6 +1535,24 @@ async function loadSource(src, opts = {}) {
       pickApex = makeQueuePicker(State.apexes);
       const icon = { sound: "🔊", motion: "〰" }[d.kind] || "✦";
       setStatus(`${icon} ${d.concept} · ${conceptCount(d.found, State.apexes.length)}`);
+    } else if (src.startsWith("recipe:") || src.startsWith("mix:")) {
+      // one of your recipes, or a mix of concepts that isn't saved: the moments that have all of it
+      State.searchMode = true;
+      const val = src.slice(src.indexOf(":") + 1), qs = new URLSearchParams(src.startsWith("recipe:") ? { id: val } : { with: val });
+      let d;
+      for (;;) {                                         // a concept is being scored: ask again until it's done
+        try { d = await navApi(tok, "/api/board/recipe?" + qs.toString()); }
+        catch (e) { return isStale(tok) ? undefined : showError("Couldn't load this recipe.\n\n(" + e.message + ")"); }
+        if (isStale(tok)) return;
+        if (!d.pending) break;
+        setStatus(d.loading ? "Peaks is still loading your library's frames…" : `${d.name} · working it out…`);
+        await new Promise((ok) => setTimeout(ok, 1500));
+        if (isStale(tok)) return;
+      }
+      State.apexes = (d.items || []).filter((h) => h.scene_id && h.stream).map(apexFromHit);
+      if (!State.apexes.length) return showError(`Nothing matches “${d.name}” yet.`);
+      pickApex = makeQueuePicker(State.apexes);
+      setStatus(`${d.name} · ${conceptCount(d.found, State.apexes.length)}`);
     } else if (src === "studio") {
       // the best moments of every scene from one studio (like a tier channel)
       State.searchMode = true;
@@ -1625,6 +1643,8 @@ async function initSources(initial) {
       boardConceptNames[c.key] = c.label;
       opts.push(`<option value="concept:${esc(c.key)}">Concept: ${icon[c.kind] || ""}${esc(c.label)}</option>`);
     }
+    for (const r of s.recipes || []) opts.push(`<option value="recipe:${esc(r.key)}">Recipe: ${esc(r.label)}</option>`);
+    if (initial && initial.startsWith("mix:")) opts.push(`<option value="${esc(initial)}">Mix: ${initial.slice(4).split(",").map((k) => esc(boardConceptNames[k] || k)).join(" + ")}</option>`);
     if (initial && initial.startsWith("tier:") && !(s.tiers || []).some((t) => "tier:" + t.key === initial)) {
       const label = initial.slice(5).split(",").map((k) => MB_TIER_NAMES[k] || k).join(" + ");
       opts.push(`<option value="${esc(initial)}">Tiers: ${esc(label)}</option>`);
@@ -1688,6 +1708,8 @@ async function main() {
   }
   else if (params.get("src") === "foryou") initial = "foryou";
   else if (params.get("src") === "concept" && params.get("key")) initial = "concept:" + params.get("key");
+  else if (params.get("src") === "recipe" && params.get("key")) initial = "recipe:" + params.get("key");
+  else if (params.get("src") === "mix" && params.get("with")) initial = "mix:" + params.get("with");
   else if ((params.get("src") || "").startsWith("tier:")) initial = params.get("src");
   else if (params.get("collection")) initial = "collection:" + params.get("collection");
   const sel = await initSources(initial);

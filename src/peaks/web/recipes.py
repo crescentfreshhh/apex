@@ -172,6 +172,16 @@ class RecipesMixin:
                 m[a:b] = True
         return m
 
+    @staticmethod
+    def _rcp_marked(idx, store, slug: str, label: int) -> np.ndarray:
+        """For every frame: did you answer `label` for it, or for one right beside it?"""
+        out = np.zeros(idx.size, bool)
+        for lab in store.for_profile(slug):
+            if int(lab.label) == label and lab.key in idx._key_rows:
+                a, b = idx._key_rows[lab.key]
+                out[a:b] |= np.abs(np.asarray(idx.times[a:b], np.float64) - float(lab.time)) <= NEAR
+        return out
+
     def _rcp_match(self, with_: list[str], without: list[str]) -> dict | None:
         """{"scenes": [(scene_id, key, score, [times, strongest first])…] best first, "moments", "parts"},
         or None while a concept is still being scored (it's started) or the frames aren't loaded."""
@@ -201,11 +211,7 @@ class RecipesMixin:
             has = i < len(with_)
             good = p if has else 1.0 - p
             # your own marks come before its guess: a "no" isn't the concept, a "yes" is
-            against = np.zeros(idx.size, bool)
-            for lab in store.for_profile(slug):
-                if int(lab.label) == (0 if has else 1) and lab.key in idx._key_rows:
-                    a, b = idx._key_rows[lab.key]
-                    against[a:b] |= np.abs(np.asarray(idx.times[a:b], np.float64) - float(lab.time)) <= NEAR
+            against = self._rcp_marked(idx, store, slug, 0 if has else 1)
             good = np.where(against, 0.0, good)
             np.minimum(weakest, good, out=weakest)
             shows = np.flatnonzero((good > 0.5 if has else (p > 0.5) | against) & allowed)
@@ -243,6 +249,31 @@ class RecipesMixin:
                 "parts": [{**p, "name": reg[p["slug"]].get("name", p["slug"])} for p in m["parts"]],
                 "frames": [{"scene_id": s, "t": ts[0], "score": round(p, 3), "title": titles.get(s, ""),
                             "thumb": f"/api/frame?key={k}&t={ts[0]:g}"} for s, k, p, ts in m["scenes"][:FRAMES]]}
+
+    def recipe_board(self, rid: str | None = None, with_=(), without=(), top_k: int = 20000, per_scene: int = 3) -> dict:
+        """A recipe (or a mix that isn't saved) as megaboard moments: {"name", "hits", "found"},
+        every scene's best before anyone's second. "pending" while a concept is being scored."""
+        from ..search import Hit
+
+        if rid is not None:
+            r = self._rcp_all().get(rid)
+            if r is None:
+                raise LookupError("that recipe isn't there any more")
+            view = self._rcp_view(rid, r, self._cx_reg())
+            if view["missing"]:
+                raise LookupError(f"“{'”, “'.join(view['missing'])}” was deleted: edit the recipe in Highlights to play it")
+            name, w, n = view["name"], *([p["slug"] for p in view[k]] for k in ("with", "without"))
+        else:
+            w, n = self._rcp_check(with_, without)
+            reg = self._cx_reg()
+            name = " + ".join(reg[s].get("name", s) for s in w)
+        if bare := self._rcp_untaught(w + n):
+            raise LookupError(f"teach “{'”, “'.join(bare)}” first: mark a few yes and no")
+        m = self._rcp_match(w, n)
+        if m is None:
+            return {"name": name, "pending": True, "loading": self._hl_loaded(self._model_name()) is None}
+        hits = [Hit(scene_id=s, key=k, time=ts[i], score=p) for i in range(max(1, per_scene)) for s, k, p, ts in m["scenes"] if i < len(ts)]
+        return {"name": name, "pending": False, "hits": hits[:top_k], "found": {"moments": len(hits), "scenes": len(m["scenes"])}}
 
     def recipe_play(self, rid: str, seed: int | None = None) -> dict:
         """The recipe as a Highlights list: every scene that matches, once, dealt fresh each time with the

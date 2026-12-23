@@ -302,6 +302,7 @@ class HighlightsMixin:
                     if done["body"]:
                         self._hl_save()
                 self.highlights_flush()
+                self.findings_run()                      # what makes a Légendaire, when that changed
             except Exception:  # noqa: BLE001 — the next warm carries on
                 pass
             finally:

@@ -865,6 +865,23 @@ def create_app(cfg=None):
         out.update({"concept": c["name"], "kind": c.get("kind", "visual"), "found": found})
         return out
 
+    @app.get("/api/board/recipe")
+    async def board_recipe(request: Request):
+        """A megaboard channel of a recipe (`id`), or of a mix that isn't saved (`with`, `without`)."""
+        q = request.query_params
+        w, n = ([x for x in (q.get(k) or "").split(",") if x] for k in ("with", "without"))
+
+        def run():
+            r = _rcp(service.recipe_board, q.get("id") or None, w, n)
+            hits = r.pop("hits", [])
+            return {**_search_payload(service, hits, enrich=0), **r}
+        return await _side("hl-pivot", 4, run)
+
+    @app.get("/api/findings")
+    async def findings():
+        """What makes a Légendaire: read from what the background worked out."""
+        return await _side("hl", 4, service.findings)
+
     @app.get("/api/board/apexes")
     def board_apexes(tag: str | None = None):
         return service.board_apexes(tag)
