@@ -438,7 +438,7 @@ class ConceptsMixin:
         """Every frame you said yes to, newest first: to look over when a concept has shifted."""
         slug = self._cx_slug_of(name_or_slug)
         yes = sorted((x for x in self._cx_store().for_profile(slug) if x.label == 1 and x.source == "explicit"), key=lambda x: -(x.ts or 0.0))
-        return {"slug": slug, "name": self._cx_reg()[slug].get("name", slug),
+        return {"slug": slug, "name": self._cx_reg()[slug].get("name", slug), "least": MIN_EACH,
                 "frames": [{"key": x.key, "t": x.time, "scene_id": x.scene_id, "thumb": f"/api/frame?key={x.key}&t={x.time:g}"} for x in yes]}
 
     def concept_rename(self, name_or_slug: str, name: str, no=(), yes=()) -> dict:
@@ -480,6 +480,52 @@ class ConceptsMixin:
             self.concept_train(slug)
         return {"slug": slug, "name": name, "was": old, "turned": len(done[0]) + len(done[1]),
                 "undo": {"name": old, "no": done[1], "yes": done[0]}}
+
+    def concept_unmark(self, name_or_slug: str, frames=(), undo: dict | None = None) -> dict:
+        """Forget these yes marks ([[key, t], …]), as if you never answered; then it learns once.
+        `undo` (what this returned) puts them back with their dates, and the checks among them."""
+        from dataclasses import asdict
+
+        from ..labels import Label, LabelStore
+
+        at = lambda k, t: (str(k), round(float(t), 2))  # noqa: E731
+        with self._cx_lock():
+            slug = self._cx_slug_of(name_or_slug)
+            stand = lambda: {k: v[k] for k in ("checks", "checks_model", "score") if k in (v := self._cx_reg()[slug])}  # noqa: E731
+            was, gone = stand(), []
+            with LabelStore.editing(self._cx_labels_path()) as store:
+                if undo is not None:
+                    have = store.labeled_ids(slug)
+                    back = [Label(key=str(m["key"]), time=float(m["time"]), label=1, profile=slug, scene_id=m.get("scene_id"), ts=float(m.get("ts") or 0.0))
+                            for m in undo.get("marks") or [] if at(m["key"], m["time"]) not in have]
+                    for x in back:                            # (one you answered again since stands)
+                        store._labels[store._id(x.key, x.time, slug)] = x
+                    changed = len(back)
+                else:
+                    want = {at(k, t) for k, t in frames}
+                    for x in store.for_profile(slug):
+                        if x.source == "explicit" and int(x.label) == 1 and at(x.key, x.time) in want:
+                            gone.append(asdict(x))
+                            store.remove_one(x.key, x.time, slug)
+                    changed = len(gone)
+                pos, neg = store.counts(slug)
+            if undo is not None:
+                if changed and undo.get("was") and stand() == undo.get("now"):       # nothing was checked in between
+                    reg = self._cx_reg()
+                    for k in ("checks", "checks_model", "score"):
+                        reg[slug].pop(k, None)
+                    reg[slug].update(undo["was"])
+                    self._cx_save_reg(reg)
+            else:
+                checks = {(c["key"], c["t"]) for c in was.get("checks") or []}
+                for m in gone:
+                    if at(m["key"], m["time"]) in checks:
+                        self._cx_note_check(slug, m["key"], m["time"], None, None)
+            now = stand()
+            if changed and ((pos >= MIN_EACH and neg >= MIN_EACH) or (self._cx_reg()[slug].get("report") or {}).get("trained")):
+                self.concept_train(slug)
+            out = {"slug": slug, "name": self._cx_reg()[slug].get("name", slug), "changed": changed, "yes": pos, "no": neg}
+            return out if undo is not None else {**out, "undo": {"marks": gone, "was": was, "now": now}}
 
     def concept_delete(self, name_or_slug: str) -> dict:
         if (name_or_slug or "").split(":", 1)[0] in ("sound", "motion"):

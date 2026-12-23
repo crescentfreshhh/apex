@@ -1621,6 +1621,13 @@ body.picks-off .pick-span { display: none !important; }
 .hl-bar .hl-auto.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
 .hl-bar .hl-thumbs { display: inline-flex; gap: 2px; }
 .hl-bar.radio .hl-tiers, .hl-bar.radio .hl-order { display: none; }
+/* Every yes frame of a concept */
+.cx-yb { padding: 0; border: 0; background: none; font: inherit; color: var(--fg); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; } .cx-yb:hover { color: var(--accent); }
+#cxy { width: min(1500px, calc(100vw - 32px)); height: min(940px, calc(100dvh - 32px)); box-sizing: border-box; overflow: hidden; } #cxy[open] { display: flex; flex-direction: column; } #cxy h2 { overflow-wrap: anywhere; } #cxy h2 .faint { font-size: 15px; font-weight: 400; margin-left: 6px; }
+#cxy .cxk-g { grid-template-columns: repeat(auto-fill, minmax(min(46%, 260px), 1fr)); grid-auto-rows: max-content; padding: 3px; } .cxy-m span { display: none; } .cxy-m.sel { outline: 3px solid var(--accent); outline-offset: -1px; } .cxy-m.sel img { opacity: .45; } .cxy-m.sel span { display: block; }
+.cxy-f { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding-top: 14px; border-top: 1px solid var(--line); } .cxy-f .btn { white-space: nowrap; } .cxy-f .del { color: var(--bad); border-color: var(--bad); background: none; }
+@media (max-width: 800px) { #cxy { width: calc(100vw - 12px); height: calc(100dvh - 12px); } }
+@media (min-width: 3000px) { #cxy { width: 2700px; height: min(1800px, calc(100dvh - 64px)); font-size: 18px; } #cxy h2 { font-size: 32px; } #cxy h2 .faint { font-size: 21px; } #cxy .cxk-g { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); } #cxy .btn { font-size: 17px; height: 42px; } #cxy .small { font-size: 18px; } }
 /* New scenes for your concepts, and a performer's concepts */
 .fy-new { display: grid; grid-auto-flow: column; grid-auto-columns: 210px; gap: 12px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 16px; }
 .fy-n, .pcx { padding: 0 0 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel2); color: inherit; font: inherit; text-align: left; overflow: hidden; cursor: pointer; display: flex; flex-direction: column; } .fy-n:hover, .pcx:hover { border-color: var(--accent); }

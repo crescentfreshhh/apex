@@ -144,3 +144,55 @@ def test_the_routes(svc, monkeypatch):  # noqa: F811
     assert c.post("/api/concepts/pd/rename", json={"name": "Mirror"}).json()["was"] == "PD"
     assert c.post("/api/concepts/pd/rename", json={"name": ""}).status_code == 400
     assert c.post("/api/concepts/nope/rename", json={"name": "x"}).status_code == 404 and c.get("/api/concepts/nope/yes").status_code == 404
+
+
+def _yes(s, slug):
+    return {(x.key, round(x.time, 2)): x.ts for x in s._cx_store().for_profile(slug) if x.label == 1}
+
+
+@pytest.mark.parametrize("vr", [False, True])
+def test_yes_frames_can_be_taken_out_and_put_back(svc, monkeypatch, vr):  # noqa: F811
+    slug = _teach(svc, "PD", side="v" if vr else "f", vr=vr)["slug"]
+    before, probs = _yes(svc, slug), svc._cx_frame_probs(slug).copy()
+    pick = [list(k) for k in list(before)[:2]]
+    reg = svc._cx_reg()
+    reg[slug].update(checks=[{"key": pick[0][0], "t": pick[0][1], "yes": 1, "rank": 3}, {"key": "z", "t": 1.0, "yes": 0, "rank": 9}],
+                     checks_model=svc._cx_eyes_model(reg[slug]["report"]), score={"right": 0.9, "scenes": 20})
+    svc._cx_save_reg(reg)
+    was = {k: reg[slug][k] for k in ("checks", "checks_model", "score")}
+    learned, real = [], type(svc).concept_train
+    monkeypatch.setattr(type(svc), "concept_train", lambda self, s: (learned.append(s), real(self, s))[1])
+    r = svc.concept_unmark(slug, [*pick, ["gone", 3.0]])
+    assert r["changed"] == 2 and r["yes"] == 6 and r["no"] == 8 and learned == [slug]
+    assert _yes(svc, slug) == {k: t for k, t in before.items() if list(k) not in pick}
+    assert [c["key"] for c in svc._cx_reg()[slug]["checks"]] == ["z"]
+    svc.concept_unmark(slug, undo=r["undo"])
+    assert _yes(svc, slug) == before and {k: svc._cx_reg()[slug][k] for k in was} == was
+    assert abs(svc._cx_frame_probs(slug) - probs).max() < 1e-3
+
+
+def test_too_few_yes_frames_stops_it_until_they_are_back(svc):  # noqa: F811
+    _teach(svc, "PD")
+    pick = [list(k) for k in list(_yes(svc, "pd"))[:6]]
+    r = svc.concept_unmark("pd", pick)
+    assert r["yes"] == 2 and not _get(svc, "pd")["trained"] and svc._cx_frame_probs("pd") is None
+    svc.concept_label("pd", pick[0][0], pick[0][1], 0)                  # answered again meanwhile: that stands
+    svc.concept_unmark("pd", undo=r["undo"])
+    c = _get(svc, "pd")
+    assert c["trained"] and (c["yes"], c["no"]) == (7, 9)
+    assert svc.concept_unmark("pd", [pick[0]])["changed"] == 0           # a no isn't a yes to take out
+
+
+def test_the_unmark_page(svc, monkeypatch):  # noqa: F811
+    from fastapi.testclient import TestClient
+
+    import peaks.web.app as app_mod
+
+    _teach(svc, "PD")
+    monkeypatch.setattr(app_mod, "Service", lambda *a, **k: svc)
+    c = TestClient(app_mod.create_app(svc.cfg))
+    f = c.get("/api/concepts/pd/yes").json()["frames"][0]
+    r = c.post("/api/concepts/pd/unmark", json={"frames": [[f["key"], f["t"]]]}).json()
+    assert r["changed"] == 1 and c.post("/api/concepts/pd/unmark", json={"undo": r["undo"]}).json()["yes"] == 8
+    assert c.post("/api/concepts/nope/unmark", json={"frames": []}).status_code == 404
+    assert c.post("/api/concepts/pd/unmark", json={"frames": [1]}).status_code == 400

@@ -5751,6 +5751,7 @@ const cxMeter = (c) => { const p = c.accuracy == null ? null : cxPc(c.accuracy);
 // which picture model it goes by (measured on your marks), and whether one hasn't seen much of them
 const cxEyes = (c) => (!c.trained || !c.eyes ? "" : `<div class="small faint" title="Peaks tries both on your marks and keeps what works best for this concept">Learns best from: ${{ shape: "shape and position", detail: "colour and detail", both: "shape and colour together" }[c.eyes] || ""}${c.unseen >= 0.2 ? ` · no colour data for ${cxPc(c.unseen)}% of your marks. <a href="#" data-go="activity" title="Embedding → Options → Model: CLIP">Fill it in</a>` : ""}</div>`);
 const cxNextUp = (c) => (/^taught well/.test(c.next || "") ? "Taught well. More marks still help." : `<b>Next:</b> ${esc(c.next || "")}`);
+const cxYesBtn = (c) => (c.yes ? `<button class="cx-yb" data-cx-yesses title="See every frame you said yes to, and take some out">${c.yes} yes</button>` : "0 yes");
 function renderConcepts() {
   const box = $("#cx-list"); if (!box) return;
   const all = cxSorted(), q = ($("#cx-find").value || "").trim().toLowerCase(), vis = all.filter((c) => c.name.toLowerCase().includes(q));
@@ -5760,7 +5761,7 @@ function renderConcepts() {
   box.innerHTML = vis.length ? vis.map((c) => `<div class="cx-card" data-cx="${esc(c.slug)}">
       <button class="cx-yes" data-cx-teach aria-label="Teach ${esc(c.name)}">${cxStrip(c)}<i>No yes frames yet</i></button>
       <div class="cx-body"><b>${esc(c.name)}${cxTag(c)}</b>
-        <div class="small">${cxRel(c.reliability)} <span class="faint">· ${c.yes} yes · ${c.no} no</span></div>
+        <div class="small">${cxRel(c.reliability)} <span class="faint">· ${cxYesBtn(c)} · ${c.no} no</span></div>
         <div class="cx-meter">${cxMeter(c)}</div><div class="small">${cxNextUp(c)}</div>${cxEyes(c)}${cxStrictRow(c)}
           ${c.new ? `<button class="btn sm ghost cx-fix" data-new="concept" data-id="${esc(c.slug)}" title="Added in the last two weeks, not graded yet">Play ${plural(c.new, "new scene")}</button>` : ""}${c.fix ? `<button class="btn sm ghost cx-fix" data-cx-check>${plural(c.fix, "thing")} to look over</button>` : ""}
         <div class="cx-acts"><button class="btn sm pri" data-cx-teach>Teach</button>
@@ -5924,7 +5925,7 @@ function cxPaint() {
     // (reaching further down is progress, even when it's a few % lower)
     const d = cxT.from == null || c.accuracy == null ? 0 : cxPc(c.accuracy) - cxPc(cxT.from[0]), n = cxT.from == null || c.scenes == null ? 0 : c.scenes - cxT.from[1], h = $("#cx-count").offsetHeight;
     $("#cx-count").innerHTML = `<div class="cx-meter">${cxMeter(c)}
-        <span class="faint">${c.yes} yes, ${c.no} no marks</span>${n > 0 && cxPc(c.accuracy) >= CX_GOAL ? `<span class="ok">trusted on ${n.toLocaleString()} more scene${n > 1 ? "s" : ""} this session</span>`
+        <span class="faint">${cxYesBtn(c)}, ${c.no} no marks</span>${n > 0 && cxPc(c.accuracy) >= CX_GOAL ? `<span class="ok">trusted on ${n.toLocaleString()} more scene${n > 1 ? "s" : ""} this session</span>`
         : d ? `<span class="${d > 0 ? "ok" : "faint"}">${d > 0 ? "up" : "down"} ${Math.abs(d)} this session</span>` : ""}</div>
       <div class="cx-meter"><span>${cxNextUp(c)}</span>${cxEyes(c)}${cxStrictRow(c)}</div>`;
     if (h && h !== $("#cx-count").offsetHeight) cxRefit();      // the words took another line: make room
@@ -6000,6 +6001,7 @@ document.addEventListener("click", async (e) => {
   }
   if (e.target.closest("#cx-check")) return cxCheckup();
   if (row && e.target.closest("[data-cx-check]")) return cxCheckup(row.dataset.cx);
+  if (e.target.closest("[data-cx-yesses]")) return cxYesses(row ? row.dataset.cx : cxT.slug);
   if (e.target.closest("[data-cx-ren]")) return cxRename(row ? row.dataset.cx : cxT.slug);
   if (row && e.target.closest("[data-cx-del]")) {
     if (!confirm(`Forget “${cxName(row.dataset.cx)}” and your marks for it?`)) return;
@@ -6180,10 +6182,61 @@ async function cxCheckup(only = null) {
   });
   await loadConcepts(); await load();
 }
-function cxkUndo(msg, undo) {                            // a toast sits under an open box, so it moves into it
-  vmenuUndo(msg, undo); const t = $("#toast"), dlg = $("#cxk"); if (!dlg) return;
+function cxkUndo(msg, undo, dlg = $("#cxk")) {           // a toast sits under an open box, so it moves into it
+  vmenuUndo(msg, undo); const t = $("#toast"); if (!dlg?.open) return;
   const home = t.parentElement; if (home === dlg) return;
   dlg.append(t); dlg.addEventListener("close", () => document.body.append(t), { once: true });
+}
+
+// --- every frame you said yes to: take some out, or make them no's -----------------------------------
+async function cxYesses(slug) {
+  const c = cxList.find((x) => x.slug === slug); if (!c || $("#cxy")) return;
+  const dlg = document.createElement("dialog"), off = new Set(), url = `/api/concepts/${encodeURIComponent(slug)}`, id = (x) => `${x.key}|${x.t}`;
+  dlg.id = "cxy"; dlg.className = "dlg"; dlg.setAttribute("aria-label", `Yes frames of ${c.name}`);
+  dlg.innerHTML = `<div class="cxk-h"><h2></h2><button class="btn ghost" data-x>Close</button></div><p class="small">Click the ones that don't belong, then remove them or switch them to no.</p>
+    <div class="cxk-b" tabindex="-1"><p class="dim">Loading…</p></div>
+    <div class="cxy-f"><button class="btn del" data-rm disabled>Remove</button><button class="btn" data-no disabled>Switch to no</button><button class="btn ghost" data-clear hidden>Clear</button><span class="small" role="status"></span></div>`;
+  document.body.append(dlg);
+  const box = dlg.querySelector(".cxk-b"), [rm, no, clear, say] = ["[data-rm]", "[data-no]", "[data-clear]", ".cxy-f span"].map((s) => dlg.querySelector(s));
+  let frames = [], busy = false, least = 3;
+  const bar = () => {
+    const n = off.size, left = frames.length - n;
+    dlg.querySelector("h2").innerHTML = `${esc(c.name)}${cxTag(c)} <span class="faint">${plural(frames.length, "yes frame")}</span>`;
+    rm.disabled = no.disabled = busy || !n; clear.hidden = !n || busy;
+    rm.textContent = n ? `Remove ${n}` : "Remove"; no.textContent = n ? `Switch ${n} to no` : "Switch to no";
+    say.textContent = n && c.trained && left < least ? `That leaves ${left} yes. It needs ${least}, so “${c.name}” stops working until you add more.` : n ? "Remove forgets your answer. No teaches Peaks it's wrong." : "";
+  };
+  const draw = () => { box.innerHTML = frames.length ? `<div class="cxk-g">${frames.map((x, i) => `<button class="cx-cell cxk-m cxy-m" data-y="${i}" aria-pressed="false"><img data-lsrc="${esc(x.thumb)}&size=640" alt="Yes frame ${i + 1}" /><span>Selected</span></button>`).join("")}</div>` : '<p class="dim">No yes frames left.</p>'; };
+  const load = async () => { const d = await api(url + "/yes"); frames = d.frames; least = d.least; const have = new Set(frames.map(id)); for (const k of off) if (!have.has(k)) off.delete(k); };
+  const paint = () => { box.querySelectorAll("[data-y]").forEach((b) => { const on = off.has(id(frames[+b.dataset.y])); b.classList.toggle("sel", on); b.setAttribute("aria-pressed", on); }); bar(); };
+  const after = async () => {                            // the card, the teaching line and the player follow
+    cxS.looks.clear(); hl.facetCache.clear(); hl.facetsFor = null;
+    await loadConcepts(true); Object.assign(c, cxList.find((x) => x.slug === slug) || {});
+    if (cxOn() && cxT.slug === slug) { const s = $("#cx-teach .cx-strip"); if (s) s.innerHTML = cxStrip(c); cxPaint(); }
+    if (dlg.open) { const at = box.scrollTop; await load(); draw(); paint(); box.scrollTop = at; }
+  };
+  const run = async (btn, path, body, msg, back) => {
+    if (busy || !off.size) return; busy = true; bar(); btn.textContent = "Learning…";
+    try {
+      const r = await cxkPost(url + path, body); off.clear(); busy = false; await after();
+      cxkUndo(msg(r), async () => { await cxkPost(url + path, back(r)); await after(); }, dlg);
+    } catch (e) { toast(e.message, true); }
+    busy = false; bar();
+  };
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.addEventListener("cancel", (e) => { if (busy) e.preventDefault(); });
+  dlg.addEventListener("click", (e) => {
+    if (busy) return;
+    if (e.target.closest("[data-x]")) return dlg.close();
+    const b = e.target.closest("[data-y]");
+    if (b) { const k = id(frames[+b.dataset.y]); off.has(k) ? off.delete(k) : off.add(k); return paint(); }
+    if (e.target.closest("[data-clear]")) { off.clear(); return paint(); }
+    const picked = frames.filter((x) => off.has(id(x))).map((x) => [x.key, x.t]);
+    if (e.target.closest("[data-rm]")) return run(rm, "/unmark", { frames: picked }, (r) => `${plural(r.changed, "yes frame")} removed from “${r.name}”.`, (r) => ({ undo: r.undo }));
+    if (e.target.closest("[data-no]")) return run(no, "/rename", { name: c.name, no: picked }, (r) => `${plural(r.turned, "frame")} switched to no for “${r.name}”.`, (r) => r.undo);
+  });
+  dlg.showModal(); bar();
+  try { await load(); draw(); paint(); } catch (e) { box.innerHTML = `<p class="dim">${esc(e.message)}</p>`; }
 }
 
 // --- browse random frames, pick the ones that show something, and name it -----------

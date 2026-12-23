@@ -405,6 +405,7 @@ class CheckupMixin:
 
         from .. import atomic
         from ..labels import LabelStore
+        from .concepts import MIN_EACH
 
         keep, gone = self._cx_slug_of(keep), self._cx_slug_of(gone)
         if keep == gone or self._cx_is_vr(keep) != self._cx_is_vr(gone):
@@ -439,7 +440,7 @@ class CheckupMixin:
             if hit:
                 self._rcp_save(rcp)
             self.concept_delete(gone)
-        if (reg[keep].get("report") or {}).get("trained") or min(self._cx_store().counts(keep)) >= 5:
+        if (reg[keep].get("report") or {}).get("trained") or min(self._cx_store().counts(keep)) >= MIN_EACH:
             self.concept_train(keep)
         return {"slug": keep, "name": reg[keep].get("name", keep), "gone": note["entry"].get("name", gone), "moved": len(moved), "undo": note["id"]}
 

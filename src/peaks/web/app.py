@@ -2959,6 +2959,16 @@ def create_app(cfg=None):
         except LookupError as exc:
             raise HTTPException(404, str(exc))
 
+    @app.post("/api/concepts/{name}/unmark")
+    def concepts_unmark(name: str, body: dict = Body(...)):
+        """{frames: [[key, t], …]}: forget these yes marks. {undo}: put them back."""
+        try:
+            return service.concept_unmark(name, body.get("frames") or [], undo=body.get("undo"))
+        except LookupError as exc:
+            raise HTTPException(404 if not isinstance(exc, KeyError) else 400, str(exc))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, str(exc))
+
     @app.post("/api/concepts/{name}/rename")
     def concepts_rename(name: str, body: dict = Body(...)):
         """{name, no: [[key, t], …], yes: […]}: another name, and marks to switch with it."""
