@@ -20,6 +20,8 @@ import time
 
 import numpy as np
 
+from .cxcheckup import shown
+
 NEED = 60                  # Légendaires, and other graded scenes, before it says anything
 MIN_SCENES = 10            # a finding shows in at least this many Légendaires …
 MIN_VOICES = 5             # … by at least this many performers
@@ -149,8 +151,8 @@ class FindingsMixin:
 
     def _fnd_sigs(self, idx, ok: list[dict], graded) -> tuple[str, str] | None:
         """(what the concepts say, that and your grades); None while a concept can't be scored."""
-        cs = [(c["slug"], self._hl_concept_sig(c["slug"]), c["no"]) for c in ok]
-        if any(s is None for _, s, _ in cs):
+        cs = [(c["slug"], self._hl_concept_sig(c["slug"]), c["no"], c["strict"]) for c in ok]
+        if any(c[1] is None for c in cs):
             return None
         shows = self._hl_hash(sorted(cs), self._hl_index_sig(self._model_name()))
         return shows, self._hl_hash(shows, sorted((str(r["scene_id"]), y, tuple(r.get("performer_ids") or ())[:4]) for r, y in graded))
@@ -161,7 +163,7 @@ class FindingsMixin:
         p = self._cx_frame_probs(slug)
         if not had:
             (self.__dict__.get("_cx_cache") or {}).pop(slug, None)
-        return p
+        return shown(p, self._cx_strict(slug))
 
     def _fnd_table(self, idx, slugs: list[str], sig: str) -> tuple[dict, np.ndarray, list]:
         """({scene key: row}, scene × (concepts, then pairs) shown or not, the pairs), for every
@@ -172,10 +174,9 @@ class FindingsMixin:
             return hit[1], np.unpackbits(hit[2], axis=0, count=len(hit[1])).astype(bool), pairs
         keys = sorted((k for k, (a, b) in idx._key_rows.items() if b > a), key=lambda k: idx._key_rows[k][0])
         starts = np.array([idx._key_rows[k][0] for k in keys], np.int64)
-        store = self._cx_store()
-        on = np.zeros((len(slugs), idx.size), bool)
+        on, store = np.zeros((len(slugs), idx.size), bool), self._cx_store()
         for i, s in enumerate(slugs):
-            on[i] = (self._fnd_probs(s) > 0.5) & ~self._rcp_marked(idx, store, s, 0)
+            on[i] = np.unpackbits(self._cx_bits(s, store)[1], count=idx.size)
         X = np.zeros((len(keys), len(slugs) + len(pairs)), bool)
         for i in range(len(slugs)):
             X[:, i] = np.logical_or.reduceat(on[i], starts)
@@ -252,14 +253,15 @@ class FindingsMixin:
         d, reg = self._fnd_read(), self._cx_reg()
         ok, out = self._fnd_concepts()
         idx = self._hl_loaded(self._model_name())
-        stale = False
+        stale = waiting = False
         if idx is not None and idx.size:
             graded = self._fnd_graded(idx)
             sigs = self._fnd_sigs(idx, ok, graded)
+            waiting = sigs is None                       # the frames it needs aren't all in memory yet
             stale = sigs is not None and sigs[1] != d.get("sig")
         name = lambda s: reg[s].get("name", s)  # noqa: E731
         cards = {k: [{**c, "names": [name(s) for s in c["concepts"]]} for c in d.get(k) or [] if all(s in reg for s in c["concepts"])]
                  for k in ("more", "less")}
-        return {**cards, "ready": bool(d), "stale": stale, "loading": idx is None, "at": d.get("at"), "best": d.get("best", 0),
+        return {**cards, "ready": bool(d), "stale": stale, "loading": idx is None or waiting, "at": d.get("at"), "best": d.get("best", 0),
                 "others": d.get("others", 0), "need": NEED, "used": len(d.get("used") or []), "taught": len(ok),
                 "left_out": [c["name"] for c in out]}

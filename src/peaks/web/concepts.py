@@ -30,6 +30,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .cxcheckup import shown
+
 MIN_EACH = 3              # yes and no marks each before a concept is trained
 SEED_N = 12               # frames offered per teaching round
 SHOW_YES = 8                   # yes frames sent with each concept, to recognise it by
@@ -331,7 +333,7 @@ class ConceptsMixin:
         for lab in self._cx_store():
             if lab.source == "explicit":
                 marks.setdefault(lab.profile, []).append(lab)
-        out = []
+        out, fix = [], self._cku_counts(marks)
         for slug, v in sorted(reg.items(), key=lambda kv: kv[1].get("created", 0)):
             mine = sorted(marks.get(slug, []), key=lambda x: -(x.ts or 0.0))
             pos = sum(1 for x in mine if x.label == 1)
@@ -342,6 +344,7 @@ class ConceptsMixin:
                     seen.setdefault(x.scene_id or x.key, x)
             rep = v.get("report") or {}
             out.append({"slug": slug, "name": v.get("name", slug), "kind": "visual", "vr": self._cx_is_vr(slug), "yes": pos, "no": neg,
+                        "strict": self._cx_strict(slug, reg), "fix": fix.get(slug, 0),
                         "trained": bool(rep.get("trained")), **self._cx_standing(v, pos, neg),
                         "trained_at": rep.get("at"),
                         "last": max([x.ts or 0.0 for x in mine] + [v.get("created", 0) or 0]),
@@ -769,9 +772,10 @@ class ConceptsMixin:
                     seen = np.asarray([i for i, d in enumerate(D) if d is not None], int)
                 if len(seen):
                     p[seen] = X[seen] @ more["ws"] + np.stack([D[i] for i in seen]) @ more["wd"] + more["b"]
-            spans = _stretches(times, _sigmoid(p))
+            p = shown(_sigmoid(p), c["strict"])
+            spans = _stretches(times, p)
             if spans:
-                top = np.sort(_sigmoid(p))[-max(1, len(p) // 10):]
+                top = np.sort(p)[-max(1, len(p) // 10):]
                 out["strips"].append({"slug": c["slug"], "name": c["name"], "score": round(float(top.mean()), 3), "spans": spans})
         out["strips"] = sorted(out["strips"], key=lambda s: -s["score"])[:STRIPS]
         return out
@@ -1136,17 +1140,10 @@ class ConceptsMixin:
         if p is None:
             raise LookupError("teach this concept first — mark a few yes and no")
         idx = self.index(self._model_name())
-        ok = (p > 0.5) & self._cx_side(idx, self._cx_is_vr(slug))
+        p = shown(p, self._cx_strict(slug))
+        ok = (p > 0.5) & self._cx_usable(slug, idx)
         if min_score > 0.5:
             ok &= p >= min_score
-        for lab in self._cx_store().for_profile(slug):         # what you marked "no" never comes back (nor 2 s around it)
-            if int(lab.label) == 0 and lab.key in idx._key_rows:
-                a, b = idx._key_rows[lab.key]
-                ok[a:b] &= np.abs(np.asarray(idx.times[a:b], np.float64) - float(lab.time)) > 2.0
-        for sid in self.hidden_scene_ids():                    # nor a scene you marked for deletion
-            if (key := idx.sid_key.get(str(sid))) in idx._key_rows:
-                a, b = idx._key_rows[key]
-                ok[a:b] = False
         rows = np.flatnonzero(ok)
         if not len(rows):
             return [], {"moments": 0, "scenes": 0}

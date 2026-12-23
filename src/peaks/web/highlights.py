@@ -33,7 +33,6 @@ STRIP_FIRST = 60           # the page fetches the rest in batches as you get nea
 ITEMS_BATCH = 200
 TAG_SHARE_MAX = 0.4        # a tag on most of the pool says nothing about this scene
 CONCEPT_PCT = 80           # this scene must be in the concept's top fifth of the pool
-CONCEPT_MIN = 0.5
 BODY_TERMS = 4
 HER_BEST = 60              # "her best moments": this many of her top moments across her scenes
 # the body / build part of the vocabulary (peaks/vocab.py), for "her body" words
@@ -302,6 +301,7 @@ class HighlightsMixin:
                     if done["body"]:
                         self._hl_save()
                 self.highlights_flush()
+                self.checkups_run()                      # marks to look over, and concepts that are the same thing
                 self.findings_run()                      # what makes a Légendaire, when that changed
             except Exception:  # noqa: BLE001 — the next warm carries on
                 pass
@@ -432,7 +432,7 @@ class HighlightsMixin:
             scores = self._hl_concept_scores(value or "")
             if scores is None:
                 raise LookupError("that concept is still being worked out — try again in a moment")
-            rows = sorted((r for r in pool if scores.get(r["scene_id"], 0) >= CONCEPT_MIN and r["scene_id"] != sid),
+            rows = sorted((r for r in pool if scores.get(r["scene_id"], 0) >= self._cx_cut(value or "") and r["scene_id"] != sid),
                           key=lambda r: -scores[r["scene_id"]])[:RANK_TOP]
             starts = self._hl_concept_starts(value or "", [r["scene_id"] for r in rows])
         elif kind == "look":
@@ -627,11 +627,11 @@ class HighlightsMixin:
             if sc is None:          # not worked out yet — unless the warm found it can't be scored now
                 pending = pending or slug not in self.__dict__.get("_hl_unscorable", set())
                 continue
-            mine = sc.get(sid, 0)
+            mine, cut = sc.get(sid, 0), self._cx_cut(slug)
             vals = [sc[r["scene_id"]] for r in others if r["scene_id"] in sc]
-            if mine < CONCEPT_MIN or not vals or mine < float(np.percentile(vals, CONCEPT_PCT)):
+            if mine < cut or not vals or mine < float(np.percentile(vals, CONCEPT_PCT)):
                 continue                                          # not one of this scene's standout qualities
-            best = max((r for r in others if sc.get(r["scene_id"], 0) >= CONCEPT_MIN),
+            best = max((r for r in others if sc.get(r["scene_id"], 0) >= cut),
                        key=lambda r: sc[r["scene_id"]], default=None)
             if best is not None:
                 chips.append({"kind": "concept", "value": slug, "label": name, "n": None, "side": "right",

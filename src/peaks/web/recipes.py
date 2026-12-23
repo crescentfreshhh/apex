@@ -20,6 +20,8 @@ import weakref
 
 import numpy as np
 
+from .cxcheckup import shown
+
 MOST = 6                   # concepts in one recipe
 MOMENTS = 6                # how many matching moments of a scene the arrow keys go through
 FRAMES = 6                 # shown while you build it
@@ -195,9 +197,10 @@ class RecipesMixin:
             marks = self._cx_labels_path().stat().st_mtime_ns
         except OSError:
             marks = 0
-        rows_all = self._catalogue_all()
+        rows_all, reg = self._catalogue_all(), self._cx_reg()
+        strict = [self._cx_strict(s, reg) for s in slugs]
         key = (tuple(with_), tuple(without), getattr(idx, "gen", id(idx)), marks, id(rows_all), len(rows_all),
-               self.__dict__.get("_cat_ver", 0), self.__dict__.get("_cat_edit_seq", 0), len(self.hidden_scene_ids()))
+               tuple(strict), self.__dict__.get("_cat_ver", 0), self.__dict__.get("_cat_edit_seq", 0), len(self.hidden_scene_ids()))
         kept = self.__dict__.setdefault("_rcp_kept", {})
         hit = kept.get(key)
         if hit is not None and all(r() is p for r, p in zip(hit[0], probs)):
@@ -208,7 +211,7 @@ class RecipesMixin:
         store = self._cx_store()
         weakest, parts = np.ones(idx.size, np.float32), []
         for i, (slug, p) in enumerate(zip(slugs, probs)):
-            has = i < len(with_)
+            has, p = i < len(with_), shown(p, strict[i])
             good = p if has else 1.0 - p
             # your own marks come before its guess: a "no" isn't the concept, a "yes" is
             against = self._rcp_marked(idx, store, slug, 0 if has else 1)

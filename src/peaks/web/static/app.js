@@ -5697,12 +5697,14 @@ function renderConcepts() {
   const box = $("#cx-list"); if (!box) return;
   const all = cxSorted(), q = ($("#cx-find").value || "").trim().toLowerCase(), vis = all.filter((c) => c.name.toLowerCase().includes(q));
   $("#cx-tools").hidden = all.length < 2;
+  const fix = all.filter((c) => c.fix).length; $("#cx-check").innerHTML = `Check-up${fix ? ` <span class="n">${fix}</span>` : ""}`;
   document.querySelectorAll("#cx-order [data-o]").forEach((x) => x.classList.toggle("on", x.dataset.o === cxOrder));
   box.innerHTML = vis.length ? vis.map((c) => `<div class="cx-card" data-cx="${esc(c.slug)}">
       <button class="cx-yes" data-cx-teach aria-label="Teach ${esc(c.name)}">${cxStrip(c)}<i>No yes frames yet</i></button>
       <div class="cx-body"><b>${esc(c.name)}${cxTag(c)}</b>
         <div class="small">${cxRel(c.reliability)} <span class="faint">· ${c.yes} yes · ${c.no} no</span></div>
-        <div class="cx-meter">${cxMeter(c)}</div><div class="small">${cxNextUp(c)}</div>${cxEyes(c)}
+        <div class="cx-meter">${cxMeter(c)}</div><div class="small">${cxNextUp(c)}</div>${cxEyes(c)}${cxStrictRow(c)}
+          ${c.fix ? `<button class="btn sm ghost cx-fix" data-cx-check>${plural(c.fix, "thing")} to look over</button>` : ""}
         <div class="cx-acts"><button class="btn sm pri" data-cx-teach>Teach</button>
           ${c.trained ? `<button class="btn sm ghost" data-cx-find>Find</button><button class="btn sm ghost" data-cx-cat>In Catalogue</button>
           <a class="btn sm ghost" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank" title="A megaboard of its strongest moments">Megaboard</a>` : ""}
@@ -5866,7 +5868,7 @@ function cxPaint() {
     $("#cx-count").innerHTML = `<div class="cx-meter">${cxMeter(c)}
         <span class="faint">${c.yes} yes, ${c.no} no marks</span>${n > 0 && cxPc(c.accuracy) >= CX_GOAL ? `<span class="ok">trusted on ${n.toLocaleString()} more scene${n > 1 ? "s" : ""} this session</span>`
         : d ? `<span class="${d > 0 ? "ok" : "faint"}">${d > 0 ? "up" : "down"} ${Math.abs(d)} this session</span>` : ""}</div>
-      <div class="cx-meter"><span>${cxNextUp(c)}</span>${cxEyes(c)}</div>`;
+      <div class="cx-meter"><span>${cxNextUp(c)}</span>${cxEyes(c)}${cxStrictRow(c)}</div>`;
     if (h && h !== $("#cx-count").offsetHeight) cxRefit();      // the words took another line: make room
   }
   document.querySelectorAll("#cx-teach .cx-cell").forEach((el, i) => {
@@ -5938,6 +5940,8 @@ document.addEventListener("click", async (e) => {
     cat.view = ""; cat.tier = ""; cat.sortTouched = true; go("catalogue");
     await loadConcepts(); $("#cat-sort").value = "concept:" + row.dataset.cx; openCatalogue(); return;
   }
+  if (e.target.closest("#cx-check")) return cxCheckup();
+  if (row && e.target.closest("[data-cx-check]")) return cxCheckup(row.dataset.cx);
   if (e.target.closest("[data-cx-ren]")) return cxRename(row ? row.dataset.cx : cxT.slug);
   if (row && e.target.closest("[data-cx-del]")) {
     if (!confirm(`Forget “${cxName(row.dataset.cx)}” and your marks for it?`)) return;
@@ -6001,6 +6005,127 @@ async function cxRenamed(slug, was, now) {               // everywhere the old n
   await loadConcepts(true);
   if (!cg.round) await cgLoad(); else if (cg.round.slug === slug) { cg.round.name = now; cgRender(); }
   if (cxT.slug === slug) { const c = cxList.find((x) => x.slug === slug), h = $("#cx-teach .cx-top h2"); if (c && h) { h.title = c.name; h.innerHTML = esc(c.name) + cxTag(c); $("#cx-teach .cx-strip").innerHTML = cxStrip(c); cxPaint(); } }
+}
+
+// --- how strict a concept is: where "shows it" starts, everywhere it's used ------------------------------
+const cxS = { looks: new Map(), n: {}, saves: null };                  // what each notch would show, asked for when you touch a slider
+const cxStrictRow = (c) => (!c.trained ? "" : `<div class="cx-str" data-cx-str="${esc(c.slug)}" title="Where “shows it” starts: in Find, the megaboard, recipes and the player. What it learned and its score stay the same.">
+  <span class="faint">Fewer, surer</span><input type="range" min="-5" max="5" step="1" value="${-(c.strict || 0)}" aria-label="How strict ${esc(c.name)} is" /><span class="faint">More, looser</span>
+  <span class="cx-str-n"></span><span class="cx-str-f"></span></div>`);
+async function cxStrictLook(slug) {
+  const hit = cxS.looks.get(slug); if (hit) return hit;
+  const ask = (async () => {
+    for (let k = 0; k < 40; k++) {
+      const d = await apiSoon(`/api/concepts/${encodeURIComponent(slug)}/strict`);
+      if (!d.pending) return d;
+      if (d.loading) throw new Error("Peaks is still loading your library's frames");
+      await new Promise((ok) => setTimeout(ok, 1000));
+    }
+    throw new Error("Still working it out. Try again in a minute");
+  })();
+  cxS.looks.set(slug, ask); ask.catch(() => cxS.looks.delete(slug));
+  return ask;
+}
+async function cxStrictShow(row) {
+  const slug = row.dataset.cxStr, n = row.querySelector(".cx-str-n");
+  if (!n.textContent) n.textContent = "Counting…";
+  let d; try { d = await cxStrictLook(slug); } catch (e) { n.textContent = e.message; return; }
+  if (!row.isConnected) return;
+  const v = -row.querySelector("input").value, s = d.steps.find((x) => x.v === v), mid = d.steps.find((x) => x.v === 0);
+  n.innerHTML = `<b>${plural(s.scenes, "scene")}</b>${v ? ` <span class="faint">(${mid.scenes.toLocaleString()} in the middle)</span>` : ""}${s.edge.length ? '<br><span class="faint">The last ones that still count:</span>' : ""}`;
+  row.querySelector(".cx-str-f").innerHTML = s.edge.map((f) => `<img data-lsrc="${esc(f.thumb)}&size=480" alt="" />`).join("");
+  if (row.closest("#cx-count")) cxRefit();               // while teaching nothing should need scrolling
+}
+document.addEventListener("input", (e) => { const row = e.target.closest?.("[data-cx-str]"); if (row) cxStrictShow(row); });
+document.addEventListener("pointerdown", (e) => { const row = e.target.closest?.("[data-cx-str]"); if (row && e.target.matches("input")) cxStrictShow(row); });
+document.addEventListener("change", async (e) => {
+  const row = e.target.closest?.("[data-cx-str]"); if (!row) return;
+  const slug = row.dataset.cxStr, value = -e.target.value || 0, c = cxList.find((x) => x.slug === slug);
+  const n = (cxS.n[slug] = (cxS.n[slug] || 0) + 1);
+  try {
+    await (cxS.saves = (cxS.saves || Promise.resolve()).catch(() => {}).then(() => cxS.n[slug] === n && api(`/api/concepts/${encodeURIComponent(slug)}/strict`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }) })));      // one at a time, so the last one wins
+    if (c) c.strict = value;
+    hl.facetCache.clear(); hl.facetsFor = null;
+    for (const v of [$("#rv-v"), $("#viewer-v")]) if (v && cxlOn && cxlW.get(v)) cxlGet(v, true).catch(() => {});
+  } catch (err) { toast(err.message, true); if (c) e.target.value = -(c.strict || 0); }
+});
+
+// --- the check-up: marks that don't fit, concepts that are the same thing. It asks; you answer ---------------
+const cxkPost = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+async function cxCheckup(only = null) {
+  if ($("#cxk")) return;
+  const dlg = document.createElement("dialog"); dlg.id = "cxk"; dlg.className = "dlg"; dlg.setAttribute("aria-label", "Check-up");
+  dlg.innerHTML = `<div class="cxk-h"><h2>Check-up</h2><button class="btn ghost" data-x>Close</button></div><div class="cxk-b" tabindex="-1"><p class="dim">Looking…</p></div>`;
+  document.body.append(dlg); dlg.showModal();
+  let d = null, busy = false, timer = 0, dirty = false, asked = false; const off = new Set();
+  const box = dlg.querySelector(".cxk-b"), id = (s, m) => `${s}|${m.key}|${m.t}`;
+  dlg.addEventListener("close", () => { clearTimeout(timer); dlg.remove(); if (dirty) loadConcepts(true).then(() => { if (cxOn()) cxPaint(); }); });
+  dlg.addEventListener("cancel", (e) => { if (busy) e.preventDefault(); });
+  const cell = (s, m) => { const now = off.has(id(s, m)) ? 1 - m.label : m.label;
+    return `<button class="cx-cell cxk-m ${now ? "yes" : "no"}" data-m="${esc(id(s, m))}" title="Click to switch"><img data-lsrc="${esc(m.thumb)}&size=640" alt="" /><span>${off.has(id(s, m)) ? `Now ${now ? "yes" : "no"}` : `You said ${now ? "yes" : "no"}`}</span></button>`; };
+  const pics = (slug) => cxStrip(cxList.find((c) => c.slug === slug) || {});
+  const draw = () => {
+    const cs = d.concepts.filter((c) => !only || c.slug === only), same = d.same.filter((x) => !only || [x.a.slug, x.b.slug].includes(only)), at = box.scrollTop;
+    const part = (c) => `<section data-s="${esc(c.slug)}"><h3>${esc(c.name)}</h3>
+      ${c.odd.length || c.pairs.length ? `<p class="small">Click a frame to switch its answer. What you leave is kept, and Peaks won't ask about it again.</p>` : ""}
+      ${c.pairs.length ? `<p class="faint small">Almost the same picture, opposite answers:</p><div class="cxk-g">${c.pairs.map((p) => `<div class="cxk-p">${p.map((m) => cell(c.slug, m)).join("")}</div>`).join("")}</div>` : ""}
+      ${c.odd.length ? `<p class="faint small">These don't fit the rest of your marks:</p><div class="cxk-g">${c.odd.map((m) => cell(c.slug, m)).join("")}</div>` : ""}
+      ${c.odd.length || c.pairs.length ? `<div class="row"><button class="btn pri sm" data-save>${(() => { const n = [...c.odd, ...c.pairs.flat()].filter((m) => off.has(id(c.slug, m))).length; return n ? `Switch ${n}, keep the rest` : "They're all right"; })()}</button></div>` : ""}
+      ${c.drift ? `<p class="small"><b>Has it become two things?</b> Your first yes frames and your latest ones look like different things.</p><div class="row"><button class="btn sm" data-look>Look them over</button><button class="btn sm ghost" data-driftok>It's fine</button></div>` : ""}</section>`;
+    const over = (x) => { const [k, g] = x.a.yes >= x.b.yes ? [x.a, x.b] : [x.b, x.a];
+      return `<section data-a="${esc(k.slug)}" data-b="${esc(g.slug)}"><h3>${esc(k.name)} and ${esc(g.name)}</h3><p class="small">They show the same thing: of the frames that have either, ${cxPc(x.share)}% have both. Merging puts all your marks in one, and your recipes follow.</p>
+        <div class="cxk-o">${[k, g].map((y) => `<div><b>${esc(y.name)}</b> <span class="faint small">${plural(y.yes, "yes frame")}</span><div>${pics(y.slug)}</div></div>`).join("")}</div>
+        <div class="row"><button class="btn sm pri" data-merge="ab">Merge into ${esc(k.name)}</button><button class="btn sm" data-merge="ba">Merge into ${esc(g.name)}</button><button class="btn sm ghost" data-apart>Keep both</button></div></section>`; };
+    const busyNow = d.stale || !d.ready;
+    box.innerHTML = (cs.length || same.length ? cs.map(part).join("") + same.map(over).join("")
+      : `<p class="dim">${d.loading ? "Peaks is still loading your library's frames. Try again in a minute." : busyNow ? "Going over your marks… This takes a minute or two the first time." : `Nothing to fix${only ? "" : cxVr ? " in your VR concepts" : " in your Flat concepts"}. Your marks agree with each other.`}</p>`)
+      + (busyNow && !d.loading && (cs.length || same.length) ? '<p class="faint small">Still going over some of your concepts…</p>' : "");
+    box.scrollTop = at;
+  };
+  const load = async () => {
+    clearTimeout(timer);
+    let n; try { n = await apiSoon(`/api/concepts-checkup?vr=${cxVr}`); } catch (e) { box.innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
+    if (!dlg.open) return;
+    if (!busy) { d = n; draw(); }                        // (what you switched but didn't save stays switched)
+    if ((n.stale || !n.ready) && !n.loading) {
+      if (!asked) { asked = true; api("/api/highlights/warm", { method: "POST" }).catch(() => {}); }
+      const again = () => { if (dlg.open) document.hidden ? (timer = setTimeout(again, 3000)) : load(); };
+      timer = setTimeout(again, 3000);
+    }
+  };
+  const done = async (btn, say, fn, undo) => {           // one answer: saved, gone from the list, and it can be taken back
+    if (busy) return; busy = true; btn.disabled = true; const was = btn.textContent; btn.textContent = say;
+    try { const r = await fn(); dirty = true; cxS.looks.clear(); busy = false; await loadConcepts(true); await load(); undo(r); }
+    catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = was; }
+    busy = false;
+  };
+  const back = async (path, body) => { await cxkPost(path, body); cxS.looks.clear(); await loadConcepts(true); if (dlg.open) await load(); };
+  dlg.addEventListener("click", (e) => {
+    if (e.target.closest("[data-x]")) return busy ? undefined : dlg.close();
+    if (busy) return;
+    const m = e.target.closest("[data-m]");
+    if (m) { const k = m.dataset.m; off.has(k) ? off.delete(k) : off.add(k); draw(); box.querySelector(`[data-m="${CSS.escape(k)}"]`)?.focus({ preventScroll: true }); return; }
+    const s = e.target.closest("section"), b = e.target.closest("button"); if (!s || !b) return;
+    const c = d.concepts.find((x) => x.slug === s.dataset.s), slug = c?.slug;
+    if (b.matches("[data-save]")) {
+      const all = [...c.odd, ...c.pairs.flat()], sw = all.filter((x) => off.has(id(slug, x))), at = (v) => sw.filter((x) => x.label === v).map((x) => [x.key, x.t]);
+      return done(b, sw.length ? "Learning…" : "Saving…", () => cxkPost("/api/concepts-checkup", { slug, no: at(1), yes: at(0), fine: all.filter((x) => !sw.includes(x)).map((x) => [x.key, x.t, x.label]) }),
+        (r) => { sw.forEach((x) => off.delete(id(slug, x))); cxkUndo(r.turned ? `${plural(r.turned, "mark")} switched for “${r.name}”.` : `“${r.name}”: kept as they are.`, () => back("/api/concepts-checkup", r.undo)); });
+    }
+    if (b.matches("[data-look]")) { dlg.close(); return cxRename(slug); }
+    if (b.matches("[data-driftok]")) return done(b, "Saving…", () => cxkPost("/api/concepts-checkup", { slug, drift_ok: true }), (r) => cxkUndo(`“${r.name}” is fine as it is.`, () => back("/api/concepts-checkup", r.undo)));
+    if (b.matches("[data-apart]")) { const { a, b: g } = s.dataset; return done(b, "Saving…", () => cxkPost("/api/concepts-checkup", { a, b: g }), () => cxkUndo("Kept both.", () => back("/api/concepts-checkup", { a, b: g, same: true }))); }
+    if (b.matches("[data-merge]")) {
+      const [keep, gone] = b.dataset.merge === "ab" ? [s.dataset.a, s.dataset.b] : [s.dataset.b, s.dataset.a];
+      return done(b, "Merging…", () => cxkPost("/api/concepts-merge", { keep, gone }), (r) => cxkUndo(`“${r.gone}” is part of “${r.name}” now.`, () => back("/api/concepts-merge", { undo: r.undo })));
+    }
+  });
+  await loadConcepts(); await load();
+}
+function cxkUndo(msg, undo) {                            // a toast sits under an open box, so it moves into it
+  vmenuUndo(msg, undo); const t = $("#toast"), dlg = $("#cxk"); if (!dlg) return;
+  const home = t.parentElement; if (home === dlg) return;
+  dlg.append(t); dlg.addEventListener("close", () => document.body.append(t), { once: true });
 }
 
 // --- browse random frames, pick the ones that show something, and name it -----------

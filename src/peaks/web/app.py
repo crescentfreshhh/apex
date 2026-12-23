@@ -2947,6 +2947,35 @@ def create_app(cfg=None):
         except (TypeError, ValueError) as exc:
             raise HTTPException(400, str(exc))
 
+    @app.get("/api/concepts/{name}/strict")
+    async def concepts_strict_look(name: str):
+        """What each notch of its strictness would show."""
+        return await _side("hl-pivot", 4, _rcp, service.concept_strict_look, name)
+
+    @app.post("/api/concepts/{name}/strict")
+    def concepts_strict(name: str, body: dict = Body(...)):
+        return _rcp(service.concept_strict, name, body.get("value") or 0)
+
+    @app.get("/api/concepts-checkup")
+    async def concepts_checkup(vr: bool = False):
+        """Marks to look over and concepts that show the same thing, as the background found them."""
+        return await _side("hl", 4, service.concepts_checkup, vr)
+
+    @app.post("/api/concepts-checkup")
+    def concepts_checkup_answer(body: dict = Body(...)):
+        """{slug, no, yes, fine, drift_ok}: your answers. {a, b, same}: both are wanted."""
+        if body.get("a"):
+            return _rcp(service.concepts_apart, str(body["a"]), str(body.get("b") or ""), bool(body.get("same")))
+        return _rcp(service.concept_checkup_answer, str(body.get("slug") or ""), body.get("no") or [], body.get("yes") or [],
+                    body.get("fine") or [], body.get("drift_ok"), body.get("unfine") or [])
+
+    @app.post("/api/concepts-merge")
+    def concepts_merge(body: dict = Body(...)):
+        """{keep, gone}: two concepts into one. {undo}: apart again."""
+        if body.get("undo"):
+            return _rcp(service.concept_unmerge, str(body["undo"]))
+        return _rcp(service.concept_merge, str(body.get("keep") or ""), str(body.get("gone") or ""))
+
     @app.get("/api/concepts-random")
     def concepts_random(n: int = 24, vr: bool = False):
         return service.concept_random_frames(max(1, min(n, 96)), vr=vr)
@@ -4529,7 +4558,7 @@ import re as _re
 # telemetry writes that still matter to the scheduler (the pause, the folder watch,
 # the seedbox jobs, stopping a job)
 _WAKES = ("/api/hold", "/api/watch", "/api/seedjob", "/api/jobs/")
-_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|recipes|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
+_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|recipes|concepts/[^/]+/strict$|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
                          r"seedjobs?|prefs/|labels$|memory/|criteria$|scene/[^/]+/criteria|performer/[^/]+/criteria|"
                          r"moments/(check|feedback)|pick/)")
 
