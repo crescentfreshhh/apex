@@ -605,6 +605,7 @@ function updateStatus() {
   }
   const label = State.shuffle
     ? `shuffle · ${(State.pool || []).length} scenes`
+    : (State.source || "").startsWith("concept:") ? conceptCount({ moments: State.apexes.length, scenes: new Set(State.apexes.map((a) => a.scene_id)).size })
     : `${State.apexes.length} ${State.searchMode ? "moments" : "saved moments"}`;
   setStatus(`${pivot}${label} · ${State.tiles.length} tiles · ${steer()}`);
 }
@@ -1417,6 +1418,7 @@ function setStatus(msg) {
   const el = document.getElementById("status-line");
   if (el) el.textContent = msg;
 }
+const conceptCount = (f, n) => { const m = f?.moments ?? n, s = f?.scenes; return `${m.toLocaleString()} moment${m === 1 ? "" : "s"}${s ? ` from ${s.toLocaleString()} scene${s === 1 ? "" : "s"}` : ""}`; };
 function flashStatus(msg) { setStatus(msg); }
 
 // the floor works on every channel now — always shown; the hint says what it kept
@@ -1489,7 +1491,7 @@ async function loadSource(src, opts = {}) {
         // re-fetch the FULL filtered set from the API — no localStorage size cap
         const qs = new URLSearchParams({
           q: boardSearch.q, per_scene: boardSearch.per ?? 3,
-          neg_weight: boardSearch.neg ?? 0.5, enrich: 0,
+          neg_weight: boardSearch.neg ?? 0.5, enrich: 0, top_k: boardSearch.top || 1000,
         });
         if (boardSearch.min > 0) qs.set("min_score", boardSearch.min);
         if (boardSearch.taste) qs.set("taste", "true");
@@ -1521,18 +1523,18 @@ async function loadSource(src, opts = {}) {
       pickApex = makeQueuePicker(State.apexes);
       setStatus("🎬 " + (d.performer || "performer") + " · best of");
     } else if (src.startsWith("concept:")) {
-      // one of your concepts (visual, or a named sound / motion one): its strongest moments
+      // one of your concepts (visual, or a named sound / motion one): the moments that show it, from every scene that does
       State.searchMode = true;
       const key = src.slice(8);
-      const qs = new URLSearchParams({ key, per_scene: 3 });   // strongest first (the taste floor isn't a concept's strength)
+      const qs = new URLSearchParams({ key, per_scene: 3 });   // (the taste floor isn't a concept's strength: it filters these afterwards)
       let d;
       try { d = await navApi(tok, "/api/board/concept?" + qs.toString()); }
       catch (e) { return isStale(tok) ? undefined : showError("Couldn't load this concept.\n\n(" + e.message + ")"); }
       State.apexes = (d.items || []).filter((h) => h.scene_id && h.stream).map(apexFromHit);
-      if (!State.apexes.length) return isStale(tok) ? undefined : showError(`No moments for “${d.concept || key}” yet.`);
+      if (!State.apexes.length) return isStale(tok) ? undefined : showError(`Nothing shows “${d.concept || key}” clearly enough yet. Teach it some more and try again.`);
       pickApex = makeQueuePicker(State.apexes);
       const icon = { sound: "🔊", motion: "〰" }[d.kind] || "✦";
-      setStatus(`${icon} ${d.concept} · ${State.apexes.length.toLocaleString()} moments`);
+      setStatus(`${icon} ${d.concept} · ${conceptCount(d.found, State.apexes.length)}`);
     } else if (src === "studio") {
       // the best moments of every scene from one studio (like a tier channel)
       State.searchMode = true;
@@ -1644,7 +1646,7 @@ async function initSources(initial) {
 async function main() {
   wireControls();
   const params = new URLSearchParams(location.search);
-  const ms = parseFloat(params.get("min_score"));
+  const ms = params.get("src") === "search" ? NaN : parseFloat(params.get("min_score"));   // (a search's is its match strength, not a taste floor)
   const shared = readPersistedFloor();
   // priority: explicit URL floor (from "Play on megaboard") > last shared value > off
   if (ms > 0) fyMinScore = ms;
@@ -1666,6 +1668,7 @@ async function main() {
       per: parseInt(params.get("per_scene"), 10),
       neg: parseFloat(params.get("neg")),
       taste: params.get("taste") === "true",
+      top: parseInt(params.get("top_k"), 10),
     };
   }
   else if (params.get("src") === "performer") {

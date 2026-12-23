@@ -1730,7 +1730,9 @@ async function textSearch() {
   try {
     const d = await api("/api/search/text?q=" + encodeURIComponent(q) + searchQuery());
     onSearchResults(d.items);
-    if (d.concept) toast(`Searched with your concept “${d.concept}” — what Peaks learned from your marks`);
+    currentContext.concept = !!d.concept;
+    if (d.concept) toast(!d.found || d.found.moments ? `Your concept “${d.concept}”${d.found ? `: ${plural(d.found.moments, "moment")} from ${plural(d.found.scenes, "scene")}${d.found.moments > d.items.length ? `. Here are ${d.items.length.toLocaleString()} of them, the board plays them all` : ""}` : ""}`
+      : `Nothing shows “${d.concept}” clearly enough yet. Teach it some more and try again.`);
   } catch (e) { $("#results").innerHTML = ""; toast(e.message, true); }
 }
 
@@ -1950,8 +1952,8 @@ $("#btn-board-search").addEventListener("click", () => {
   // for a text search, let the board RE-FETCH the full set (no localStorage cap)
   if (currentContext.kind === "text" && currentContext.q) {
     const { min, per, neg } = searchParams();
-    const qs = new URLSearchParams({ src: "search", q: currentContext.q, per_scene: per, neg: neg });
-    if (min > 0) qs.set("min_score", min);
+    const qs = new URLSearchParams({ src: "search", q: currentContext.q, per_scene: per, neg: neg, top_k: currentContext.concept ? 20000 : 1000 });
+    if (min > 0 && !(currentContext.concept && min <= +$("#match-min").min)) qs.set("min_score", min);   // (left at "everything": the board plays them all)
     if ($("#taste-toggle").checked) qs.set("taste", "true");
     window.open("/megaboard/?" + qs.toString(), "_blank");
   } else {

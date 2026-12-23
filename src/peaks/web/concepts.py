@@ -1119,7 +1119,15 @@ class ConceptsMixin:
         return out
 
     def concept_search(self, name_or_slug: str, top_k: int | None = 60, per_scene: int | None = 3):
-        """Frames showing the concept most strongly, scored with its probability."""
+        """The moments that show the concept, strongest first (see `concept_found`)."""
+        return self.concept_found(name_or_slug, top_k=top_k, per_scene=per_scene)[0]
+
+    def concept_found(self, name_or_slug: str, top_k: int | None = None, per_scene: int | None = 3,
+                      min_score: float = 0.0) -> tuple[list, dict]:
+        """(moments, {"moments", "scenes"}): the frames more likely than not to show the concept,
+        from every scene that has one. At most `per_scene` a scene (None: every frame), its strongest
+        and apart from each other. When `top_k` cuts, every scene's best goes before anyone's second.
+        The counts are from before that cut."""
         from ..search import Hit
 
         slug = self._cx_slug_of(name_or_slug)
@@ -1127,47 +1135,62 @@ class ConceptsMixin:
         if p is None:
             raise LookupError("teach this concept first — mark a few yes and no")
         idx = self.index(self._model_name())
-        # frames you marked "no" never come back as matches (nor anything within 2 s of one)
-        mine = np.flatnonzero(self._cx_side(idx, self._cx_is_vr(slug)))
-        nos: dict[str, list[float]] = {}
-        for lab in self._cx_store().for_profile(slug):
-            if int(lab.label) == 0:
-                nos.setdefault(lab.key, []).append(float(lab.time))
-        most = (top_k or 60) + 4 * sum(len(v) for v in nos.values())
-        pool = min(len(mine), max(most * 8, most + 50))
-        if not pool:
-            return []
-        rows = mine[np.argpartition(-p[mine], pool - 1)[:pool]]
-        hits, per = [], {}
-        for i in rows[np.argsort(-p[rows])]:
-            key, sid, t = idx.keys[i], idx.scene_ids[i], float(idx.times[i])
-            if any(abs(t - x) <= 2.0 for x in nos.get(key, ())):
-                continue
-            if per_scene is not None:
-                if per.get(sid, 0) >= per_scene:
-                    continue
-                per[sid] = per.get(sid, 0) + 1
-            hits.append(Hit(scene_id=sid, key=key, time=t, score=float(p[i])))
-            if top_k is not None and len(hits) >= top_k:
-                break
-        return hits
+        ok = (p > 0.5) & self._cx_side(idx, self._cx_is_vr(slug))
+        if min_score > 0.5:
+            ok &= p >= min_score
+        for lab in self._cx_store().for_profile(slug):         # what you marked "no" never comes back (nor 2 s around it)
+            if int(lab.label) == 0 and lab.key in idx._key_rows:
+                a, b = idx._key_rows[lab.key]
+                ok[a:b] &= np.abs(np.asarray(idx.times[a:b], np.float64) - float(lab.time)) > 2.0
+        for sid in self.hidden_scene_ids():                    # nor a scene you marked for deletion
+            if (key := idx.sid_key.get(str(sid))) in idx._key_rows:
+                a, b = idx._key_rows[key]
+                ok[a:b] = False
+        rows = np.flatnonzero(ok)
+        if not len(rows):
+            return [], {"moments": 0, "scenes": 0}
+        spans = np.array(sorted(idx._key_rows.values()), np.int64)
+        scene = np.searchsorted(spans[:, 0], rows, "right") - 1
+        n_scenes = len(np.unique(scene))
+        turn = np.zeros(len(rows), np.int32)
+        if per_scene is not None:
+            times = np.asarray(idx.times, np.float32)
+            a, b = spans[:, 0], np.maximum(spans[:, 1] - 1, spans[:, 0])
+            gap = np.clip((times[np.minimum(b, len(times) - 1)] - times[np.minimum(a, len(times) - 1)]) / (4 * max(1, per_scene)), 10.0, 120.0)
+            o = np.lexsort((-p[rows], scene))                  # scene by scene, strongest first
+            left, sc, picked = rows[o], scene[o], []
+            for k in range(per_scene):
+                first = np.ones(len(left), bool)
+                first[1:] = sc[1:] != sc[:-1]
+                picked.append((left[first], np.full(int(first.sum()), k, np.int32)))
+                near = times[left[first]][np.cumsum(first) - 1]
+                keep = np.abs(times[left] - near) >= gap[sc]
+                left, sc = left[keep], sc[keep]
+                if not len(left):
+                    break
+            rows, turn = np.concatenate([r for r, _ in picked]), np.concatenate([k for _, k in picked])
+        found = {"moments": len(rows), "scenes": n_scenes}
+        if top_k is not None and len(rows) > top_k:
+            rows = rows[np.lexsort((-p[rows], turn))[:top_k]]
+        rows = rows[np.argsort(-p[rows], kind="stable")]
+        return [Hit(scene_id=idx.scene_ids[i], key=idx.keys[i], time=float(idx.times[i]), score=float(p[i])) for i in rows.tolist()], found
 
-    def concept_board(self, slug: str, top_k: int = 1500, per_scene: int = 3, min_score: float = 0.0):
+    def concept_board(self, slug: str, top_k: int = 20000, per_scene: int = 3, min_score: float = 0.0):
         """A megaboard's worth of moments for one of your concepts — visual (the
         strongest frames, up to `per_scene` a scene) or a named sound / motion
-        concept (its best clip a scene). Returns (concept, hits)."""
+        concept (its best clip a scene). Returns (concept, hits, how many there are)."""
         c = next((x for x in self.concepts() if x["slug"] == slug), None)
         if c is None:
             raise LookupError(f"no concept “{slug}”")
         if not c.get("trained"):
             raise LookupError(f"teach “{c['name']}” first — mark a few yes and no")
         if c.get("kind", "visual") == "visual":
-            hits = self.concept_search(slug, top_k=top_k, per_scene=per_scene if per_scene > 0 else None)
+            return c, *self.concept_found(slug, top_k=top_k, per_scene=per_scene if per_scene > 0 else None, min_score=min_score)
         else:
             hits = self.sense_concept_search(slug, top_k=top_k)
         if min_score > 0:
             hits = [h for h in hits if h.score >= min_score]
-        return c, hits
+        return c, hits, {"moments": len(hits), "scenes": len({h.scene_id for h in hits})}
 
     def trained_concepts(self, vr: bool | None = None) -> list[tuple[str, str]]:
         """[(slug, name)] of concepts with a probe for the active model; `vr`: one side's."""

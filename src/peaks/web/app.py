@@ -854,15 +854,15 @@ def create_app(cfg=None):
         return {"scenes": service.scene_pool(refresh=refresh)}
 
     @app.get("/api/board/concept")
-    def board_concept(key: str, per_scene: int = 3, min_score: float = 0.0, top_k: int = Query(1500, ge=1, le=20000)):
-        """A megaboard channel of one concept's moments, strongest first."""
+    def board_concept(key: str, per_scene: int = 3, min_score: float = 0.0, top_k: int = Query(20000, ge=1, le=20000)):
+        """A megaboard channel of one concept's moments, strongest first, and how many it has in all."""
         try:
-            c, hits = service.concept_board(key, top_k=max(1, min(top_k, 20000)), per_scene=per_scene,
+            c, hits, found = service.concept_board(key, top_k=max(1, min(top_k, 20000)), per_scene=per_scene,
                                             min_score=min_score)
         except LookupError as exc:
             raise HTTPException(404, str(exc))
         out = _search_payload(service, hits, enrich=0)
-        out.update({"concept": c["name"], "kind": c.get("kind", "visual")})
+        out.update({"concept": c["name"], "kind": c.get("kind", "visual"), "found": found})
         return out
 
     @app.get("/api/board/apexes")
@@ -1138,7 +1138,7 @@ def create_app(cfg=None):
 
     @app.get("/api/search/text")
     def search_text(
-        q: str, top_k: int = Query(60, ge=1, le=5000), taste: bool = False, per_scene: int = 3,
+        q: str, top_k: int = Query(60, ge=1, le=20000), taste: bool = False, per_scene: int = 3,
         min_score: float = 0.0, neg_weight: float = 0.5, enrich: int = Query(300, ge=0, le=5000),
     ):
         head, _, rest = q.partition(":")
@@ -1156,9 +1156,10 @@ def create_app(cfg=None):
         # one of your trained concepts, by name: search with what Peaks learned from you
         slugs = [s for s, nm in service.trained_concepts() if nm.strip().lower() == q.strip().lower()]
         if slugs:                                  # (flat and VR scenes both, when it's taught for both)
-            hits = [h for s in slugs for h in service.concept_search(s, top_k=top_k, per_scene=per_scene if per_scene > 0 else None)]
-            hits = sorted(hits, key=lambda h: -h.score)[:top_k]
+            each = [service.concept_found(s, top_k=top_k, per_scene=per_scene if per_scene > 0 else None, min_score=min_score) for s in slugs]
+            hits = sorted((h for hs, _ in each for h in hs), key=lambda h: -h.score)[:top_k]
             out = _search_payload(service, hits, enrich=enrich)
+            out["found"] = {k: sum(f[k] for _, f in each) for k in ("moments", "scenes")}
             out["concept"] = q.strip()
             return out
         if not service.has_clip_index():
