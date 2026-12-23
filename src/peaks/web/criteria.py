@@ -123,13 +123,14 @@ class CriteriaMixin:
             concepts = [self.concept_scene_scores(slug) for slug, _ in self.trained_concepts()]
         except Exception:  # noqa: BLE001
             concepts = []
+        usual = [float(np.mean(list(c.values()))) if c else 0.0 for c in concepts]     # a flat concept says nothing about a VR scene
         pics = self._picture_entries()
         out: dict[str, dict] = {a: {} for a in ASPECTS}
         for sid in sids:
             look = means.get(sid)
             if look is not None:
                 out["body"][sid] = look
-                cv = np.asarray([c.get(sid, 0.0) for c in concepts], np.float32)
+                cv = np.asarray([c.get(sid, m) for c, m in zip(concepts, usual)], np.float32)
                 out["outfit"][sid] = np.r_[look, 3.0 * cv] if len(cv) else look
                 parts, flags = [look], []
                 for fn in (self.motion_scene_vector, self.sound_scene_vector):

@@ -228,10 +228,10 @@ class ArbiterMixin:
         self._arb_words_cache = (getattr(idx, 'gen', id(idx)), out)
         return out
 
-    def _arb_concept_table(self, rows):
-        """Your own concepts as a (names, scene_id → row, z-scored scene × concept) table, or None."""
+    def _arb_concept_table(self, rows, vr: bool = False):
+        """Your own concepts (flat scenes', or VR's) as a (names, scene_id → row, z-scored scene × concept) table, or None."""
         try:
-            trained = self.trained_concepts()
+            trained = self.trained_concepts(vr=vr)
         except Exception:  # noqa: BLE001
             return None
         if not trained:
@@ -265,7 +265,7 @@ class ArbiterMixin:
         """What the scene leans toward, in words that really separate the two tiers:
         your own concepts first, then the CLIP vocabulary."""
         out = {a: [], b: []}
-        for kind, table in (("concept", self._arb_concept_table(rows)), ("word", None)):
+        for kind, table in (("concept", self._arb_concept_table(rows, vr=sid in self._cx_vr_scenes())), ("word", None)):
             if kind == "concept" and table is None:
                 continue
             sep, t = self._arb_separating(a, b, rows, table=table)

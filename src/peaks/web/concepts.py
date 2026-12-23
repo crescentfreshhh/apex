@@ -7,6 +7,10 @@ from both picture models: the main one sees shape (positions, angles) and barely
 notices colour; the text-search one sees what you can name (hair colour, outfits).
 Which of them, or both, is measured on your own marks.
 
+Flat and VR scenes look nothing alike (a VR frame is warped and doubled), so a
+concept belongs to one side: it's offered, learns from, is scored on and finds
+only scenes of its own. The same name can be taught on both.
+
 Concepts then turn up where Peaks explains itself (the Arbiter, gated the same
 honest way as the CLIP words: only when a concept really separates two tiers),
 as Catalogue filters and sorts, and in search.
@@ -42,6 +46,7 @@ def _sigmoid(x):
 
 
 LOOKS, NO_LOOKS = 4, 8         # a concept taught from several batches keeps their looks apart
+VR_END = "--vr"                # a VR concept's slug
 APART = 0.65                   # frames less alike than this (1 - cosine) are different looks
 GOAL, SCORE_FROM, SCORE_LAST = 0.85, 12, 24    # "taught well": right this often on its surest scenes, from this many checks; over the last …
 KEEP_CHECKS, CHECKS_FRESH = 60, 40             # …of those answered lately: older ones tested what it knew then
@@ -182,12 +187,95 @@ class ConceptsMixin:
     def _cx_slug_of(self, name_or_slug: str) -> str:
         reg = self._cx_reg()
         s = _slug(name_or_slug)
-        if s in reg:
-            return s
+        for x in (name_or_slug, s):
+            if x in reg:
+                return x
         for k, v in reg.items():
             if v.get("name", "").strip().lower() == (name_or_slug or "").strip().lower():
                 return k
         raise LookupError(f"no concept called “{name_or_slug}”")
+
+    # --- flat and VR -----------------------------------------------------------------------
+
+    @staticmethod
+    def _cx_slug_for(name: str, vr: bool = False) -> str:
+        s = _slug(name)
+        return s + VR_END if s and vr else s              # (a name can't make two dashes in a row)
+
+    @staticmethod
+    def _cx_is_vr(slug: str) -> bool:
+        return slug.endswith(VR_END)
+
+    def _cx_vr_scenes(self) -> frozenset:
+        """The VR scenes, by the rule the rest of Peaks uses (their folder or tag)."""
+        try:
+            return frozenset(str(x["scene_id"]) for x in self._catalogue_all() if x.get("vr"))
+        except Exception:  # noqa: BLE001 — Stash can't be reached: what was known last
+            hit = self.__dict__.get("_cx_side_c")
+            return hit[0][1] if hit else frozenset()
+
+    def _cx_side(self, idx, vr: bool) -> np.ndarray:
+        """For every frame of the index: is it from a scene on this side?"""
+        key = (getattr(idx, "gen", id(idx)), self._cx_vr_scenes())
+        hit = self.__dict__.get("_cx_side_c")
+        if not hit or hit[0] != key:
+            m = np.zeros(idx.size, bool)
+            for k, (a, b) in idx._key_rows.items():
+                if str((idx.key_meta.get(k) or {}).get("scene_id")) in key[1]:
+                    m[a:b] = True
+            hit = self._cx_side_c = (key, m, ~m)
+        return hit[1] if vr else hit[2]
+
+    def concepts_split(self) -> int:
+        """Marks on VR scenes that sit in a flat concept move to the VR concept of the
+        same name (→ how many moved). Only that way round, and only for scenes known to
+        be VR, so a lost setting can't stir them together again. In the background."""
+        import shutil
+
+        from ..labels import LabelStore
+
+        vrs = self._cx_vr_scenes()
+        if not vrs:
+            return 0
+        with self._cx_lock():
+            reg, todo = self._cx_reg(), {}
+            idx = self._hl_loaded(self._model_name())
+            meta = idx.key_meta if idx is not None else {}
+            isvr = lambda x: str(x.scene_id or (meta.get(x.key) or {}).get("scene_id")) in vrs
+            for lab in self._cx_store():
+                if lab.profile in reg and not self._cx_is_vr(lab.profile) and isvr(lab):
+                    todo[lab.profile] = todo.get(lab.profile, 0) + 1
+            if not todo:
+                return 0
+            keep = self._state_dir() / "concepts-before-vr-split"
+            if not keep.exists():
+                part = keep.with_name(keep.name + ".part")
+                shutil.rmtree(part, ignore_errors=True)
+                part.mkdir(parents=True)
+                for f in (self._cx_reg_path(), self._cx_labels_path()):
+                    shutil.copy2(f, part / f.name)
+                part.rename(keep)
+            # both sides are marked to learn again first: cut short here, nothing is forgotten
+            for slug in todo:
+                to = self._cx_slug_for(slug, True)
+                reg.setdefault(to, {"name": reg[slug].get("name", slug), "created": time.time(), "report": None})
+                for s in (slug, to):
+                    reg[s].update(relearn=True, checks=[], score=None)
+            self._cx_save_reg(reg)
+            with LabelStore.editing(self._cx_labels_path()) as store:
+                for lab in [x for x in store if x.profile in todo and isvr(x)]:
+                    store.move(lab, self._cx_slug_for(lab.profile, True))
+                left = {slug: any(store.for_profile(slug)) for slug in todo}
+            reg = self._cx_reg()
+            for slug, some in left.items():
+                if not some:                              # taught on VR only: it moved over whole
+                    old = reg.pop(slug)
+                    to = reg[self._cx_slug_for(slug, True)]
+                    to["created"] = min(to["created"], old.get("created") or to["created"])
+                    (self._cx_dir() / f"{slug}.npz").unlink(missing_ok=True)
+            self._cx_save_reg(reg)
+            self.__dict__.setdefault("_cx_cache", {}).clear()
+        return sum(todo.values())
 
     # --- the list ------------------------------------------------------------------------
 
@@ -216,7 +304,7 @@ class ConceptsMixin:
                 if x.label == 1:
                     seen.setdefault(x.scene_id or x.key, x)
             rep = v.get("report") or {}
-            out.append({"slug": slug, "name": v.get("name", slug), "kind": "visual", "yes": pos, "no": neg,
+            out.append({"slug": slug, "name": v.get("name", slug), "kind": "visual", "vr": self._cx_is_vr(slug), "yes": pos, "no": neg,
                         "trained": bool(rep.get("trained")), **self._cx_standing(v, pos, neg),
                         "trained_at": rep.get("at"),
                         "last": max([x.ts or 0.0 for x in mine] + [v.get("created", 0) or 0]),
@@ -292,9 +380,9 @@ class ConceptsMixin:
                 out[s] = max(out.get(s, 0), int(x.label))
         return out
 
-    def concept_create(self, name: str) -> dict:
+    def concept_create(self, name: str, vr: bool = False) -> dict:
         name = (name or "").strip()[:60]
-        slug = _slug(name)
+        slug = self._cx_slug_for(name, vr)
         if not slug:
             raise ValueError("give the concept a name — a few plain words")
         with self._cx_lock():
@@ -335,14 +423,17 @@ class ConceptsMixin:
             return []
         done = self._cx_store().labeled_ids(slug)
         rng = np.random.default_rng()
+        side = self._cx_side(idx, self._cx_is_vr(slug))        # flat scenes for a flat concept, VR for VR
+        mine = np.flatnonzero(side)
         picked: list[int] = []
         seen_scene: set = {str(s) for s in skip}
         deep = max(400, n * 20) if not seen_scene else 20000          # past the ones already shown
 
         def take(rows, k):
-            if len(picked) >= k:
+            if len(picked) >= k or not len(rows):
                 return
-            for i in rows:
+            rows = np.asarray(rows)
+            for i in rows[side[rows]]:
                 i = int(i)
                 sid = idx.scene_ids[i]
                 if str(sid) in seen_scene or (idx.keys[i], round(float(idx.times[i]), 2)) in done:
@@ -357,22 +448,22 @@ class ConceptsMixin:
         if p is not None and more is not None and more["eyes"] == "detail":
             looks, taught = None, True                          # what it goes by isn't the look
         else:
-            looks, taught = self._cx_looks(slug, idx)
+            looks, taught = self._cx_looks(slug, idx, side)
         ranks = self._cx_checks(slug, idx, p, max(1, n // 3) if n > 1 else int(rng.random() < 0.3), seen_scene, rng)
         checks = list(ranks)
         seen_scene |= {str(idx.scene_ids[i]) for i in checks}
         total, n = n, n - len(checks)
         if looks is not None and not (looks["spread"] and p is not None):
-            self._cx_by_look(looks, p, total, len(checks), take, picked)
+            self._cx_by_look(looks, p, total, len(checks), take, picked, side)
         elif p is not None:                                     # a detail (hair, a prop) that turns up in every look: anywhere
-            take(np.argsort(np.abs(p - 0.5))[:deep], total - total // 3)  # least sure first
-            take(np.argsort(-p)[:deep], n)                      # a few it's sure of
+            take(mine[np.argsort(np.abs(p[mine] - 0.5))[:deep]], total - total // 3)  # least sure first
+            take(mine[np.argsort(-p[mine])[:deep]], n)                      # a few it's sure of
         else:
             try:                                                # no yes yet: the name is all there is to go on
                 if not taught and self.has_clip_index():
                     clip = self.index(self._clip_name())
                     hits = clip.search(self._clip_query_vector(self._cx_reg()[slug]["name"], template=True),
-                                       top_k=n * 4, per_scene=1)
+                                       top_k=n * (40 if self._cx_is_vr(slug) else 8), per_scene=1)
                     rows = []
                     for h in hits:
                         span = idx._key_rows.get(h.key)
@@ -382,7 +473,7 @@ class ConceptsMixin:
                     take(rows, n // 2)
             except Exception:  # noqa: BLE001 — CLIP is a seed, not a requirement
                 pass
-            take(rng.permutation(idx.size)[: n * 40 if not seen_scene else 20000], n)
+            take(rng.permutation(mine)[: n * 40 if not seen_scene else 20000], n)
         out = picked[:n] + checks
         if checks:
             out = [out[i] for i in rng.permutation(len(out))]   # nothing gives a check away
@@ -425,11 +516,11 @@ class ConceptsMixin:
         rounds[slug] = now
         return out
 
-    def _cx_looks(self, slug: str, idx) -> tuple[dict | None, bool]:
+    def _cx_looks(self, slug: str, idx, side=None) -> tuple[dict | None, bool]:
         """How much every frame looks like the ones you said yes to → (looks, has yes
         marks). `look`: which of its looks each frame is nearest; `sim`: how near;
         `no`: nearer to a frame you said no to; `edge`/`mid`: per look, where your yes
-        frames end, and halfway from there to an ordinary frame. Kept for the last
+        frames end, and halfway from there to an ordinary frame (of its own `side`). Kept for the last
         concept until its marks (or the index) change."""
         rows, taught = {0: set(), 1: set()}, False
         for lab in self._cx_store().for_profile(slug):
@@ -441,13 +532,19 @@ class ConceptsMixin:
         if not rows[1]:
             return None, taught
         gen = getattr(idx, "gen", id(idx))
-        sig = (slug, gen, frozenset(rows[1]), frozenset(rows[0]))
+        if side is None:
+            side = self._cx_side(idx, self._cx_is_vr(slug))
+        mine = np.flatnonzero(side)
+        if not len(mine):
+            return None, taught
+        own = (gen, self._cx_is_vr(slug), len(mine))
+        sig = (slug, own, frozenset(rows[1]), frozenset(rows[0]))
         hit = self.__dict__.get("_cx_look")
         if hit and hit[0] == sig:
             return hit[1], taught
         avg = self.__dict__.get("_cx_mean")
-        if not avg or avg[0] != gen:
-            avg = self._cx_mean = (gen, idx.take(np.unique(np.linspace(0, idx.size - 1, 4096).astype(int))).mean(axis=0))
+        if not avg or avg[0] != own:
+            avg = self._cx_mean = (own, idx.take(mine[np.unique(np.linspace(0, len(mine) - 1, 4096).astype(int))]).mean(axis=0))
         mean = avg[1]
         yes, group = _looks(idx.take(sorted(rows[1])) - mean, LOOKS)
         no = _looks(idx.take(sorted(rows[0])) - mean, NO_LOOKS)[0] if rows[0] else yes[:0]
@@ -459,7 +556,7 @@ class ConceptsMixin:
         k = len(yes)
         look = s[:, :k].argmax(axis=1).astype(np.int8)
         sim = s[:, :k].max(axis=1).astype(np.float32)
-        usual = float(np.median(sim))
+        usual = float(np.median(sim[mine]))
         edge = []
         for g in range(k):
             m = group["X"][group["of"] == g]
@@ -467,7 +564,7 @@ class ConceptsMixin:
                 rest = m.sum(axis=0) - m
                 e = float(np.quantile((m * rest).sum(1) / np.maximum(np.linalg.norm(rest, axis=1), 1e-6), 0.1))
             else:
-                e = float(np.quantile(sim, 0.99))               # too few to tell: the closest 1%
+                e = float(np.quantile(sim[mine], 0.99))               # too few to tell: the closest 1%
             edge.append(max(e, usual))
         out = {"look": look, "sim": sim, "no": s[:, k:].max(axis=1) > sim if len(no) else np.zeros(len(sim), bool),
                "spread": group["apart"] > LOOKS, "few_no": len(rows[0]) * 2 < len(rows[1]), "edge": edge, "mid": [(e + usual) / 2 for e in edge], "usual": usual}
@@ -475,20 +572,20 @@ class ConceptsMixin:
         return out, taught
 
     @staticmethod
-    def _cx_by_look(lk: dict, p, n: int, checks: int, take, picked: list) -> None:
+    def _cx_by_look(lk: dict, p, n: int, checks: int, take, picked: list, side) -> None:
         """Pick the frames of a set of n that aren't checks, on the looks: see concept_candidates."""
         sim, look, no = lk["sim"], lk["look"], lk["no"]
         few = p is None or lk["few_no"]
         easy = 0 if n < 4 else max(1, n // 4) if few else 1     # clear noes: more while it's short of them, so it learns what it isn't
         k = len(lk["edge"])
         near = 0 if not few else (n - easy) // (2 if p is None else 3)
-        best = [np.flatnonzero((look == g) & ~no) for g in range(k)] if few else []
+        best = [np.flatnonzero((look == g) & ~no & side) for g in range(k)] if few else []
         best = [r[np.argsort(-sim[r])] for r in best]
         if p is None:
             for i in range(n - easy - near):
                 take(best[i % k], len(picked) + 1)
         else:
-            on = np.flatnonzero(sim >= np.asarray(lk["mid"], np.float32)[look])
+            on = np.flatnonzero((sim >= np.asarray(lk["mid"], np.float32)[look]) & side)
             sure = max(0, n // 3 - checks)                      # always some that are plainly on the look: the checks are
             n -= checks
             take(on[np.argsort(np.abs(p[on] - 0.5) + no[on])], n - easy - near - sure)    # least sure first
@@ -497,11 +594,11 @@ class ConceptsMixin:
             g = i % k
             want = lk["edge"][g] - (i // k + 1) / (near // k + 1) * (lk["edge"][g] - lk["mid"][g])
             take(best[g][np.searchsorted(-sim[best[g]], -want):], len(picked) + 1)
-        other = np.flatnonzero(sim < lk["usual"])
+        other = np.flatnonzero((sim < lk["usual"]) & side)
         take(np.random.default_rng().permutation(other)[:20000], min(n, len(picked) + easy))
         take(np.argsort(no * 4.0 - sim), n)                     # still short: the next closest
 
-    def concept_random_frames(self, n: int = 24) -> list[dict]:
+    def concept_random_frames(self, n: int = 24, vr: bool = False) -> list[dict]:
         """A fresh handful of random frames — one per scene, rejects left out — to
         browse and name: the easy way to start a concept from what you see."""
         idx = self.index(self._model_name())
@@ -510,7 +607,7 @@ class ConceptsMixin:
         rejected = {r["scene_id"] for r in self._catalogue_all() if r["tier"] == "rejected"}
         rng = np.random.default_rng()
         out, seen = [], set()
-        for i in rng.permutation(idx.size)[: max(2000, n * 60)]:
+        for i in rng.permutation(np.flatnonzero(self._cx_side(idx, vr)))[: max(2000, n * 60)]:
             sid = idx.scene_ids[int(i)]
             if sid in seen or str(sid) in rejected:
                 continue
@@ -521,14 +618,14 @@ class ConceptsMixin:
                 break
         return out
 
-    def concept_label_many(self, name: str, items: list[dict]) -> dict:
+    def concept_label_many(self, name: str, items: list[dict], vr: bool = False) -> dict:
         """Mark several frames for a concept at once — creating the concept if it's
         new — then train once (when there are enough of each)."""
         from ..labels import LabelStore
 
         if not isinstance(items, list) or not all(isinstance(x, dict) and "key" in x and "t" in x for x in items):
             raise ValueError("items must be a list of {key, t, label}")
-        c = self.concept_create(name)
+        c = self.concept_create(name, vr)
         slug = c["slug"]
         with LabelStore.editing(self._cx_labels_path()) as store:
             for x in items:
@@ -604,6 +701,7 @@ class ConceptsMixin:
                     rep["reliability"] = self._cx_standing({**reg[slug], "report": {
                         **rep, "reliability": (reg[slug].get("report") or {}).get("reliability")}}, pos, neg)["reliability"]
                 reg[slug]["report"] = rep
+                reg[slug].pop("relearn", None)
                 self._cx_save_reg(reg)
             self.__dict__.setdefault("_cx_cache", {}).pop(slug, None)
         if rep["trained"]:
@@ -756,9 +854,9 @@ class ConceptsMixin:
         """Concepts taught before they could learn from both models (or from another
         text-search model) learn again from the marks they have. In the background."""
         clip, n = self._cx_clip_name(), 0
-        for slug in list(self._cx_reg()):
+        for slug, v in self._cx_reg().items():
             z = self._cx_npz(slug)
-            if z is None or ("eyes" in z and str(z["clip"]) == (clip or "")):
+            if not v.get("relearn") and (z is None or ("eyes" in z and str(z["clip"]) == (clip or ""))):
                 continue
             try:
                 self.concept_train(slug)
@@ -838,10 +936,15 @@ class ConceptsMixin:
         return _sigmoid(np.asarray(out, dtype=np.float32))
 
     def concept_scene_scores(self, name_or_slug: str) -> dict[str, float]:
-        """scene_id → how strongly the scene shows the concept (mean of its top 10% frames)."""
+        """scene_id → how strongly the scene shows the concept (mean of its top 10%
+        frames), for the scenes on its side: a scene that's missing is unknown, not a no."""
         if (name_or_slug or "").split(":", 1)[0] in ("sound", "motion"):
             return self.sense_concept_scene_scores(name_or_slug)
         slug = self._cx_slug_of(name_or_slug)
+        vr, vrs = self._cx_is_vr(slug), self._cx_vr_scenes()
+        return {s: x for s, x in self._cx_all_scores(slug).items() if (s in vrs) == vr}
+
+    def _cx_all_scores(self, slug: str) -> dict[str, float]:
         probs = self._cx_frame_probs(slug)
         if probs is None:
             return {}
@@ -875,15 +978,16 @@ class ConceptsMixin:
             raise LookupError("teach this concept first — mark a few yes and no")
         idx = self.index(self._model_name())
         # frames you marked "no" never come back as matches (nor anything within 2 s of one)
+        mine = np.flatnonzero(self._cx_side(idx, self._cx_is_vr(slug)))
         nos: dict[str, list[float]] = {}
         for lab in self._cx_store().for_profile(slug):
             if int(lab.label) == 0:
                 nos.setdefault(lab.key, []).append(float(lab.time))
         most = (top_k or 60) + 4 * sum(len(v) for v in nos.values())
-        pool = min(idx.size, max(most * 8, most + 50))
+        pool = min(len(mine), max(most * 8, most + 50))
         if not pool:
             return []
-        rows = np.argpartition(-p, pool - 1)[:pool]
+        rows = mine[np.argpartition(-p[mine], pool - 1)[:pool]]
         hits, per = [], {}
         for i in rows[np.argsort(-p[rows])]:
             key, sid, t = idx.keys[i], idx.scene_ids[i], float(idx.times[i])
@@ -915,6 +1019,7 @@ class ConceptsMixin:
             hits = [h for h in hits if h.score >= min_score]
         return c, hits
 
-    def trained_concepts(self) -> list[tuple[str, str]]:
-        """[(slug, name)] of concepts with a probe for the active model."""
-        return [(c["slug"], c["name"]) for c in self._visual_concepts() if self._cx_probe(c["slug"]) is not None]
+    def trained_concepts(self, vr: bool | None = None) -> list[tuple[str, str]]:
+        """[(slug, name)] of concepts with a probe for the active model; `vr`: one side's."""
+        return [(c["slug"], c["name"]) for c in self._visual_concepts()
+                if vr in (None, c["vr"]) and self._cx_probe(c["slug"]) is not None]

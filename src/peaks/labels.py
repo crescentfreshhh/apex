@@ -86,6 +86,15 @@ class LabelStore:
         )
         self._labels[self._id(key, time, profile)] = lab
 
+    def move(self, lab: Label, profile: str) -> None:
+        """This mark belongs to `profile` instead: its answer and date stay. One you
+        already gave there stands. Caller should save()."""
+        self._labels.pop(self._id(lab.key, lab.time, lab.profile), None)
+        k = self._id(lab.key, lab.time, profile)
+        if k not in self._labels:
+            lab.profile = profile
+            self._labels[k] = lab
+
     def remove_where(self, pred) -> int:
         """Delete every label matching `pred(label)`. Caller should save()."""
         drop = [k for k, lab in self._labels.items() if pred(lab)]

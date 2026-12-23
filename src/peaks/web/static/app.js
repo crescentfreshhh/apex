@@ -3799,7 +3799,7 @@ document.addEventListener("click", (ev) => {
   const say = ev.target.closest("[data-arg-say-btn]");
   if (say) {                                        // your reason, in your words → a concept to teach
     const v = say.parentElement.querySelector("[data-arg-say]").value.trim(); if (!v) return;
-    api("/api/concepts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: v }) })
+    api("/api/concepts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: v, vr: !!cat.items[+(say.closest(".cat-card")?.dataset.i ?? -1)]?.vr }) })
       .then(async (c) => {
         labTab("concepts");
         await loadConcepts(true); cxTeach(c.slug);
@@ -4169,7 +4169,7 @@ function labShow(t) {
   labCur = t;
   if (t === "sound" || t === "motion") sxOpen(t);
   else { sxStop(); }
-  if (t === "concepts") { loadConcepts(true); cgLoad(); }
+  if (t === "concepts") { cxSetSide(cxVr); loadConcepts(true); cgLoad(); }
   if (t === "moments") openMoments();
   if (t === "models") openLab();
   if (t === "settle") loadSettleCard();
@@ -5442,7 +5442,8 @@ const cfArr = (x) => (x == null || x === "" ? [] : Array.isArray(x) ? x : [x]);
 // --- concepts: your own words, learned from a few marks (Taste → Concepts) ------------------------
 let cxList = [];
 const cxTrained = () => cxList.filter((c) => c.trained);
-function cxName(slug) { return (cxList.find((c) => c.slug === slug) || {}).name || slug; }
+const cxFull = (c) => c.name + (c.vr ? " (VR)" : "");
+function cxName(slug) { const c = cxList.find((x) => x.slug === slug); return c ? cxFull(c) : slug; }
 async function loadConcepts(render = false) {
   try { cxList = await api("/api/concepts"); } catch { return; }
   // "Most <concept> first" in the Catalogue's sort
@@ -5450,7 +5451,7 @@ async function loadConcepts(render = false) {
   if (sel) {
     const cur = sel.value;
     sel.querySelectorAll("option[data-cx]").forEach((o) => o.remove());
-    for (const c of cxTrained()) sel.insertAdjacentHTML("beforeend", `<option data-cx value="concept:${esc(c.slug)}">Most ${CX_ICON[c.kind] || ""}“${esc(c.name)}”</option>`);
+    for (const c of cxTrained()) sel.insertAdjacentHTML("beforeend", `<option data-cx value="concept:${esc(c.slug)}">Most ${CX_ICON[c.kind] || ""}“${esc(cxFull(c))}”</option>`);
     if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
   }
   if (render) renderConcepts();
@@ -5482,7 +5483,20 @@ function cxRoom(grid, panel, spare, top = null) {
   return [grid.clientWidth, sc.clientHeight - above - (p.bottom - g.bottom) - spare];
 }
 function cxLay(grid, f) { grid.classList.add("fit"); grid.style.gridTemplateColumns = `repeat(${f.c}, ${f.w}px)`; }
-const cxVisual = () => cxList.filter((c) => (c.kind || "visual") === "visual");   // sound & motion concepts live in their explorers
+// flat and VR scenes look nothing alike, so each has its own concepts: the page shows one side at a time
+let cxVr = (() => { try { return localStorage.getItem("peaks.cxSide") === "vr"; } catch { return false; } })();
+function cxSetSide(vr, load = true) {
+  if (vr !== cxVr) {
+    cxVr = vr; try { localStorage.setItem("peaks.cxSide", vr ? "vr" : "flat"); } catch { /* private window */ }
+    $("#cx-rand").hidden = true; cxR.name = ""; cg.d = null; cg.round = null; cg.no.clear(); cg.name = "";
+    if (load) { renderConcepts(); cgLoad(); }
+  }
+  document.querySelectorAll("#cx-side [data-side]").forEach((x) => { const on = (x.dataset.side === "vr") === cxVr; x.classList.toggle("on", on); x.setAttribute("aria-pressed", on); });
+}
+$("#cx-side")?.addEventListener("click", (e) => { const s = e.target.closest("[data-side]"); if (s) cxSetSide(s.dataset.side === "vr"); });
+$("#cx-side")?.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.target.closest("[data-side]")?.click(); } });
+const cxTag = (c) => (c.vr ? ' <span class="cx-vr">VR</span>' : "");
+const cxVisual = () => cxList.filter((c) => (c.kind || "visual") === "visual" && !!c.vr === cxVr);   // sound & motion concepts live in their explorers
 let cxOrder = (() => { try { return localStorage.getItem("peaks.cxOrder") || "last"; } catch { return "last"; } })();
 const CX_BY = {
   last: (a, b) => (b.last || 0) - (a.last || 0),
@@ -5508,14 +5522,14 @@ function renderConcepts() {
   document.querySelectorAll("#cx-order [data-o]").forEach((x) => x.classList.toggle("on", x.dataset.o === cxOrder));
   box.innerHTML = vis.length ? vis.map((c) => `<div class="cx-card" data-cx="${esc(c.slug)}">
       <button class="cx-yes" data-cx-teach aria-label="Teach ${esc(c.name)}">${cxStrip(c)}<i>No yes frames yet</i></button>
-      <div class="cx-body"><b>${esc(c.name)}</b>
+      <div class="cx-body"><b>${esc(c.name)}${cxTag(c)}</b>
         <div class="small">${cxRel(c.reliability)} <span class="faint">· ${c.yes} yes · ${c.no} no</span></div>
         <div class="cx-meter">${cxMeter(c)}</div><div class="small">${cxNextUp(c)}</div>${cxEyes(c)}
         <div class="cx-acts"><button class="btn sm pri" data-cx-teach>Teach</button>
           ${c.trained ? `<button class="btn sm ghost" data-cx-find>Find</button><button class="btn sm ghost" data-cx-cat>In Catalogue</button>
           <a class="btn sm ghost" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank" title="A megaboard of its strongest moments">Megaboard</a>` : ""}
           <span class="grow"></span><button class="btn sm ghost" data-cx-del title="Forget this concept and your marks for it" aria-label="Forget ${esc(c.name)}">✕</button></div></div></div>`).join("")
-    : `<p class="faint small">${all.length ? "No concept by that name." : "No concepts yet."}</p>`;
+    : `<p class="faint small">${all.length ? "No concept by that name." : cxVr ? "No VR concepts yet. Teach one here, or name a pattern above." : "No concepts yet."}</p>`;
 }
 document.addEventListener("error", (e) => {              // a yes frame whose scene has gone: the next one takes its place
   if (e.target.tagName === "IMG" && e.target.closest(".cx-yes, .cx-strip")) e.target.remove();
@@ -5532,7 +5546,8 @@ const cxT = { slug: null, items: [], ans: [], at: 0, cols: 1, from: null, shown:
 const cxOn = () => !!cxT.slug;
 const cxScroller = () => { let e = $("#lab"); while (e && !/auto|scroll/.test(getComputedStyle(e).overflowY)) e = e.parentElement; return e || document.scrollingElement; };
 async function cxTeach(slug) {
-  const box = $("#cx-teach"), sc = cxScroller();
+  const box = $("#cx-teach"), sc = cxScroller(), it = cxList.find((c) => c.slug === slug);
+  if (it) cxSetSide(!!it.vr);                             // opened from elsewhere: the page follows
   if (!cxOn()) { cxT.back = sc.scrollTop; cxT.queue = cxSorted().map((c) => c.slug); }      // "Next concept" follows the list as you saw it
   if (cxT.slug !== slug) { cxT.shown.clear(); const c0 = cxList.find((c) => c.slug === slug) || {}; cxT.from = c0.accuracy == null ? null : [c0.accuracy, c0.scenes]; }
   cxT.slug = slug; $("#lab").classList.add("teaching"); box.hidden = false;
@@ -5557,7 +5572,7 @@ async function cxMore() {
 }
 function cxDraw(say = "") {
   const c = cxList.find((x) => x.slug === cxT.slug) || { name: cxT.slug, yes: 0, no: 0, reliability: "" }, strip = cxStrip(c);
-  $("#cx-teach").innerHTML = `<div class="cx-top"><div class="cx-top-t"><span class="faint">Is this</span><h2 title="${esc(c.name)}">${esc(c.name)}</h2></div>
+  $("#cx-teach").innerHTML = `<div class="cx-top"><div class="cx-top-t"><span class="faint">Is this</span><h2 title="${esc(c.name)}">${esc(c.name)}${cxTag(c)}</h2></div>
       <div class="cx-strip" title="Frames you said yes to">${strip}</div>
       <span class="cx-keys faint small" tabindex="0" title="Arrows move, Y or N answers (again takes it back), M shows more, Esc when done. ${c.yes ? "Frames like the ones you said yes to, and some near misses." : "A first round: some guesses from the name, some at random. Say yes to one and it follows that look."}">Keys</span><button class="btn" data-cx-more title="Other frames (M)">More</button>
       ${cxT.queue.length > 1 ? '<button class="btn" data-cx-next>Next concept</button>' : ""}<button class="btn pri" data-cx-close title="Back to the list (Esc)">Done</button></div>
@@ -5645,13 +5660,13 @@ document.addEventListener("keydown", (e) => {            // (capture: before any
 document.addEventListener("click", async (e) => {
   if (e.target.closest("#cx-add")) {
     const v = $("#cx-new").value.trim(); if (!v) return;
-    try { const c = await api("/api/concepts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: v }) });
+    try { const c = await api("/api/concepts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: v, vr: cxVr }) });
       $("#cx-new").value = ""; await loadConcepts(true); cxTeach(c.slug); } catch (err) { toast(err.message, true); }
     return;
   }
   const row = e.target.closest("[data-cx]");
   if (row && e.target.closest("[data-cx-teach]")) return cxTeach(row.dataset.cx);
-  if (row && e.target.closest("[data-cx-find]")) { go("explore"); $("#q").value = cxName(row.dataset.cx); $("#btn-text").click(); return; }
+  if (row && e.target.closest("[data-cx-find]")) { go("explore"); $("#q").value = (cxList.find((c) => c.slug === row.dataset.cx) || {}).name || ""; $("#btn-text").click(); return; }
   if (row && e.target.closest("[data-cx-cat]")) {
     cat.view = ""; cat.tier = ""; cat.sortTouched = true; go("catalogue");
     await loadConcepts(); $("#cat-sort").value = "concept:" + row.dataset.cx; openCatalogue(); return;
@@ -5677,7 +5692,7 @@ async function cxBrowse() {
   const box = $("#cx-rand"); if (!box) return;
   box.hidden = false;
   box.innerHTML = '<p class="dim">Picking random frames from your library…</p>';
-  try { cxR.items = await api("/api/concepts-random?n=24"); } catch (e) { box.innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
+  try { cxR.items = await api(`/api/concepts-random?n=24&vr=${cxVr}`); } catch (e) { box.innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
   cxR.sel.clear(); cxR.n = 0;
   cxRender();
   box.scrollIntoView({ block: "start" });
@@ -5697,7 +5712,7 @@ new ResizeObserver(() => { clearTimeout(cxT.rs); cxT.rs = setTimeout(() => {    
 }, 80); }).observe(cxScroller());
 function cxRender() {
   const box = $("#cx-rand"); if (!box) return;
-  const names = cxList.filter((c) => (c.kind || "visual") === "visual").map((c) => c.name);
+  const names = cxVisual().map((c) => c.name);
   box.innerHTML = `<div class="cx-teach-h"><b>Pick the frames that show something, then name it</b>
       <span class="faint small">Click to pick · ${cxR.sel.size} picked</span><span class="grow"></span>
       <button class="btn sm" data-cxr-more>🎲 New frames</button><button class="btn sm ghost" data-cxr-close>Close</button></div>
@@ -5727,7 +5742,7 @@ document.addEventListener("click", async (e) => {
     const items = cxR.items.map((x, i) => ({ ...x, label: cxR.sel.has(i) ? 1 : 0 })).filter((x) => x.label || rest);
     try {
       const r = await api("/api/concepts-mark", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, items }) });
+        body: JSON.stringify({ name, items, vr: cxVr }) });
       toast(`“${r.name}”: ${r.yes} yes · ${r.no} no${r.report && r.report.trained ? " — trained" : ""}`);
       await loadConcepts(true);
       cxBrowse();                                          // a fresh set: keep going, or switch names
@@ -5753,12 +5768,13 @@ function cgFit() {                                       // Discover: frames, na
 const cgSaveText = () => `Save ${cg.d.group.items.length - cg.no.size} as yes${cg.no.size ? `, ${cg.no.size} as no` : ""}`;
 const cgOpen = () => $("#lab")?.classList.contains("active") && labCur === "concepts";
 const cgPost = (act, body = {}) => api(`/api/concept-groups/${act}`, { method: "POST",
-  headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, bank: cgBank() }) });
+const cgBank = () => (cxVr ? "vr" : "");
 async function cgLoad() {
   clearTimeout(cg.timer);
   if (!cg.d) $("#cg").innerHTML = '<p class="dim">Loading…</p>';
-  let d;
-  try { d = await api(`/api/concept-groups?n=${cgN()}`); }
+  let d; const bank = cgBank();
+  try { d = await api(`/api/concept-groups?n=${cgN()}&bank=${bank}`); if (bank !== cgBank()) return; }
   catch (e) { if (!cg.d) $("#cg").innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
   const was = cg.d?.group?.id, ran = cg.d?.job?.status === "running";
   cg.d = d;
@@ -5777,8 +5793,8 @@ function cgPoll() {                                    // only while you're look
 const cgCell = (x, i, cls) => `<button type="button" class="cx-cell cg-cell ${cls}" data-cg="${i}"><img data-lsrc="${cxPic(x, 900)}" alt="Frame ${i + 1}" /></button>`;
 function cgRender() {
   const box = $("#cg"), d = cg.d, g = d?.group; if (!box || !d) return;
-  const run = d.job?.status === "running", typing = document.activeElement?.id === "cg-name";
-  const find = `<button class="btn sm ${d.at || run ? "ghost" : "pri"}" data-cg-find ${run ? "disabled" : ""}>${run ? "Working…" : d.at ? "Look again" : "Find patterns"}</button>`;
+  const any = d.job?.status === "running", run = any && (d.job.bank || "") === cgBank(), typing = document.activeElement?.id === "cg-name";
+  const find = `<button class="btn sm ${d.at || any ? "ghost" : "pri"}" data-cg-find ${any ? "disabled" : ""}>${run ? "Working…" : any ? `Busy with ${cxVr ? "flat" : "VR"} scenes…` : d.at ? "Look again" : "Find patterns"}</button>`;
   const undo = d.undo ? `<button class="btn sm ghost" data-cg-undo>Undo ${esc(d.undo)}</button>` : "";
   if (cg.round) {
     const r = cg.round;
@@ -5795,14 +5811,14 @@ function cgRender() {
       <span class="grow"></span>${undo}${d.skipped && !run ? `<button class="btn sm ghost" data-cg-unskip title="The old Skip button hid these for good">Bring back ${d.skipped} skipped</button>` : ""}${find}</div>`;
   if (!g) {
     box.innerHTML = head + `<p class="cap">${d.at ? "That's all of them. Look again after you've added scenes, and new patterns will show up here."
-      : "Peaks looks through your Légendaire and Exceptionnelle scenes for frames that look alike, and you say what they are."}</p>`;
+      : `Peaks looks through your Légendaire and Exceptionnelle ${cxVr ? "VR " : ""}scenes for frames that look alike, and you say what they are.`}</p>`;
     return;
   }
   box.innerHTML = head + `<div class="cg-ask"><b>What do these have in common?</b>
       <span class="faint small">Seen in ${plural(g.scenes, "scene")}${g.why ? ` · ${esc(g.why)}` : ""}${g.again ? " · you passed on this one before" : ""}. Click any that don't belong.</span></div>
     <div class="cg-grid">${g.items.map((x, i) => cgCell(x, i, cg.no.has(i) ? "no" : "")).join("")}</div>
     <div class="row cg-bar"><input id="cg-name" list="cg-names" value="${esc(cg.name)}" maxlength="60" placeholder="Name it: a new concept, or one you have" />
-      <datalist id="cg-names">${cxList.filter((c) => (c.kind || "visual") === "visual").map((c) => `<option value="${esc(c.name)}">`).join("")}</datalist>
+      <datalist id="cg-names">${cxVisual().map((c) => `<option value="${esc(c.name)}">`).join("")}</datalist>
       <button class="btn pri" data-cg-save>${cgSaveText()}</button>
       <button class="btn" data-cg-later-b title="Show me another pattern. This one may come round again (N)">New batch</button>
       <button class="btn danger" data-cg-black title="Never show me this pattern again (B)">Blacklist this batch</button>
@@ -6353,7 +6369,7 @@ function cfEdit(k, anchor) {
       ["upscaled", "Upscaled"], ["noscore", "No score yet"], ["unmeasured", "Not measured yet"], ["", "Any"]], f.pic) +
       `<div class="row">or a score of at least <input data-a type="number" min="0" max="100" step="5" class="num-sm" value="${esc(f.picMin)}" /> <button class="btn sm pri" data-apply>Apply</button></div>`;
   else if (k === "minO") body = `<div class="row">at least <input data-a type="number" min="0" step="1" class="num-sm" value="${esc(f.minO)}" /> Os <button class="btn sm pri" data-apply>Apply</button></div>`;
-  else if (k === "concept") body = cxTrained().length ? opts(cxTrained().map((c) => [c.slug, c.name]), f.concept)
+  else if (k === "concept") body = cxTrained().length ? opts(cxTrained().map((c) => [c.slug, cxFull(c)]), f.concept)
     : `<p class="faint small">No concepts taught yet — Taste → Concepts.</p>`;
   pop.innerHTML = `<div class="fpop-h">${esc(label)}</div>${body}`;
   pop.hidden = false;

@@ -1673,7 +1673,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         tiers.append({"key": "unreviewed", "label": "Unreviewed — best moments"})
         tiers.append({"key": "unsaved", "label": "No saved moments yet"})
         try:                                      # your trained concepts, each a channel
-            concepts = [{"key": c["slug"], "label": c["name"], "kind": c.get("kind", "visual")}
+            concepts = [{"key": c["slug"], "label": c["name"] + (" (VR)" if c.get("vr") else ""), "kind": c.get("kind", "visual")}
                         for c in self.concepts() if c.get("trained")]
         except Exception:  # noqa: BLE001 — concepts are extra
             concepts = []

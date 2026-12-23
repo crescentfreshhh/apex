@@ -165,7 +165,7 @@ def test_quick_pivots_come_at_once_and_slow_ones_wait_for_the_warm(svc, monkeypa
     _index(svc, monkeypatch)
     scores = {"1": 0.95, "2": 0.9, "3": 0.2, "7": 0.1}
     calls = []
-    monkeypatch.setattr(type(svc), "trained_concepts", lambda self: [("heels", "Heels")])
+    monkeypatch.setattr(type(svc), "trained_concepts", lambda self, vr=None: [("heels", "Heels")])
     monkeypatch.setattr(type(svc), "sense_concepts", lambda self, sense=None: [])
     monkeypatch.setattr(type(svc), "_hl_concept_sig", lambda self, slug: "sig1")
     monkeypatch.setattr(type(svc), "concept_scene_scores", lambda self, slug: calls.append(slug) or scores)
@@ -186,7 +186,7 @@ def test_worked_out_pivots_are_kept_on_disk_for_the_next_start(svc, monkeypatch,
     import peaks.web.service as svc_mod
 
     _index(svc, monkeypatch)
-    monkeypatch.setattr(type(svc), "trained_concepts", lambda self: [("heels", "Heels")])
+    monkeypatch.setattr(type(svc), "trained_concepts", lambda self, vr=None: [("heels", "Heels")])
     monkeypatch.setattr(type(svc), "sense_concepts", lambda self, sense=None: [])
     monkeypatch.setattr(type(svc), "_hl_concept_sig", lambda self, slug: "sig1")
     monkeypatch.setattr(type(svc), "concept_scene_scores", lambda self, slug: {"1": 0.95, "2": 0.9})

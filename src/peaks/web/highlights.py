@@ -50,9 +50,9 @@ class HighlightsMixin:
         want = tuple(t for t in (tiers or "").split(",") if t in POOL_TIERS)
         return want or POOL_TIERS
 
-    def _hl_pool_rows(self, tiers: str | None) -> list[dict]:
+    def _hl_pool_rows(self, tiers: str | None, vr: bool = False) -> list[dict]:
         want = self._hl_tiers(tiers)
-        return [r for r in self._catalogue_all() if r.get("tier") in want and not r.get("vr")]
+        return [r for r in self._catalogue_all() if r.get("tier") in want and bool(r.get("vr")) == vr]
 
     def _hl_items(self, rows: list[dict], starts: dict | None = None) -> list[dict]:
         """Rows as the player wants them: the catalogue row, its stream, its best
@@ -232,7 +232,7 @@ class HighlightsMixin:
 
     def _hl_concepts(self) -> list[tuple[str, str]]:
         try:
-            return list(self.trained_concepts()) + \
+            return list(self.trained_concepts(vr=False)) + \
                 [(c["slug"], c["name"]) for c in self.sense_concepts("motion") if c.get("trained")]
         except Exception:  # noqa: BLE001
             return []
@@ -265,6 +265,7 @@ class HighlightsMixin:
             done = {"concepts": 0, "body": 0}
             try:
                 if self._hl_loaded(self._model_name()) is not None:
+                    self.concepts_split()                # VR marks to their own side, then
                     self.concepts_relearn()              # those taught before they could see colour
                 for m in (self._model_name(), self._clip_name_safe()):   # the quick search, before the rest
                     if m and self._hl_loaded(m) is not None and self._hl_sketch(m, build=False) is None:

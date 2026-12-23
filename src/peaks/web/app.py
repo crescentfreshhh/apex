@@ -1154,9 +1154,10 @@ def create_app(cfg=None):
                 return search_sound(what, top_k=top_k, enrich=enrich)
             raise HTTPException(404, f"no motion concept called “{what}” — save one in Lab → Motion")
         # one of your trained concepts, by name: search with what Peaks learned from you
-        slug = next((s for s, nm in service.trained_concepts() if nm.strip().lower() == q.strip().lower()), None)
-        if slug:
-            hits = service.concept_search(slug, top_k=top_k, per_scene=per_scene if per_scene > 0 else None)
+        slugs = [s for s, nm in service.trained_concepts() if nm.strip().lower() == q.strip().lower()]
+        if slugs:                                  # (flat and VR scenes both, when it's taught for both)
+            hits = [h for s in slugs for h in service.concept_search(s, top_k=top_k, per_scene=per_scene if per_scene > 0 else None)]
+            hits = sorted(hits, key=lambda h: -h.score)[:top_k]
             out = _search_payload(service, hits, enrich=enrich)
             out["concept"] = q.strip()
             return out
@@ -2848,7 +2849,7 @@ def create_app(cfg=None):
     @app.post("/api/concepts")
     def concepts_create(body: dict = Body(...)):
         try:
-            return service.concept_create(str(body.get("name") or ""))
+            return service.concept_create(str(body.get("name") or ""), vr=bool(body.get("vr")))
         except ValueError as exc:
             raise HTTPException(400, str(exc))
 
@@ -2860,8 +2861,8 @@ def create_app(cfg=None):
             raise HTTPException(404, str(exc))
 
     @app.get("/api/concepts-random")
-    def concepts_random(n: int = 24):
-        return service.concept_random_frames(max(1, min(n, 96)))
+    def concepts_random(n: int = 24, vr: bool = False):
+        return service.concept_random_frames(max(1, min(n, 96)), vr=vr)
 
     @app.post("/api/concepts-mark")
     def concepts_mark(body: dict = Body(...)):
@@ -2871,50 +2872,60 @@ def create_app(cfg=None):
         if not isinstance(items, list) or not items:
             raise HTTPException(400, "pick at least one frame")
         try:
-            return service.concept_label_many(str(body.get("name") or ""), items)
+            return service.concept_label_many(str(body.get("name") or ""), items, vr=bool(body.get("vr")))
         except (ValueError, KeyError) as exc:
             raise HTTPException(400, str(exc))
 
-    # Discover: groups of look-alike frames to name (peaks.web.cxgroups)
+    # Discover: groups of look-alike frames to name (peaks.web.cxgroups). `bank`: "" flat scenes, "vr" VR
+    def _bank(v) -> str:
+        try:
+            return service._cg_bank(v)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
     @app.get("/api/concept-groups")
-    def concept_groups(n: int = Query(24, ge=6, le=96)):
-        out = service.concept_groups(n)
+    def concept_groups(n: int = Query(24, ge=6, le=96), bank: str = ""):
+        out = service.concept_groups(n, bank=_bank(bank))
         job = next((j for j in jobs.list() if j.kind == "cxgroups"), None)
         out["job"] = None if job is None else {"status": job.status, "stage": (job.progress or {}).get("stage"),
-                                               "error": job.error, "started": job.started}
+                                               "error": job.error, "started": job.started,
+                                               "bank": (job.args or {}).get("bank", "")}
         return out
 
     @app.post("/api/concept-groups/find")
-    def concept_groups_find():
+    def concept_groups_find(body: dict = Body(default={})):
+        bank = _bank(body.get("bank"))
+
         def busy():
             k = next((k for k in LIBRARY_WORK if jobs.running(k)), None)
             return JOB_LABELS.get(k, k) if k else None
 
         try:
-            return jobs.start("cxgroups", lambda j: service.run_concept_groups(j, wait_on=busy)).as_dict(log_tail=1)
+            return jobs.start("cxgroups", lambda j: service.run_concept_groups(j, wait_on=busy, bank=bank), args={"bank": bank}).as_dict(log_tail=1)
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))
 
     @app.post("/api/concept-groups/{act}")
     def concept_groups_act(act: str, body: dict = Body(default={})):
-        """name {id, name, no: [[key, t]], n} · round {slug, items} · later {id} · blacklist {id} · unskip · undo"""
+        """name {id, name, no: [[key, t]], n} · round {slug, items} · later {id} · blacklist {id} · unskip · undo, all with `bank`"""
+        bank = _bank(body.get("bank"))
         try:
             if act == "name":
                 return service.concept_group_name(str(body.get("id")), str(body.get("name") or ""),
-                                                  no=body.get("no") or [], n=max(6, min(int(body.get("n") or 24), 96)))
+                                                  no=body.get("no") or [], n=max(6, min(int(body.get("n") or 24), 96)), bank=bank)
             if act == "round":
                 items = body.get("items")
                 if not isinstance(items, list) or not items:
                     raise ValueError("no frames to mark")
-                return service.concept_group_round(str(body.get("slug")), items)
+                return service.concept_group_round(str(body.get("slug")), items, bank=bank)
             if act == "later":
-                return service.concept_group_later(str(body.get("id")))
+                return service.concept_group_later(str(body.get("id")), bank=bank)
             if act == "blacklist":
-                return service.concept_group_blacklist(str(body.get("id")))
+                return service.concept_group_blacklist(str(body.get("id")), bank=bank)
             if act == "unskip":
-                return service.concept_group_unskip()
+                return service.concept_group_unskip(bank=bank)
             if act == "undo":
-                return service.concept_group_undo()
+                return service.concept_group_undo(bank=bank)
         except LookupError as exc:
             raise HTTPException(404, str(exc))
         except (TypeError, ValueError) as exc:

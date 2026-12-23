@@ -394,9 +394,11 @@ class ZoomMixin:
         level = self._zoom_hold_level()
         concepts = []
         try:
+            vr = str(sid) in self._cx_vr_scenes()
             for slug, _ in self.trained_concepts():
                 w, b = self._cx_probe(slug)
-                concepts.append((slug, 1.0 / (1.0 + np.exp(-(vecs @ w + b)))))
+                own = self._cx_is_vr(slug) == vr            # the other side's says nothing either way
+                concepts.append((slug, 1.0 / (1.0 + np.exp(-(vecs @ w + b))) if own else np.full(len(vecs), 0.5)))
         except Exception:  # noqa: BLE001
             concepts = []
         curve = None
