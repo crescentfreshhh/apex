@@ -5915,7 +5915,13 @@ const cgSaveText = () => `Save ${cg.d.group.items.length - cg.no.size} as yes${c
 const cgOpen = () => $("#lab")?.classList.contains("active") && labCur === "concepts";
 const cgPost = (act, body = {}) => api(`/api/concept-groups/${act}`, { method: "POST",
   headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, bank: cgBank() }) });
-const cgBank = () => (cxVr ? "vr" : "");
+let cgLove = (() => { try { return localStorage.getItem("peaks.cgLove") === "1"; } catch { return false; } })();
+const cgBank = () => (cgLove ? "love" : "") + (cxVr ? "vr" : "");
+function cgFrom(love) {
+  if (love === cgLove || cg.busy) return;
+  cgLove = love; try { localStorage.setItem("peaks.cgLove", love ? "1" : "0"); } catch { /* private window */ }
+  cg.d = null; cg.round = null; cg.no.clear(); cg.name = ""; cgLoad();
+}
 async function cgLoad() {
   clearTimeout(cg.timer);
   if (!cg.d) $("#cg").innerHTML = '<p class="dim">Loading…</p>';
@@ -5940,7 +5946,7 @@ const cgCell = (x, i, cls) => `<button type="button" class="cx-cell cg-cell ${cl
 function cgRender() {
   const box = $("#cg"), d = cg.d, g = d?.group; if (!box || !d) return;
   const any = d.job?.status === "running", run = any && (d.job.bank || "") === cgBank(), typing = document.activeElement?.id === "cg-name";
-  const find = `<button class="btn sm ${d.at || any ? "ghost" : "pri"}" data-cg-find ${any ? "disabled" : ""}>${run ? "Working…" : any ? `Busy with ${cxVr ? "flat" : "VR"} scenes…` : d.at ? "Look again" : "Find patterns"}</button>`;
+  const find = `<button class="btn sm ${d.at || any ? "ghost" : "pri"}" data-cg-find ${any ? "disabled" : ""}>${run ? "Working…" : any ? "Busy with another list…" : d.at ? "Look again" : "Find patterns"}</button>`;
   const undo = d.undo ? `<button class="btn sm ghost" data-cg-undo>Undo ${esc(d.undo)}</button>` : "";
   if (cg.round) {
     const r = cg.round;
@@ -5952,16 +5958,19 @@ function cgRender() {
     cgFit();
     return;
   }
+  const why = !run && d.job?.status === "error" && (d.job.bank || "") === cgBank() ? String(d.job.error || "").replace(/^\w+Error: /, "") : "";
   const head = `<div class="cx-teach-h"><h3>Discover</h3>
+      <span class="seg cg-from" title="Where the patterns come from"><button data-cg-from="0" class="${cgLove ? "" : "on"}" aria-pressed="${!cgLove}">All patterns</button><button data-cg-from="1" class="${cgLove ? "on" : ""}" aria-pressed="${cgLove}">What I love</button></span>
       <span class="faint small">${run ? esc(d.job.stage || "starting") + "…" : d.at ? `${plural(d.left, "pattern")} to look at` : ""}</span>
       <span class="grow"></span>${undo}${d.skipped && !run ? `<button class="btn sm ghost" data-cg-unskip title="The old Skip button hid these for good">Bring back ${d.skipped} skipped</button>` : ""}${find}</div>`;
   if (!g) {
-    box.innerHTML = head + `<p class="cap">${d.at ? "That's all of them. Look again after you've added scenes, and new patterns will show up here."
+    box.innerHTML = head + `<p class="cap">${why ? esc(why) + "." : cgLove ? (d.at ? "Nothing else stands out in your Légendaires that your concepts don't already cover. Look again after you've graded more."
+      : `Peaks looks for what shows up more in your ${cxVr ? "VR " : ""}Légendaires and saved moments than in the rest of your graded scenes, and you say what it is.`) : d.at ? "That's all of them. Look again after you've added scenes, and new patterns will show up here."
       : `Peaks looks through your Légendaire and Exceptionnelle ${cxVr ? "VR " : ""}scenes for frames that look alike, and you say what they are.`}</p>`;
     return;
   }
   box.innerHTML = head + `<div class="cg-ask"><b>What do these have in common?</b>
-      <span class="faint small">Seen in ${plural(g.scenes, "scene")}${g.why ? ` · ${esc(g.why)}` : ""}${g.again ? " · you passed on this one before" : ""}. Click any that don't belong.</span></div>
+      <span class="faint small">${g.share ? `In about <b class="cg-share">${cxPc(g.share[0])}%</b> of your Légendaires, ${cxPc(g.share[1])}% of the rest` : `Seen in ${plural(g.scenes, "scene")}`}${g.why ? ` · ${esc(g.why)}` : ""}${g.again ? " · you passed on this one before" : ""}. Click any that don't belong.</span></div>
     <div class="cg-grid">${g.items.map((x, i) => cgCell(x, i, cg.no.has(i) ? "no" : "")).join("")}</div>
     <div class="row cg-bar"><input id="cg-name" list="cg-names" value="${esc(cg.name)}" maxlength="60" placeholder="Name it: a new concept, or one you have" />
       <datalist id="cg-names">${cxVisual().map((c) => `<option value="${esc(c.name)}">`).join("")}</datalist>
@@ -6019,6 +6028,7 @@ $("#cg")?.addEventListener("click", (e) => {
     return;
   }
   if (on("[data-cg-sug]")) { cg.name = on("[data-cg-sug]").dataset.cgSug; cgRender(); $("#cg-name").focus(); return; }
+  if (on("[data-cg-from]")) return cgFrom(on("[data-cg-from]").dataset.cgFrom === "1");
   if (on("[data-cg-save]")) return cgSave();
   if (on("[data-cg-round]")) return cgRound();
   if (on("[data-cg-later]")) { cg.round = null; return cgRender(); }

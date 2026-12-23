@@ -2033,3 +2033,4 @@ body.cxl-on .cxl { display: block; position: relative; height: 90px; padding-top
   .cxl-r { grid-template-columns: 220px minmax(0, 1fr); gap: 14px; height: 24px; } .cxl-t { height: 15px; border-radius: 8px; } .cxl-ph { left: 234px; } .cxl-none { padding-left: 234px; line-height: 24px; }
   .cxm { width: 640px; padding: 20px; font-size: 18px; } .cxm-cap { font-size: 16px; } .cxm .btn, .cxm input { font-size: 17px; height: 42px; } .cxm-ans .btn { height: 54px; } .cxm-pic button { width: 56px; height: 72px; }
 }
+.cg-share { color: var(--fg); }

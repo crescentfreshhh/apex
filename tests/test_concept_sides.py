@@ -274,3 +274,88 @@ def test_a_mark_from_the_player_lands_on_the_frame_and_side_and_undo_restores(sv
     assert say("nope", name="x", t=0, label=1).status_code == 404 and say("v3", name=" ", t=0, label=1).status_code == 400
     assert say("v3", name="x", t=0, label=5).status_code == 400 and [x["slug"] for x in svc.concepts()] == ["close-up"]
     assert len(c.get("/api/scene/v3/concepts").json()["times"]) == F
+
+
+# --- What I love -----------------------------------------------------------------------------
+
+@pytest.fixture
+def lovers(tmp_path, monkeypatch):
+    """60 Légendaires and 160 others. Every scene has looks 0–2; look 3 is in 60% of the
+    Légendaires and 10% of the rest; look 4 in half of both."""
+    import peaks.web.service as svc_mod
+    from peaks.config import Config
+    from peaks.search import SearchIndex
+
+    rng = np.random.default_rng(3)
+    best = {str(i) for i in range(60)}
+    sc = {str(i): _sc(LEG if i < 60 else (20, 0) if i % 5 == 0 else EXC, [(f"p{i}", f"N{i}")], studio=f"S{i % 19}") for i in range(220)}
+    has = {s: [0, 1, 2, 3 if rng.random() < (0.6 if s in best else 0.1) else 0, 4 if rng.random() < 0.5 else 1] for s in sc}
+    stash = FakeStash(sc)
+    cfg = Config()
+    cfg.embedding.cache_dir, cfg.modeling.dir = str(tmp_path / "cache"), str(tmp_path / "models")
+    monkeypatch.setattr(svc_mod.Service, "client", lambda self: stash)
+    monkeypatch.setattr(svc_mod.Service, "_meta_client", lambda self: stash)
+    s = svc_mod.Service(cfg)
+    look = rng.standard_normal((6, D)) * 1.5
+    s.has = has
+    m = np.concatenate([look[np.repeat(has[x], 6)] + 0.45 * rng.standard_normal((30, D)) for x in sc])
+    idx = SearchIndex(None, "m")
+    idx.matrix, idx.times = (m / np.linalg.norm(m, axis=1, keepdims=True)).astype(np.float32), np.tile(np.arange(30, dtype=np.float32) * 8.0, len(sc))
+    idx.keys, idx.scene_ids = [f"k{x}" for x in sc for _ in range(30)], [x for x in sc for _ in range(30)]
+    idx._key_rows = {f"k{x}": (i * 30, (i + 1) * 30) for i, x in enumerate(sc)}
+    idx.key_meta = {f"k{x}": {"scene_id": x} for x in sc}
+    s._index = {s._model_name(): idx}
+    monkeypatch.setattr(svc_mod.Service, "index", lambda self, model=None: idx)
+    monkeypatch.setattr(svc_mod.Service, "has_clip_index", lambda self: False)
+    monkeypatch.setattr(svc_mod.Service, "_saved_markers", lambda self, profile: [])
+    monkeypatch.setattr("peaks.web.cxgroups.FRAMES_PER_GROUP", 24)
+    return s
+
+
+def _shows(svc, x):
+    return svc.has[x["scene_id"]][int(x["t"] // 8) // 6]
+
+
+def test_what_i_love_finds_what_sets_the_legendaires_apart(lovers):
+    svc = lovers
+    svc.run_concept_groups(bank="love")
+    d = svc.concept_groups(bank="love")
+    g = d["group"]
+    assert {_shows(svc, x) for x in g["items"]} == {3} and all(int(x["scene_id"]) < 60 for x in g["items"])
+    assert 0.4 < g["share"][0] < 0.85 and g["share"][1] < 0.2
+    assert d["left"] == 1                                                # and nothing that's just as common elsewhere
+    assert svc.concept_groups()["at"] is None and not svc._cg_path().exists()
+
+    out = svc.concept_group_name(g["id"], "The one", bank="love")
+    svc.concept_group_round(out["slug"], [{**x, "label": int(_shows(svc, x) == 3)} for x in out["round"]], bank="love")
+    assert out["slug"] == "the-one" and svc.run_concept_groups(bank="love")["groups"] == 0
+    left = svc.run_concept_groups()["groups"]                            # named here: gone from the other list too
+    seen = [_shows(svc, x) for f in svc._cg_state()["groups"] for x in svc._cg_frames(f["items"][:5])]
+    assert left and 3 not in seen
+
+
+def test_nothing_stands_out_when_the_legendaires_are_like_the_rest(lovers):
+    svc, rng = lovers, np.random.default_rng(9)
+    idx = svc._index[svc._model_name()]
+    order = rng.permutation(220)                                         # the same scenes, graded at random
+    idx.matrix = np.concatenate([idx.matrix[i * 30:(i + 1) * 30] for i in order])
+    svc.run_concept_groups(bank="love")
+    assert svc.concept_groups(bank="love")["group"] is None
+
+
+def test_too_few_legendaires_says_so(lovers, monkeypatch):
+    monkeypatch.setattr("peaks.web.cxgroups.LOVE_MIN", 61)
+    with pytest.raises(RuntimeError, match="needs 61 Légendaires that Peaks has looked at, and you have 60"):
+        lovers.run_concept_groups(bank="love")
+    with pytest.raises(RuntimeError, match="VR Légendaires .* you have 0"):
+        lovers.run_concept_groups(bank="lovevr")
+
+
+def test_a_saved_moment_counts_without_its_whole_scene(lovers, monkeypatch):
+    rows = [(i, svc_has) for i, svc_has in lovers.has.items() if int(i) >= 60 and svc_has[4] == 4]
+    monkeypatch.setattr(type(lovers), "_saved_markers", lambda self, p: [{"scene_id": s, "seconds": 210.0} for s, _ in rows[:20]])
+    pool, near = lovers._cg_love_pool(lovers._index[lovers._model_name()], False)
+    assert len(near) == 20 and set(near) <= set(pool)
+    lovers.run_concept_groups(bank="love")
+    items = [x for g in lovers._cg_state("love")["groups"] for x in lovers._cg_frames(g["items"])]
+    assert all(int(x["scene_id"]) < 60 or abs(x["t"] - 210) <= 12 for x in items)

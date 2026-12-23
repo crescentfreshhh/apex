@@ -12,7 +12,12 @@ page only reads what it kept.
 
 Flat and VR scenes are looked through apart, each with its own list.
 
-State: state/concept_groups.json (and _vr) — the groups still to look at, what you named
+"What I love" starts from your Légendaires and the moments you saved, and keeps
+the patterns clearly more common there than in the rest of your graded scenes. To
+keep that honest, a pattern found in one half of the Légendaires is counted in
+the other half.
+
+State: state/concept_groups.json (and _vr, _love, _lovevr) — the groups still to look at, what you named
 or blacklisted (recognised by likeness, so it stays gone after a refresh), what
 you passed on for now (back of the line), and the last step for Undo.
 """
@@ -37,7 +42,11 @@ SAME = 0.85                # two groups this alike are the same pattern
 MOSTLY = 0.6               # "mostly" one performer / studio / the ends of scenes
 COMMON = 0.3               # …unless that performer or studio is this much of the pool anyway
 IDENTICAL = 0.97           # frames this alike across scenes are blanks and title cards, not a pattern
-BANKS = ("", "vr")          # flat scenes' patterns, VR scenes' patterns
+BANKS = ("", "vr", "love", "lovevr")     # patterns in flat scenes and in VR ones; the same, from what you love
+LOVE_MIN = 40              # "What I love" needs this many Légendaires, and as many others to compare with
+LOVE_REST = 1200           # …of which it reads at most this many
+LOVE_SURE, LOVE_MORE = 3.0, 1.3     # more common in your Légendaires beyond luck (standard errors), and by this much
+LOVE_NEAR = 12.0           # seconds around a moment you saved that count as it
 COVERED = 0.7              # this share already shows a concept you taught
 ENDS = 0.02                # first / last share of a scene
 WAIT_FOR = ("ingest", "embed", "fix", "warmup", "sync", "backup", "restore")
@@ -112,9 +121,14 @@ class ConceptGroupsMixin:
         if sk is None:
             raise RuntimeError("your library's frames changed while Peaks was reading them — try again")
         vr = bank.endswith("vr")
-        pool = {r["scene_id"]: r for r in self._hl_pool_rows(None, vr=vr)}
+        love = bank.startswith("love")
+        near: dict[str, list] = {}
+        if love:
+            pool, near = self._cg_love_pool(idx, vr)
+        else:
+            pool = {r["scene_id"]: r for r in self._hl_pool_rows(None, vr=vr)}
         rows, which, spans, sids = self._cg_sample(idx, sk, pool)
-        if len({int(w) for w in which}) < MIN_SCENES:
+        if not love and len({int(w) for w in which}) < MIN_SCENES:
             raise RuntimeError(f"this needs at least {MIN_SCENES} embedded Légendaire or Exceptionnelle {'VR' if vr else 'flat'} scenes")
         raw = _unit(sk.vecs[rows].astype(np.float32))
         mean = raw.mean(axis=0)
@@ -124,12 +138,16 @@ class ConceptGroupsMixin:
         stage("grouping look-alikes")
         from sklearn.cluster import MiniBatchKMeans
 
-        k = int(np.clip(len(X) // FRAMES_PER_GROUP, 2, GROUPS))
-        lab = MiniBatchKMeans(k, batch_size=4096, n_init=3, max_iter=60, random_state=0).fit_predict(X)
         t = idx.times[sk.rows[rows]].astype(np.float32)
         last = np.array([float(idx.times[b - 1]) for _, b, _ in spans], dtype=np.float32)[which]
         ends = (t < ENDS * last) | (t > (1 - ENDS) * last)
         rng = np.random.default_rng(0)
+        if love:
+            groups = self._cg_love(X, which, t, sids, pool, near)
+        else:
+            k = int(np.clip(len(X) // FRAMES_PER_GROUP, 2, GROUPS))
+            lab = MiniBatchKMeans(k, batch_size=4096, n_init=3, max_iter=60, random_state=0).fit_predict(X)
+            groups = [(np.flatnonzero(lab == g), None) for g in range(k)]
 
         def item(i):
             return [spans[which[i]][2], round(float(t[i]), 2), sids[which[i]]]
@@ -148,14 +166,15 @@ class ConceptGroupsMixin:
 
         state = self._cg_state(bank)
         with self._cg_lock():
-            gone = [np.asarray(s["centre"], np.float32) for s in state["seen"]]
+            # what you named or blacklisted on either list of this side
+            had = [s for b in BANKS if b.endswith("vr") == vr for s in self._cg_state(b)["seen"]]
+            gone = [np.asarray(s["centre"], np.float32) for s in had]
         gone = _unit(np.stack([g for g in gone if len(g) == len(mean)]) - mean) if any(
             len(g) == len(mean) for g in gone) else None
         stamp, found = format(int(time.time()), "x"), []
-        for g in range(k):
+        for g, (mem, share) in enumerate(groups):
             if stopped():
                 return {"groups": 0}
-            mem = np.flatnonzero(lab == g)
             if len(mem) < MIN_SCENES:
                 continue
             centre = _unit(X[mem].mean(axis=0))
@@ -167,9 +186,11 @@ class ConceptGroupsMixin:
             if len(best) < MIN_SCENES:
                 continue
             show = best[:SHOW]
-            near = np.argsort(-sim)[: len(mem) + 600]
+            inside = np.zeros(len(X), bool)
+            inside[mem] = True
+            close = np.argsort(-sim)[: len(mem) + 600]
             shown = {int(which[i]) for i in show}
-            outside = one_per_scene([i for i in near if lab[i] != g], ROUND_EDGE, shown)
+            outside = one_per_scene([i for i in close if not inside[i]], ROUND_EDGE, shown)
             fringe = one_per_scene(order[::-1], ROUND_EDGE, shown | {int(which[i]) for i in outside})
             far = one_per_scene(rng.permutation(np.flatnonzero(sim < np.median(sim)))[:200], ROUND_FAR * 3, shown)
             mix = [x for pair in zip(outside, fringe) for x in pair]
@@ -178,11 +199,13 @@ class ConceptGroupsMixin:
             found.append({"id": f"{stamp}-{g}", "scenes": len({int(w) for w in which[mem]}),
                           "items": [item(i) for i in best], "edge": [item(i) for i in mix], "far": [item(i) for i in far],
                           "centre": [round(float(x), 5) for x in raw[mem].mean(axis=0)], "why": why,
-                          "tight": float(sim[show].mean()), "names": []})
+                          "tight": float(sim[show].mean()), "names": [], "share": share})
             if job is not None and g % 20 == 0:
-                job.progress = {"stage": "grouping look-alikes", "done": g, "total": k}
+                job.progress = {"stage": "grouping look-alikes", "done": g, "total": len(groups)}
         stage("checking them against your concepts")
         self._cg_covered(found, vr)
+        if love:                                       # something new to put a name to
+            found = [f for f in found if not (f["why"] or "").startswith("looks like")]
         self._cg_names(found)
         with self._cg_lock():
             passed = state["later"][:]
@@ -190,7 +213,8 @@ class ConceptGroupsMixin:
             f["again"] = self._cg_is_seen(f["centre"], passed, mean)
         # new ones first, then those you passed on; the clearest patterns in the most
         # scenes first, the doubtful ones at the back
-        found.sort(key=lambda x: (x["again"], bool(x["why"]), -x["tight"] * np.log(x["scenes"])))
+        found.sort(key=lambda x: (x["again"], bool(x["why"]), -(x["share"][0] - x["share"][1]) if x["share"]
+                                  else -x["tight"] * np.log(x["scenes"])))
         with self._cg_lock():
             # named or blacklisted while this ran: still gone
             seen_now = state["seen"][:]
@@ -198,6 +222,72 @@ class ConceptGroupsMixin:
             state.update(groups=fresh, mean=[round(float(x), 5) for x in mean], at=time.time(), last=None)
             self._cg_save(bank)
         return {"groups": len(fresh), "frames": len(X), "scenes": len({int(w) for w in which})}
+
+    def _cg_love_pool(self, idx, vr: bool) -> tuple[dict, dict]:
+        """({scene id: row} of your Légendaires, the scenes you saved a moment in and the
+        other graded scenes; {scene id: [seconds]} of the saved moments)."""
+        near: dict[str, list] = {}
+        try:
+            for m in self._saved_markers(self.cfg.markers.tag_name):
+                near.setdefault(str(m.get("scene_id")), []).append(float(m.get("seconds") or 0.0))
+        except Exception:  # noqa: BLE001 — Stash can't say: the Légendaires alone
+            near = {}
+        rows = {str(x["scene_id"]): x for x in self._catalogue_all()
+                if bool(x.get("vr")) == vr and str(x["scene_id"]) in idx.sid_key}
+        best = [s for s, x in rows.items() if x.get("tier") == "legendaire"]
+        rest = [s for s, x in rows.items() if x.get("tier") in ("exceptionnelle", "merveilleuse", "rejected")]
+        kind = "VR " if vr else ""
+        if len(best) < LOVE_MIN:
+            raise RuntimeError(f"Not enough yet: this needs {LOVE_MIN} {kind}Légendaires that Peaks has looked at, and you have {len(best)}")
+        if len(rest) < LOVE_MIN:
+            raise RuntimeError(f"Not enough yet: this needs {LOVE_MIN} other graded {kind}scenes to compare your Légendaires with, and you have {len(rest)}")
+        rest = list(np.random.default_rng(0).permutation(rest)[:LOVE_REST])
+        return {s: rows[s] for s in dict.fromkeys([*best, *map(str, rest), *(s for s in near if s in rows)])}, near
+
+    @staticmethod
+    def _cg_love(X, which, t, sids, pool, near) -> list:
+        """[(the frames of a pattern among your favourites, [its share of your Légendaires,
+        its share of the rest])]: only patterns clearly more common in your Légendaires."""
+        from sklearn.cluster import MiniBatchKMeans
+
+        at = np.flatnonzero(np.r_[True, np.diff(which) != 0])       # the frames are in scene order: where each scene starts
+        scene = np.repeat(np.arange(len(at)), np.diff(np.r_[at, len(which)]))
+        ids = [str(sids[which[i]]) for i in at]
+        tier = [pool[s].get("tier") for s in ids]
+        best = np.array([x == "legendaire" for x in tier])
+        rest = np.array([x in ("exceptionnelle", "merveilleuse", "rejected") for x in tier])
+        fav = best[scene]                                           # their frames, and the ones by a moment you saved
+        for n, s in enumerate(ids):
+            if s in near and not best[n]:
+                i = np.flatnonzero(scene == n)
+                fav[i[np.abs(t[i][:, None] - np.asarray(near[s])[None]).min(axis=1) <= LOVE_NEAR]] = True
+        half = np.random.default_rng(1).permutation(len(ids)) % 2
+        kept: list = []
+        for h in (0, 1):
+            mine = np.flatnonzero(fav & (half[scene] == h))
+            other = best & (half != h)
+            k = int(np.clip(len(mine) // FRAMES_PER_GROUP, 2, GROUPS // 2))
+            if len(mine) < k or not other.any():
+                continue
+            km = MiniBatchKMeans(k, batch_size=4096, n_init=3, max_iter=60, random_state=0).fit(X[mine])
+            for g in range(k):
+                m = mine[km.labels_ == g]
+                if not len(m):
+                    continue
+                c = _unit(X[m].mean(axis=0))
+                sim = X @ c
+                edge = float(np.quantile(sim[m], 0.25))
+                has = np.maximum.reduceat(sim, at) >= edge
+                a, b, na, nb = has[other].mean(), has[rest].mean(), other.sum(), rest.sum()
+                al = (has[other].sum() + has[rest].sum()) / (na + nb)
+                sure = (a - b) / max(1e-9, np.sqrt(al * (1 - al) * (1 / na + 1 / nb)))
+                if sure >= LOVE_SURE and a >= LOVE_MORE * b:
+                    kept.append((float(a - b), c, np.flatnonzero(fav & (sim >= edge)), [round(float(a), 3), round(float(b), 3)]))
+        out: list = []
+        for gain, c, mem, share in sorted(kept, key=lambda x: -x[0]):       # both halves find the same ones: once each
+            if not any(float(c @ o[0]) >= SAME for o in out):
+                out.append((c, mem, share))
+        return [(mem, share) for _, mem, share in out]
 
     @staticmethod
     def _cg_sample(idx, sk, pool):
@@ -306,7 +396,7 @@ class ConceptGroupsMixin:
             if st["groups"]:
                 g = st["groups"][0]
                 out["group"] = {"id": g["id"], "scenes": g["scenes"], "why": g["why"], "names": g["names"][:5],
-                                "again": bool(g.get("again")),
+                                "again": bool(g.get("again")), "share": g.get("share"),
                                 "items": self._cg_frames(self._cg_own(g["items"], bank)[:n])}
             return out
 
