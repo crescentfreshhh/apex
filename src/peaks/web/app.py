@@ -2893,7 +2893,7 @@ def create_app(cfg=None):
         except (ValueError, KeyError) as exc:
             raise HTTPException(400, str(exc))
 
-    # Discover: groups of look-alike frames to name (peaks.web.cxgroups). `bank`: "" flat scenes, "vr" VR, "love" / "lovevr" from your favourites
+    # Discover: groups of look-alike frames to name (peaks.web.cxgroups). `bank`: "" flat scenes, "vr" VR, "love" / "lovevr" from your Légendaires, "moments" / "momentsvr" from your moments
     def _bank(v) -> str:
         try:
             return service._cg_bank(v)

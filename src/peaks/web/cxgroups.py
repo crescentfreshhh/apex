@@ -12,12 +12,13 @@ page only reads what it kept.
 
 Flat and VR scenes are looked through apart, each with its own list.
 
-"What I love" starts from your Légendaires and the moments you saved, and keeps
-the patterns clearly more common there than in the rest of your graded scenes. To
-keep that honest, a pattern found in one half of the Légendaires is counted in
-the other half.
+"What I love" starts from your Légendaires and keeps the patterns clearly more
+common there than in the rest of your graded scenes. "My moments" starts from the
+moments you saved or gave a 👍, and compares each with the rest of its own scene:
+same performer, same studio, so what differs is the moment. To keep both honest,
+a pattern found in one half of the scenes is counted in the other half.
 
-State: state/concept_groups.json (and _vr, _love, _lovevr) — the groups still to look at, what you named
+State: state/concept_groups.json (and _vr, _love, _moments …) — the groups still to look at, what you named
 or blacklisted (recognised by likeness, so it stays gone after a refresh), what
 you passed on for now (back of the line), and the last step for Undo.
 """
@@ -42,11 +43,16 @@ SAME = 0.85                # two groups this alike are the same pattern
 MOSTLY = 0.6               # "mostly" one performer / studio / the ends of scenes
 COMMON = 0.3               # …unless that performer or studio is this much of the pool anyway
 IDENTICAL = 0.97           # frames this alike across scenes are blanks and title cards, not a pattern
-BANKS = ("", "vr", "love", "lovevr")     # patterns in flat scenes and in VR ones; the same, from what you love
+BANKS = ("", "vr", "love", "lovevr", "moments", "momentsvr")     # patterns in flat scenes and in VR ones; the same, from your Légendaires; from your moments
 LOVE_MIN = 40              # "What I love" needs this many Légendaires, and as many others to compare with
 LOVE_REST = 1200           # …of which it reads at most this many
 LOVE_SURE, LOVE_MORE = 3.0, 1.3     # more common in your Légendaires beyond luck (standard errors), and by this much
-LOVE_NEAR = 12.0           # seconds around a moment you saved that count as it
+MOMENTS_MIN, MOMENTS_IN = 40, 20    # "My moments" needs this many, in this many scenes
+MOMENT_SCENES = 6          # a pattern of your moments is in at least this many of them
+MOMENT_SAME = 4.0          # seconds: a save and a 👍 this close are one moment
+MOMENT_FRAME = 8.0         # …and the frame that stands for a moment is at most this far from it
+MOMENT_AWAY, MOMENT_REST = 30.0, 40    # its scene's other frames: this far from any moment, at most this many
+MOMENT_SIZES = (10, 30)    # looks for patterns of about this many moments
 COVERED = 0.7              # this share already shows a concept you taught
 ENDS = 0.02                # first / last share of a scene
 WAIT_FOR = ("ingest", "embed", "fix", "warmup", "sync", "backup", "restore")
@@ -121,16 +127,22 @@ class ConceptGroupsMixin:
         if sk is None:
             raise RuntimeError("your library's frames changed while Peaks was reading them — try again")
         vr = bank.endswith("vr")
-        love = bank.startswith("love")
-        near: dict[str, list] = {}
-        if love:
-            pool, near = self._cg_love_pool(idx, vr)
-        else:
-            pool = {r["scene_id"]: r for r in self._hl_pool_rows(None, vr=vr)}
+        love, moments = bank.startswith("love"), bank.startswith("moments")
+        mine = self._cg_moments_pool(idx, vr) if moments else None
+        pool = self._cg_love_pool(idx, vr) if love else {r["scene_id"]: r for r in self._hl_pool_rows(None, vr=vr)}
         rows, which, spans, sids = self._cg_sample(idx, sk, pool)
-        if not love and len({int(w) for w in which}) < MIN_SCENES:
+        if not love and not moments and len({int(w) for w in which}) < MIN_SCENES:
             raise RuntimeError(f"this needs at least {MIN_SCENES} embedded Légendaire or Exceptionnelle {'VR' if vr else 'flat'} scenes")
         raw = _unit(sk.vecs[rows].astype(np.float32))
+        at = sk.rows[rows]                             # the frames, as rows of the index
+        kind = np.zeros(len(at), np.int8)              # 0 the usual sample; else see _cg_moments
+        if moments:                                    # exact frames, which the sketch mostly skips, seen its way
+            pool = {**pool, **mine["pool"]}
+            starts = np.array([a for a, _, _ in spans])
+            order = np.argsort(starts)
+            which = np.concatenate([which, order[np.searchsorted(starts[order], mine["rows"], side="right") - 1]])
+            raw = np.concatenate([raw, *(_unit(idx.take(mine["rows"][i:i + 8192]) @ sk.proj) for i in range(0, len(mine["rows"]), 8192))])
+            at, kind = np.concatenate([at, mine["rows"]]), np.concatenate([kind, mine["kind"]])
         mean = raw.mean(axis=0)
         X = _unit(raw - mean)                          # what sets a frame apart, not what every frame shares
         if stopped():
@@ -138,12 +150,14 @@ class ConceptGroupsMixin:
         stage("grouping look-alikes")
         from sklearn.cluster import MiniBatchKMeans
 
-        t = idx.times[sk.rows[rows]].astype(np.float32)
+        t = idx.times[at].astype(np.float32)
         last = np.array([float(idx.times[b - 1]) for _, b, _ in spans], dtype=np.float32)[which]
         ends = (t < ENDS * last) | (t > (1 - ENDS) * last)
         rng = np.random.default_rng(0)
         if love:
-            groups = self._cg_love(X, which, t, sids, pool, near)
+            groups = self._cg_love(X, which, sids, pool)
+        elif moments:
+            groups = self._cg_moments(X, which, kind)
         else:
             k = int(np.clip(len(X) // FRAMES_PER_GROUP, 2, GROUPS))
             lab = MiniBatchKMeans(k, batch_size=4096, n_init=3, max_iter=60, random_state=0).fit_predict(X)
@@ -171,11 +185,12 @@ class ConceptGroupsMixin:
             gone = [np.asarray(s["centre"], np.float32) for s in had]
         gone = _unit(np.stack([g for g in gone if len(g) == len(mean)]) - mean) if any(
             len(g) == len(mean) for g in gone) else None
+        few = MOMENT_SCENES if moments else MIN_SCENES
         stamp, found = format(int(time.time()), "x"), []
         for g, (mem, share) in enumerate(groups):
             if stopped():
                 return {"groups": 0}
-            if len(mem) < MIN_SCENES:
+            if len(mem) < few:
                 continue
             centre = _unit(X[mem].mean(axis=0))
             if gone is not None and float((gone @ centre).max()) >= SAME:
@@ -183,7 +198,7 @@ class ConceptGroupsMixin:
             sim = X @ centre
             order = mem[np.argsort(-sim[mem])]
             best = one_per_scene(order, KEEP_FRAMES)
-            if len(best) < MIN_SCENES:
+            if len(best) < few:
                 continue
             show = best[:SHOW]
             inside = np.zeros(len(X), bool)
@@ -204,7 +219,7 @@ class ConceptGroupsMixin:
                 job.progress = {"stage": "grouping look-alikes", "done": g, "total": len(groups)}
         stage("checking them against your concepts")
         self._cg_covered(found, vr)
-        if love:                                       # something new to put a name to
+        if love or moments:                            # something new to put a name to
             found = [f for f in found if not (f["why"] or "").startswith("looks like")]
         self._cg_names(found)
         with self._cg_lock():
@@ -223,15 +238,8 @@ class ConceptGroupsMixin:
             self._cg_save(bank)
         return {"groups": len(fresh), "frames": len(X), "scenes": len({int(w) for w in which})}
 
-    def _cg_love_pool(self, idx, vr: bool) -> tuple[dict, dict]:
-        """({scene id: row} of your Légendaires, the scenes you saved a moment in and the
-        other graded scenes; {scene id: [seconds]} of the saved moments)."""
-        near: dict[str, list] = {}
-        try:
-            for m in self._saved_markers(self.cfg.markers.tag_name):
-                near.setdefault(str(m.get("scene_id")), []).append(float(m.get("seconds") or 0.0))
-        except Exception:  # noqa: BLE001 — Stash can't say: the Légendaires alone
-            near = {}
+    def _cg_love_pool(self, idx, vr: bool) -> dict:
+        """{scene id: row} of your Légendaires and the other graded scenes."""
         rows = {str(x["scene_id"]): x for x in self._catalogue_all()
                 if bool(x.get("vr")) == vr and str(x["scene_id"]) in idx.sid_key}
         best = [s for s, x in rows.items() if x.get("tier") == "legendaire"]
@@ -241,12 +249,139 @@ class ConceptGroupsMixin:
             raise RuntimeError(f"Not enough yet: this needs {LOVE_MIN} {kind}Légendaires that Peaks has looked at, and you have {len(best)}")
         if len(rest) < LOVE_MIN:
             raise RuntimeError(f"Not enough yet: this needs {LOVE_MIN} other graded {kind}scenes to compare your Légendaires with, and you have {len(rest)}")
-        rest = list(np.random.default_rng(0).permutation(rest)[:LOVE_REST])
-        return {s: rows[s] for s in dict.fromkeys([*best, *map(str, rest), *(s for s in near if s in rows)])}, near
+        rest = np.random.default_rng(0).permutation(rest)[:LOVE_REST]
+        return {s: rows[s] for s in [*best, *map(str, rest)]}
+
+    def _cg_moments_pool(self, idx, vr: bool) -> dict:
+        """The frames of the moments you saved or gave a 👍 (kind 1), other frames of the
+        same scenes (2) and the moments you gave a 👎 (3), as rows of the index; and those
+        scenes' catalogue rows. Lingering on a moment isn't an answer: not counted."""
+        profile = self.cfg.markers.tag_name
+        rows = {str(x["scene_id"]): x for x in self._catalogue_all()
+                if bool(x.get("vr")) == vr and str(x["scene_id"]) in idx.sid_key}
+        liked: dict[str, list] = {}
+        down: dict[str, list] = {}
+        try:
+            for m in self._saved_markers(profile):
+                liked.setdefault(str(m.get("scene_id")), []).append(float(m.get("seconds") or 0.0))
+        except Exception:  # noqa: BLE001 — Stash can't say: your 👍s alone
+            pass
+        for lab in self._label_store().for_profile(profile):
+            if lab.source == "explicit" and lab.key in idx.key_meta:
+                sid = str(idx.key_meta[lab.key].get("scene_id"))
+                (liked if lab.label == 1 else down).setdefault(sid, []).append(float(lab.time))
+
+        def frames(sid, when) -> list:
+            """The frame nearest each moment; ones close together count once."""
+            a, b = idx._key_rows[idx.sid_key[sid]]
+            out, last = [], None
+            for w in sorted(when):
+                if b <= a or (last is not None and w - last <= MOMENT_SAME):
+                    continue
+                k = int(np.argmin(np.abs(idx.times[a:b] - w)))
+                if abs(float(idx.times[a + k]) - w) <= MOMENT_FRAME:
+                    last = w
+                    if a + k not in out:
+                        out.append(a + k)
+            return out
+
+        got = {s: f for s, w in liked.items() if s in rows and (f := frames(s, w))}
+        n = sum(len(f) for f in got.values())
+        if n < MOMENTS_MIN or len(got) < MOMENTS_IN:
+            what = "VR " if vr else ""
+            raise RuntimeError(f"Not enough yet: this needs {MOMENTS_MIN} saved or liked moments in {MOMENTS_IN} {what}scenes that Peaks has "
+                               f"looked at, and you have {n} in {len(got)}")
+        at, kind = [], []
+        for s, f in got.items():
+            a, b = idx._key_rows[idx.sid_key[s]]
+            tt = idx.times[a:b]
+            away = np.flatnonzero(np.abs(tt[:, None] - np.asarray(liked[s], np.float32)[None]).min(axis=1) >= MOMENT_AWAY)
+            if len(away) > MOMENT_REST:
+                away = away[np.linspace(0, len(away) - 1, MOMENT_REST).round().astype(int)]
+            at += f + [a + int(i) for i in away]
+            kind += [1] * len(f) + [2] * len(away)
+        for s, w in down.items():
+            f = [i for i in frames(s, w) if i not in got.get(s, ())] if s in rows else []
+            at += f
+            kind += [3] * len(f)
+        return {"rows": np.asarray(at, np.int64), "kind": np.asarray(kind, np.int8),
+                "pool": {s: rows[s] for s in {*got, *(s for s in down if s in rows)}}}
 
     @staticmethod
-    def _cg_love(X, which, t, sids, pool, near) -> list:
-        """[(the frames of a pattern among your favourites, [its share of your Légendaires,
+    def _cg_moments(X, which, kind) -> list:
+        """[(the moments that show a pattern, [its share of your moments, its share of
+        the rest of those scenes])]: only what's clearly more common at your moments,
+        scene by scene, and not just as common where you gave a 👎."""
+        from sklearn.cluster import MiniBatchKMeans
+
+        def per_scene(hit, k):
+            """{scene: the share of its frames of this kind that show it}"""
+            i = np.flatnonzero(kind == k)
+            s, inv = np.unique(which[i], return_inverse=True)
+            return s, np.bincount(inv, hit[i], len(s)) / np.maximum(1, np.bincount(inv, minlength=len(s)))
+
+        fav = kind == 1
+        scenes = np.unique(which[fav])
+        half = np.zeros(int(which.max()) + 1, int)
+        half[scenes] = np.random.default_rng(1).permutation(len(scenes)) % 2
+        kept: list = []
+        for h in (0, 1):
+            mine = np.flatnonzero(fav & (half[which] == h))
+            for size in MOMENT_SIZES:
+                k = int(np.clip(len(mine) // size, 2, GROUPS // 2))
+                lab = MiniBatchKMeans(k, batch_size=4096, n_init=5, max_iter=60, random_state=0).fit_predict(X[mine])
+                for g in range(k):
+                    m = mine[lab == g]
+                    if len(np.unique(which[m])) < 3:
+                        continue
+                    here = half[which] == h
+                    best = None
+                    # as grouped, then without the half that fits least; each with many places to
+                    # end it. What tells moments from the rest best wins, in the half it was found in
+                    for _ in range(2):
+                        whole = X[m].sum(axis=0)
+                        c = _unit(whole)
+                        # its own moments are judged against the others in it: a new one can't do better
+                        own = (_unit(whole - X[m]) * X[m]).sum(axis=1)
+                        fair = X @ c
+                        fair[m] = own
+                        for e in np.quantile(fair[mine], np.linspace(0.02, 0.98, 25)):
+                            won = float((fair[here & fav] >= e).mean() - (fair[here & (kind == 2)] >= e).mean())
+                            if best is None or won > best[0]:
+                                best = (won, c, e)
+                        m = m[own >= np.median(own)]
+                        if len(m) < 3:
+                            break
+                    _, c, edge = best
+                    edge = float(edge)
+                    sim = X @ c
+                    hit = (sim >= edge).astype(float)
+                    s1, a = per_scene(hit, 1)
+                    s2, b = per_scene(hit, 2)
+                    both = np.intersect1d(s1[half[s1] != h], s2)
+                    if len(both) < 3:
+                        continue
+                    a, b = a[np.searchsorted(s1, both)], b[np.searchsorted(s2, both)]
+                    gain, spread = a - b, float((a - b).std(ddof=1))
+                    share = [float(a.mean()), float(b.mean())]
+                    if gain.mean() < LOVE_SURE * max(spread, 1e-6) / np.sqrt(len(both)) or share[0] < LOVE_MORE * share[1]:
+                        continue
+                    if (gain > 0).sum() < 3:
+                        continue
+                    s3, d = per_scene(hit, 3)
+                    if len(s3) >= 10 and (share[0] < LOVE_MORE * d.mean() or share[0] - d.mean()
+                                          < 2 * np.sqrt(a.var(ddof=1) / len(a) + d.var(ddof=1) / len(d))):
+                        continue
+                    kept.append((float(gain.mean()), c, np.flatnonzero(fav & (hit > 0)), [round(x, 3) for x in share]))
+        out: list = []
+        for _, c, mem, share in sorted(kept, key=lambda x: -x[0]):       # one that's mostly the same moments as another adds nothing
+            if not any(float(c @ o[0]) >= SAME or np.isin(mem, o[1]).mean() > MOSTLY for o in out):
+                out.append((c, mem, share))
+        return [(mem, share) for _, mem, share in out]
+
+    @staticmethod
+    def _cg_love(X, which, sids, pool) -> list:
+        """[(the frames of a pattern among your Légendaires, [its share of your Légendaires,
         its share of the rest])]: only patterns clearly more common in your Légendaires."""
         from sklearn.cluster import MiniBatchKMeans
 
@@ -256,11 +391,7 @@ class ConceptGroupsMixin:
         tier = [pool[s].get("tier") for s in ids]
         best = np.array([x == "legendaire" for x in tier])
         rest = np.array([x in ("exceptionnelle", "merveilleuse", "rejected") for x in tier])
-        fav = best[scene]                                           # their frames, and the ones by a moment you saved
-        for n, s in enumerate(ids):
-            if s in near and not best[n]:
-                i = np.flatnonzero(scene == n)
-                fav[i[np.abs(t[i][:, None] - np.asarray(near[s])[None]).min(axis=1) <= LOVE_NEAR]] = True
+        fav = best[scene]
         half = np.random.default_rng(1).permutation(len(ids)) % 2
         kept: list = []
         for h in (0, 1):

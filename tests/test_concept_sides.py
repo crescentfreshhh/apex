@@ -351,11 +351,147 @@ def test_too_few_legendaires_says_so(lovers, monkeypatch):
         lovers.run_concept_groups(bank="lovevr")
 
 
-def test_a_saved_moment_counts_without_its_whole_scene(lovers, monkeypatch):
-    rows = [(i, svc_has) for i, svc_has in lovers.has.items() if int(i) >= 60 and svc_has[4] == 4]
-    monkeypatch.setattr(type(lovers), "_saved_markers", lambda self, p: [{"scene_id": s, "seconds": 210.0} for s, _ in rows[:20]])
-    pool, near = lovers._cg_love_pool(lovers._index[lovers._model_name()], False)
-    assert len(near) == 20 and set(near) <= set(pool)
+# --- My moments ------------------------------------------------------------------------------
+
+PER, SCENES = 60, 120
+
+
+@pytest.fixture
+def moments(tmp_path, monkeypatch):
+    """120 flat scenes (and 30 VR) of looks 0–3, look 0 in all of them; look 4 is a short
+    burst in each. `like(scene, t)`, `dislike` and `save` say what you did."""
+    import peaks.web.service as svc_mod
+    from peaks.config import Config
+    from peaks.labels import LabelStore
+    from peaks.search import SearchIndex
+
+    rng = np.random.default_rng(5)
+    sids = [str(i) for i in range(SCENES)] + [f"v{i}" for i in range(30)]
+    sc = {s: _sc(LEG if k % 4 == 0 else EXC, [(f"p{s}", f"N{s}")], studio=f"S{k % 19}", tags=["Virtual Reality"] if s[0] == "v" else []) for k, s in enumerate(sids)}
+    stash = FakeStash(sc)
+    cfg = Config()
+    cfg.embedding.cache_dir, cfg.modeling.dir, cfg.modeling.labels_path = str(tmp_path / "cache"), str(tmp_path / "models"), str(tmp_path / "labels.json")
+    monkeypatch.setattr(svc_mod.Service, "client", lambda self: stash)
+    monkeypatch.setattr(svc_mod.Service, "_meta_client", lambda self: stash)
+    s = svc_mod.Service(cfg)
+    look = rng.standard_normal((5, D)) * 1.5
+    s.look, s.burst = {}, {}
+    for x in sids:
+        s.look[x] = np.r_[np.zeros(20, int), np.repeat(rng.integers(1, 4, 4), 10)]
+        s.burst[x] = int(rng.integers(4, PER - 6))
+        s.look[x][s.burst[x]:s.burst[x] + 3] = 4
+    m = np.concatenate([look[s.look[x]] + 0.45 * rng.standard_normal((PER, D)) for x in sids])
+    idx = SearchIndex(None, "m")
+    idx.matrix, idx.times = (m / np.linalg.norm(m, axis=1, keepdims=True)).astype(np.float32), np.tile(np.arange(PER, dtype=np.float32) * 8.0, len(sids))
+    idx.keys, idx.scene_ids = [f"k{x}" for x in sids for _ in range(PER)], [x for x in sids for _ in range(PER)]
+    idx._key_rows = {f"k{x}": (i * PER, (i + 1) * PER) for i, x in enumerate(sids)}
+    idx.key_meta = {f"k{x}": {"scene_id": x} for x in sids}
+    s._index = {s._model_name(): idx}
+    s.saved = []
+    monkeypatch.setattr(svc_mod.Service, "index", lambda self, model=None: idx)
+    monkeypatch.setattr(svc_mod.Service, "has_clip_index", lambda self: False)
+    monkeypatch.setattr(svc_mod.Service, "_saved_markers", lambda self, profile: self.saved)
+
+    def mark(rows, label, source="explicit"):
+        with LabelStore.editing(cfg.modeling.labels_path) as st:
+            for x, t in rows:
+                st.add(f"k{x}", t, label, cfg.markers.tag_name, scene_id=x, source=source)
+
+    s.mark = mark
+    s.save = lambda rows: s.saved.extend({"scene_id": x, "seconds": t} for x, t in rows)
+    s.at_burst = lambda x: (s.burst[x] + 1) * 8.0
+    s.rng = rng
+    return s
+
+
+def _at(svc, x):
+    return int(svc.look[x["scene_id"]][int(x["t"] // 8)])
+
+
+def _anywhere(svc, sids):
+    return [(x, float(svc.rng.integers(0, PER)) * 8) for x in sids]
+
+
+def _suggested(svc, bank="moments"):
+    svc.run_concept_groups(bank=bank)
+    return svc._cg_state(bank)["groups"]
+
+
+def test_my_moments_finds_the_look_you_pick_out(moments):
+    svc = moments
+    svc.save([(str(i), svc.at_burst(str(i)) + 2.5) for i in range(0, 40)])             # half saved, half 👍
+    svc.mark([(str(i), svc.at_burst(str(i))) for i in range(40, 80)] + _anywhere(svc, map(str, range(80, 120))), 1)
+    groups = _suggested(svc)
+    first = svc._cg_frames(groups[0]["items"])
+    assert {_at(svc, x) for x in first[:24]} == {4} and len(first) >= 40          # the ones shown
+    assert all(x["scene_id"] in {str(i) for i in range(120)} for x in first)
+    assert np.mean([_at(svc, x) == 4 for x in first]) > 0.8
+    assert groups[0]["share"][0] > 0.4 and groups[0]["share"][1] < 0.1
+    said = [{(x[0], x[1]) for x in g["items"]} for g in groups]           # no batch that mostly repeats another
+    assert all(len(b & a) <= 0.6 * len(b) for i, a in enumerate(said) for b in said[i + 1:])
+    assert {_at(svc, x) for g in groups for x in svc._cg_frames(g["items"][:10])} == {4}      # look 0 is all over those scenes: not about the moments
+
+    out = svc.concept_group_name(groups[0]["id"], "The one", bank="moments")
+    assert len(out["round"]) == 12 and not {x["scene_id"] for x in out["round"]} & {x["scene_id"] for x in first[:24]}
+    svc.concept_group_round(out["slug"], [{**x, "label": int(_at(svc, x) == 4)} for x in out["round"]], bank="moments")
+    assert _suggested(svc) == []                                          # named: it doesn't come back
+
+
+def test_moments_all_over_the_place_suggest_nothing(moments):
+    for k in range(3):
+        moments.mark(_anywhere(moments, map(str, range(SCENES))), 1)
+        assert _suggested(moments) == []
+
+
+def test_a_look_you_dislike_as_often_is_left_out(moments):
+    svc = moments
+    svc.mark([(str(i), svc.at_burst(str(i))) for i in range(60)], 1)
+    assert _suggested(svc)
+    svc.mark([(str(i), svc.at_burst(str(i))) for i in range(60, 120)], 0)
+    assert _suggested(svc) == []
+
+
+def test_one_scene_cant_carry_a_pattern(moments):
+    svc = moments
+    svc.look["0"][:] = 4
+    svc._index[svc._model_name()].matrix[:PER] = svc._index[svc._model_name()].matrix[PER + svc.burst["1"] + 1]
+    svc.mark([("0", i * 8.0) for i in range(30)] + _anywhere(svc, map(str, range(1, 40))), 1)
+    assert not [g for g in _suggested(svc) if _at(svc, svc._cg_frames(g["items"])[0]) == 4]
+
+
+def test_what_counts_as_a_moment(moments):
+    svc, idx = moments, moments._index[moments._model_name()]
+    rows = [(str(i), 80.0 + 160 * k) for i in range(25) for k in range(2)]
+    svc.mark(rows, 1)
+    n = lambda: int((svc._cg_moments_pool(idx, False)["kind"] == 1).sum())
+    assert n() == 50
+    svc.save([(x, t + 3.5) for x, t in rows])                             # saved as well: the same moments
+    assert n() == 50
+    svc.mark([(str(i), 400.0) for i in range(25)], 1, source="engage")    # only lingered there
+    assert n() == 50
+    svc.save([("0", 5000.0), ("gone", 8.0)])                              # past the frames there are; a scene that's gone
+    assert n() == 50
+    p = svc._cg_moments_pool(idx, False)
+    rest = p["rows"][p["kind"] == 2]
+    assert len(rest) and all(abs(idx.times[r] - 80) >= 26 and abs(idx.times[r] - 240) >= 26 for r in rest)
+    type(svc)._saved_markers = lambda self, profile: (_ for _ in ()).throw(OSError("Stash is away"))
+    assert n() == 50                                                      # your 👍s alone
+
+
+def test_moments_keep_flat_and_vr_apart_and_say_when_there_are_too_few(moments):
+    svc = moments
+    svc.mark([(str(i), svc.at_burst(str(i))) for i in range(60)] + [(f"v{i}", svc.at_burst(f"v{i}")) for i in range(18)], 1)
+    with pytest.raises(RuntimeError, match="40 saved or liked moments in 20 VR scenes .* you have 18 in 18"):
+        svc.run_concept_groups(bank="momentsvr")
+    svc.mark([(f"v{i}", svc.at_burst(f"v{i}")) for i in range(18, 30)] + [(f"v{i}", 0.0) for i in range(30)], 1)
+    vr, flat = _suggested(svc, "momentsvr"), _suggested(svc)
+    assert vr and all(x[2][0] == "v" for g in vr for x in g["items"] + g["edge"] + g["far"])
+    assert flat and all(x[2][0] != "v" for g in flat for x in g["items"] + g["edge"] + g["far"])
+
+
+def test_what_i_love_no_longer_leans_on_saved_moments(lovers, monkeypatch):
     lovers.run_concept_groups(bank="love")
-    items = [x for g in lovers._cg_state("love")["groups"] for x in lovers._cg_frames(g["items"])]
-    assert all(int(x["scene_id"]) < 60 or abs(x["t"] - 210) <= 12 for x in items)
+    a = lovers._cg_state("love")["groups"][0]["items"]
+    monkeypatch.setattr(type(lovers), "_saved_markers", lambda self, p: pytest.fail("not asked"))
+    lovers.run_concept_groups(bank="love")
+    assert lovers._cg_state("love")["groups"][0]["items"] == a
