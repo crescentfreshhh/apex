@@ -2626,6 +2626,41 @@ def create_app(cfg=None):
         seen = [x for x in exclude.split(",") if x][:5000]
         return await _side("hl", 4, service.highlights_radio, seen, count=count, profile=profile)
 
+    # Recipes: a mix of concepts, played as a Highlights source (peaks.web.recipes)
+    @app.get("/api/recipes")
+    def recipes():
+        return service.recipes()
+
+    def _rcp(fn, *args, **kw):
+        try:
+            return fn(*args, **kw)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.get("/api/recipes/preview")
+    async def recipe_preview(request: Request):
+        q = request.query_params
+        w, n = ([x for x in (q.get(k) or "").split(",") if x] for k in ("with", "without"))
+        return await _side("hl", 4, _rcp, service.recipe_preview, w, n)
+
+    @app.get("/api/recipes/{rid}/play")
+    async def recipe_play(rid: str, seed: int | None = None):
+        return await _side("hl", 4, _rcp, service.recipe_play, rid, seed=seed)
+
+    @app.post("/api/recipes")
+    def recipe_save(body: dict = Body(...)):
+        """{name, with: [concept ids], without: […], id?}: a new recipe, or the one with that id."""
+        lists = [body.get(k) or [] for k in ("with", "without")]
+        if not all(isinstance(x, list) for x in lists):
+            raise HTTPException(400, "with and without are lists of concepts")
+        return _rcp(service.recipe_save, str(body.get("name") or ""), *lists, rid=body.get("id") or None)
+
+    @app.delete("/api/recipes/{rid}")
+    def recipe_delete(rid: str):
+        return _rcp(service.recipe_delete, rid)
+
     @app.get("/api/highlights/items")
     async def highlights_items(ids: str):
         """The next batch of a Highlights list's scenes, with their details."""
@@ -4477,7 +4512,7 @@ import re as _re
 # telemetry writes that still matter to the scheduler (the pause, the folder watch,
 # the seedbox jobs, stopping a job)
 _WAKES = ("/api/hold", "/api/watch", "/api/seedjob", "/api/jobs/")
-_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
+_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|recipes|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
                          r"seedjobs?|prefs/|labels$|memory/|criteria$|scene/[^/]+/criteria|performer/[^/]+/criteria|"
                          r"moments/(check|feedback)|pick/)")
 

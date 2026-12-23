@@ -471,6 +471,7 @@ class ConceptsMixin:
                         if (k, t) in checks:
                             self._cx_note_check(slug, k, t, to, None)
         self._cg_renamed(slug, old, name)
+        self._rcp_renamed(slug, name)
         if (done[0] or done[1]) and ((pos >= MIN_EACH and neg >= MIN_EACH) or (reg[slug].get("report") or {}).get("trained")):
             self.concept_train(slug)
         return {"slug": slug, "name": name, "was": old, "turned": len(done[0]) + len(done[1]),
@@ -1149,31 +1150,41 @@ class ConceptsMixin:
         rows = np.flatnonzero(ok)
         if not len(rows):
             return [], {"moments": 0, "scenes": 0}
-        spans = np.array(sorted(idx._key_rows.values()), np.int64)
-        scene = np.searchsorted(spans[:, 0], rows, "right") - 1
-        n_scenes = len(np.unique(scene))
-        turn = np.zeros(len(rows), np.int32)
         if per_scene is not None:
-            times = np.asarray(idx.times, np.float32)
-            a, b = spans[:, 0], np.maximum(spans[:, 1] - 1, spans[:, 0])
-            gap = np.clip((times[np.minimum(b, len(times) - 1)] - times[np.minimum(a, len(times) - 1)]) / (4 * max(1, per_scene)), 10.0, 120.0)
-            o = np.lexsort((-p[rows], scene))                  # scene by scene, strongest first
-            left, sc, picked = rows[o], scene[o], []
-            for k in range(per_scene):
-                first = np.ones(len(left), bool)
-                first[1:] = sc[1:] != sc[:-1]
-                picked.append((left[first], np.full(int(first.sum()), k, np.int32)))
-                near = times[left[first]][np.cumsum(first) - 1]
-                keep = np.abs(times[left] - near) >= gap[sc]
-                left, sc = left[keep], sc[keep]
-                if not len(left):
-                    break
-            rows, turn = np.concatenate([r for r, _ in picked]), np.concatenate([k for _, k in picked])
+            rows, turn, _ = self._cx_apart(idx, rows, p, per_scene)
+            n_scenes = int((turn == 0).sum())
+        else:
+            n_scenes = len({idx.keys[i] for i in rows.tolist()})
+            turn = np.zeros(len(rows), np.int32)
         found = {"moments": len(rows), "scenes": n_scenes}
         if top_k is not None and len(rows) > top_k:
             rows = rows[np.lexsort((-p[rows], turn))[:top_k]]
         rows = rows[np.argsort(-p[rows], kind="stable")]
         return [Hit(scene_id=idx.scene_ids[i], key=idx.keys[i], time=float(idx.times[i]), score=float(p[i])) for i in rows.tolist()], found
+
+    @staticmethod
+    def _cx_apart(idx, rows: np.ndarray, score: np.ndarray, per: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Of these frames, up to `per` a scene: its strongest, then the next strongest that isn't
+        beside it, … → (frames, which pick of its scene each is, its scene's place in the index)."""
+        if not len(rows):
+            return rows, np.zeros(0, np.int32), np.zeros(0, np.int64)
+        spans = np.array(sorted(idx._key_rows.values()), np.int64)
+        times = np.asarray(idx.times, np.float32)
+        last = np.minimum(np.maximum(spans[:, 1] - 1, spans[:, 0]), len(times) - 1)
+        gap = np.clip((times[last] - times[np.minimum(spans[:, 0], len(times) - 1)]) / (4 * max(1, per)), 10.0, 120.0)
+        scene = np.searchsorted(spans[:, 0], rows, "right") - 1
+        o = np.lexsort((-score[rows], scene))                   # scene by scene, strongest first
+        left, sc, out = rows[o], scene[o], []
+        for k in range(per):
+            first = np.ones(len(left), bool)
+            first[1:] = sc[1:] != sc[:-1]
+            out.append((left[first], np.full(int(first.sum()), k, np.int32), sc[first]))
+            near = times[left[first]][np.cumsum(first) - 1]
+            keep = np.abs(times[left] - near) >= gap[sc]
+            left, sc = left[keep], sc[keep]
+            if not len(left):
+                break
+        return tuple(np.concatenate(x) for x in zip(*out))
 
     def concept_board(self, slug: str, top_k: int = 20000, per_scene: int = 3, min_score: float = 0.0):
         """A megaboard's worth of moments for one of your concepts — visual (the

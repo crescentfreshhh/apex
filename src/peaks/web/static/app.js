@@ -5694,7 +5694,7 @@ $("#cx-order")?.addEventListener("click", (e) => {
 const cxShort = (c) => { const r = c.reliability, w = r[0].toUpperCase() + r.slice(1);
   return `<span class="cxp-st ${r === "taught well" ? "ok" : r === "getting there" || r === "checking" ? "mid" : ""}">${esc(w)}${c.accuracy != null ? `, ${cxPc(c.accuracy)}%` : r === "checking" ? `, ${c.checks || 0} of ${c.checks_need || 12}` : ""}</span>`; };
 const cxSlug = (s) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);      // as the server names them
-const cxpSide = (id) => (id === "cxm-name" ? cxmSide() : cxVisual());      // in the player it's the scene that says Flat or VR
+const cxpSide = (id) => (id === "cxm-name" ? cxmSide() : id === "rcp-add" ? rcpRest() : cxVisual());      // in the player it's the scene that says Flat or VR
 const cxNamed = (name, id) => { const s = cxSlug(name); return s ? cxpSide(id).find((c) => cxSlug(c.name) === s) : null; };
 const cxpIs = (name, id) => { const c = cxNamed(name, id); return c ? cxShort(c) : cxSlug(name) ? '<span class="cxp-new">New concept</span>' : ""; };
 const cxpBox = (id, name, hint) => `<span class="cxp-w"><input id="${id}" class="cxp-in" value="${esc(name)}" maxlength="60" placeholder="${hint}" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cxp" aria-describedby="${id}-is" /><span class="cxp-is" id="${id}-is">${cxpIs(name, id)}</span></span>`;
@@ -5711,7 +5711,7 @@ function cxpOpen(input, typed = false) {
     el.addEventListener("mousedown", (e) => { if (e.target.closest("[data-cxp]")) e.preventDefault(); });       // the box keeps the cursor
     el.addEventListener("click", (e) => { const r = e.target.closest("[data-cxp]"); if (r) cxpPick(+r.dataset.cxp); });
   }
-  const on = document.fullscreenElement || document.body; if (cxP.el.parentNode !== on) on.append(cxP.el);
+  const on = input.closest("dialog") || document.fullscreenElement || document.body; if (cxP.el.parentNode !== on) on.append(cxP.el);
   if (cxP.id !== input.id) { cxP.id = input.id; cxP.at = -1; }
   cxP.typed = typed;
   cxpDraw();
@@ -5726,7 +5726,7 @@ function cxpDraw() {
   const name = (n) => { const k = q ? n.toLowerCase().indexOf(q) : -1; return k < 0 ? esc(n) : `${esc(n.slice(0, k))}<b>${esc(n.slice(k, k + q.length))}</b>${esc(n.slice(k + q.length))}`; };
   const row = (k, cls, html) => `<div class="cxp-r ${cls}" role="option" id="cxp-${k}" data-cxp="${k}" aria-selected="${k === cxP.at}">${html}</div>`;
   let html = rows.map((c, k) => row(k, "", `<span class="cxp-n">${name(c.name)}${!q && maybe.includes(c.slug) ? '<i>fits this batch</i>' : ""}</span>${cxShort(c)}<span class="cxp-m">${c.yes} yes · ${c.no} no</span>`)).join("");
-  if (s && !cxNamed(i.value, i.id)) { html += row(rows.length, "new", `<span class="cxp-n">New concept: “${esc(i.value.trim())}”</span>`); cxP.rows.push(i.value.trim()); }
+  if (s && i.id !== "rcp-add" && !cxNamed(i.value, i.id)) { html += row(rows.length, "new", `<span class="cxp-n">New concept: “${esc(i.value.trim())}”</span>`); cxP.rows.push(i.value.trim()); }
   if (!html) return cxpClose();
   cxP.at = Math.min(cxP.at, cxP.rows.length - 1);
   const top = el.hidden ? 0 : el.scrollTop; el.innerHTML = html; el.hidden = false; el.scrollTop = top;
@@ -5753,6 +5753,7 @@ function cxpMark() {
 }
 function cxpPick(k) {                                    // it only fills the box: saving stays yours to press
   const i = cxpIn(); if (!i || cxP.rows[k] == null) return;
+  if (i.id === "rcp-add") return rcpAdd(cxP.rows[k]);
   i.value = cxP.rows[k]; i.focus({ preventScroll: true }); i.dispatchEvent(new Event("input", { bubbles: true })); cxpClose();
 }
 document.addEventListener("input", (e) => {
@@ -5774,6 +5775,7 @@ window.addEventListener("keydown", (e) => {              // before the page's ow
     const n = cxP.rows.length; cxP.at = cxP.at < 0 ? (by > 0 ? 0 : n - 1) : (cxP.at + by + n) % n; cxpMark();
   } else if (!cxP.id) return;
   else if (e.key === "Escape") { eat(); cxpClose(); }
+  else if (e.key === "Enter" && e.target.id === "rcp-add") { eat(); if (cxP.at >= 0 || (e.target.value.trim() && cxP.rows.length)) cxpPick(Math.max(0, cxP.at)); }      // the first that fits
   else if (e.key === "Enter") { if (cxP.at >= 0) { eat(); cxpPick(cxP.at); } else cxpClose(); }
 }, true);
 
@@ -8356,6 +8358,7 @@ async function rvMergeFresh() {
 function renderReview() {
   if (rv.source === "highlights" && !hlShowing()) hlLeave();      // Review on screen: its own queue, never Highlights'
   const r = rv.items[rv.i];
+  if (rv.source === "highlights") { const b = $("#hl-bar"), el = r ? $("#review .hl-stage") : $("#rv-empty"); if (b.nextElementSibling !== el) el.before(b); }      // nothing to play: you can still pick something else
   if (r && r.stub && rv.source === "highlights") {          // its details are still on the way
     $("#rv-title").textContent = "Loading…";
     hlEnsure(rv.i).then(() => { if (rv.items[rv.i] && !rv.items[rv.i].stub) renderReview(); });
@@ -8610,7 +8613,7 @@ const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == n
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } };
 const hl = { tiers: (() => { try { return localStorage.getItem("peaks.hl.tiers") || "both"; } catch { return "both"; } })(),
   order: lsGet("peaks.hl.order", "mixed"), stack: [], saved: null, facetsFor: null, facetCache: new Map(), seen: null,
-  source: lsGet("peaks.hl.source", "best") === "radio" ? "radio" : "best", radioSeen: new Set(), radioBusy: false, thumbs: 0 };
+  source: ["radio", "recipe"].includes(lsGet("peaks.hl.source", "best")) ? lsGet("peaks.hl.source") : "best", recipe: lsGet("peaks.hl.recipe", null), radioSeen: new Set(), radioBusy: false, thumbs: 0 };
 // --- Auto: each scene's best moment for a while, then the next — hands-free ------------------
 const HL_AUTO_SECS = 25;
 const hlAuto = { on: !!lsGet("peaks.hl.auto", false), sid: null, t0: -1, last: -1 };
@@ -8632,6 +8635,7 @@ setInterval(hlAutoTick, 1000);
 async function hlAutoNext() {
   if (rv.i < rv.items.length - 1) return rvMove(1);
   if (hl.source === "radio" && !hl.stack.length) { await hlRadioMore(); if (rv.i < rv.items.length - 1) return rvMove(1); }
+  if (hl.source === "recipe" && !hl.stack.length) return hlLoadRecipe();                          // played them all: dealt again
   rv.i = 0; renderReview();                                        // the end of the list: round again
 }
 // Radio: the next batch of your taste across the library, never what's already played
@@ -8711,7 +8715,7 @@ function hlSaveTrail() {
 }
 async function hlRestoreTrail() {
   const t = lsGet("peaks.hl.trail", null);
-  if (hl.source === "radio") return false;
+  if (hl.source !== "best") return false;
   if (!t || t.tiers !== hl.tiers || !t.cur || !t.cur.ids || !t.cur.ids.length) return false;
   if (!(t.stack || []).length && hl.order !== "best") return false;   // the plain list: a fresh deal each time
   let d;
@@ -8756,6 +8760,7 @@ function hlLeave() {                                   // back to Review: your q
 }
 async function hlLoad() {
   if (hl.source === "radio") return hlLoadRadio();
+  if (hl.source === "recipe") return hlLoadRecipe();
   $("#rv-title").textContent = "Loading your highlights…";
   let d;
   try { d = await api("/api/highlights?" + new URLSearchParams({ tiers: hlTierParam(), order: hl.order })); }
@@ -8782,12 +8787,141 @@ async function hlLoadRadio() {
   if (!rv.items.length) $("#rv-empty").innerHTML = `<h2>Radio is quiet</h2><p class="muted">${esc(d.note || "Nothing to play yet.")}</p>`;
   hlRender(); renderReview();
 }
+// --- Recipes: a mix of your concepts, played like a list ------------------------------------------
+let rcpList = [], rcpAsk = 0;
+const rcpNow = () => rcpList.find((r) => r.id === hl.recipe);
+const rcpEmpty = (h, p, btn = "") => { $("#rv-empty").innerHTML = `<h2>${h}</h2><p class="muted">${p}</p>${btn ? `<div class="rcp-empty">${btn}</div>` : ""}`; };
+const RCP_NEW = '<button class="btn pri" data-rcp-new>New recipe</button>', RCP_EDIT = '<button class="btn pri" data-rcp-edit>Edit recipe</button>';
+$("#rv-empty")?.addEventListener("click", (e) => { if (e.target.closest("[data-rcp-new]")) rcpOpen(); else if (e.target.closest("[data-rcp-edit]")) rcpOpen(rcpNow()); });
+function rcpBar() {
+  const el = $("#rcp-bar"); el.hidden = hl.source !== "recipe"; if (el.hidden) return;
+  el.innerHTML = rcpList.map((r) => `<button class="btn sm ${r.id === hl.recipe ? "on" : ""} ${r.missing.length ? "miss" : ""}" data-rcp="${r.id}" aria-pressed="${r.id === hl.recipe}" title="${esc(r.missing.length ? `“${r.missing.join("”, “")}” was deleted: edit it to play it` : r.id === hl.recipe ? "Deal it again" : `Play ${r.name}`)}">${esc(r.name)}</button>`).join("")
+    + (rcpNow() ? '<button class="btn sm ghost" data-rcp-edit>Edit</button>' : "") + '<button class="btn sm ghost" data-rcp-new>+ New recipe</button>';
+}
+async function hlLoadRecipe() {
+  const g = ++rcpAsk, mine = () => g === rcpAsk && hl.source === "recipe" && hlShowing();
+  hl.stack = []; clearTimeout(hlLoadRecipe._t);
+  let d = null, label = "Recipes";
+  const show = (items, say) => {
+    if (g !== rcpAsk || hl.source !== "recipe") return;
+    if (!hlShowing()) { Object.assign(hl, { items: items.length ? items : null, i: 0, label }); return; }
+    Object.assign(rv, { items, i: 0, label, source: "highlights", note: "" }); hl.facetsFor = null;
+    if (say) say(); hlRender(); renderReview();
+  };
+  try {
+    rcpList = await api("/api/recipes");
+    if (!rcpNow()) hl.recipe = rcpList[0]?.id || null;
+    if (!hl.recipe) return show([], () => rcpEmpty("Mix your concepts", "A recipe plays every scene with a moment that has all of it, from your whole library except rejects. Try a look you love plus a framing you love.", RCP_NEW));
+    label = rcpNow().name;
+    d = await apiSoon(`/api/recipes/${hl.recipe}/play`);
+  } catch (e) { return show([], () => rcpEmpty("Couldn't load your recipes", esc(e.message), '<button class="btn" data-rcp-again>Try again</button>')); }
+  if (d.pending) {                                       // a concept is being scored: keep asking while you're here
+    show([], () => rcpEmpty(esc(label), esc(d.note)));
+    const again = () => { if (!mine()) return; if (document.hidden) hlLoadRecipe._t = setTimeout(again, 1500); else hlLoadRecipe(); };
+    hlLoadRecipe._t = setTimeout(again, 1500); return;
+  }
+  label = `${label} · ${plural(d.moments || 0, "moment")}`;
+  show(d.items, d.items.length ? null : () => rcpEmpty(esc(d.recipe.name), esc(d.note), RCP_EDIT));
+}
+$("#rv-empty")?.addEventListener("click", (e) => { if (e.target.closest("[data-rcp-again]")) hlLoad(); });
+// the box you build one in: concepts, each with or without, and what it would play as you go
+const rcpB = { id: null, parts: [], named: false, gen: 0, t: 0 };
+const rcpRest = () => cxList.filter((c) => (c.kind || "visual") === "visual" && !c.vr && c.trained && !rcpB.parts.some((p) => p.slug === c.slug)).sort((a, b) => b.last - a.last);
+const rcpNameOf = (p) => cxList.find((c) => c.slug === p.slug)?.name || p.name;
+function rcpSuggest() {
+  const w = rcpB.parts.filter((p) => !p.no).map(rcpNameOf), n = rcpB.parts.filter((p) => p.no).map(rcpNameOf);
+  return (w.join(" + ") + (n.length ? `, no ${n.join(" or ")}` : "")).slice(0, 60).trim();
+}
+async function rcpOpen(r = null) {
+  if ($("#rcp")) return;
+  const play = !$("#rv-v").paused; $("#rv-v").pause();
+  await loadConcepts();
+  if ($("#rcp")) return;
+  Object.assign(rcpB, { id: r?.id || null, named: !!r, parts: r ? [...r.with.map((p) => ({ ...p })), ...r.without.map((p) => ({ ...p, no: true }))] : [] });
+  const dlg = document.createElement("dialog"); dlg.id = "rcp"; dlg.className = "dlg"; dlg.setAttribute("aria-label", r ? `Edit ${r.name}` : "New recipe");
+  dlg.innerHTML = `<form><h2>${r ? "Edit recipe" : "New recipe"}</h2><p class="muted">Plays scenes with a moment that has all of it at once. Click With to switch it to Without.</p>
+      <span class="cxp-w"><input id="rcp-add" class="cxp-in" autocomplete="off" maxlength="60" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cxp" aria-label="Add a concept" /><span class="cxp-is" id="rcp-add-is"></span></span>
+      <div class="rcp-parts"></div>
+      <div class="rcp-see" aria-live="polite"><div class="rcp-n"></div><p class="rcp-say"></p><div class="rcp-f">${"<span></span>".repeat(6)}</div></div>
+      <label class="rcp-name"><span class="small">Name</span><input id="rcp-name" maxlength="60" autocomplete="off" value="${esc(r?.name || "")}" /></label><p id="rcp-e" role="alert"></p>
+      <div class="row"><button class="btn pri" type="submit">Save and play</button><button class="btn ghost" type="button" data-x>Cancel</button>${r ? '<button class="btn ghost del" type="button" data-del>Delete recipe</button>' : ""}</div></form>`;
+  document.body.append(dlg);
+  let saved = false;
+  dlg.addEventListener("close", () => { if (cxP.id === "rcp-add") cxpClose(); document.body.append(cxP.el || ""); rcpB.gen++; clearTimeout(rcpB.t); dlg.remove(); if (!saved && play && hlShowing()) $("#rv-v").play().catch(() => {}); });
+  dlg.querySelector("#rcp-name").addEventListener("input", (e) => { rcpB.named = !!e.target.value.trim(); $("#rcp-e").textContent = ""; });
+  dlg.addEventListener("click", (e) => {
+    if (e.target.closest("[data-x]")) return dlg.close();
+    if (e.target.closest("[data-del]")) return rcpDelete(r, dlg, () => (saved = true));
+    const k = e.target.closest("[data-p]"); if (!k) return;
+    const p = rcpB.parts[+k.dataset.p];
+    if (k.classList.contains("w")) p.no = !p.no; else rcpB.parts.splice(+k.dataset.p, 1);
+    rcpDraw(); (k.classList.contains("w") ? dlg.querySelector(`.w[data-p="${k.dataset.p}"]`) : $("#rcp-add"))?.focus({ preventScroll: true });
+  });
+  dlg.querySelector("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const go = dlg.querySelector("[type=submit]"), name = $("#rcp-name").value.trim() || rcpSuggest(); if (go.disabled) return;
+    go.disabled = true;
+    try {
+      const d = await rcpPut({ id: rcpB.id, name, with: rcpB.parts.filter((p) => !p.no).map((p) => p.slug), without: rcpB.parts.filter((p) => p.no).map((p) => p.slug) });
+      saved = true; hl.source = "recipe"; hl.recipe = d.id; lsSet("peaks.hl.source", "recipe"); lsSet("peaks.hl.recipe", d.id);
+      dlg.close(); if (hlShowing()) hlLoad(); else { hl.items = null; go("highlights"); }
+    } catch (x) { $("#rcp-e").textContent = x.message; go.disabled = false; }
+  });
+  dlg.showModal(); rcpDraw(); $("#rcp-add").focus();
+}
+const rcpPut = (body) => api("/api/recipes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+async function rcpDelete(r, dlg, done) {
+  try { await api(`/api/recipes/${r.id}`, { method: "DELETE" }); } catch (e) { $("#rcp-e").textContent = e.message; return; }
+  done(); dlg.close(); hlLoad();
+  vmenuUndo(`“${r.name}” deleted.`, async () => {
+    const d = await rcpPut({ name: r.name, with: r.with.filter((p) => !p.missing).map((p) => p.slug), without: r.without.filter((p) => !p.missing).map((p) => p.slug) });
+    if (hl.source === "recipe" && hlShowing()) { hl.recipe = d.id; lsSet("peaks.hl.recipe", d.id); hlLoad(); }
+  });
+}
+function rcpAdd(name) {
+  const c = rcpRest().find((x) => x.name === name), i = $("#rcp-add"); if (!c || rcpB.parts.length >= 6) return;
+  rcpB.parts.push({ slug: c.slug, name: c.name }); i.value = ""; cxpClose(); rcpDraw(); i.focus({ preventScroll: true });
+}
+function rcpDraw() {
+  const box = $("#rcp"), n = rcpB.parts.length, i = $("#rcp-add"), left = rcpRest().length;
+  i.disabled = n >= 6 || !left; i.placeholder = n >= 6 ? "That's the most a recipe takes: 6" : left ? "Add a concept…" : n ? "That's all your taught Flat concepts" : "Teach a Flat concept in the Lab first";
+  box.querySelector(".rcp-parts").innerHTML = rcpB.parts.map((p, k) => `<div class="rcp-p ${p.no ? "no" : ""} ${p.missing ? "gone" : ""}"><button type="button" class="w" data-p="${k}" title="${p.no ? "Moments without it. Click for with." : "Moments with it. Click for without."}">${p.no ? "Without" : "With"}</button><span>${esc(rcpNameOf(p))}${p.missing ? " (deleted)" : ""}</span><button type="button" class="x" data-p="${k}" aria-label="Remove ${esc(rcpNameOf(p))}">✕</button></div>`).join("");
+  if (!rcpB.named) $("#rcp-name").value = rcpSuggest();
+  $("#rcp-e").textContent = "";
+  box.querySelector("[type=submit]").disabled = !rcpB.parts.some((p) => !p.no) || rcpB.parts.some((p) => p.missing);
+  clearTimeout(rcpB.t); const g = ++rcpB.gen; box.querySelector(".rcp-see").classList.add("old");
+  rcpB.t = setTimeout(() => rcpLook(g), 200);
+}
+async function rcpLook(g) {
+  const box = $("#rcp"); if (!box || g !== rcpB.gen) return;
+  const say = (n, t, frames = []) => {
+    box.querySelector(".rcp-see").classList.remove("old"); box.querySelector(".rcp-n").textContent = n; box.querySelector(".rcp-say").innerHTML = t;
+    [...box.querySelectorAll(".rcp-f > span")].forEach((s, k) => { const f = frames[k], u = f ? `${f.thumb}&size=640` : ""; if (s.dataset.u === u) return; s.dataset.u = u; s.innerHTML = f ? `<img src="${esc(u)}" alt="${esc(f.title || "A match")}" />` : ""; });
+  };
+  const w = rcpB.parts.filter((p) => !p.no), n = rcpB.parts.filter((p) => p.no), gone = rcpB.parts.filter((p) => p.missing);
+  if (gone.length) return say("One thing first", `${gone.map((p) => `“${esc(p.name)}”`).join(", ")} was deleted. Remove it, or add something else instead.`);
+  if (!w.length) return say(n.length ? "Add something to have in it" : "Pick your first concept", n.length ? "A recipe needs at least one With." : "You'll see what it plays right away.");
+  let d;
+  try { d = await apiSoon("/api/recipes/preview?" + new URLSearchParams({ with: w.map((p) => p.slug).join(","), without: n.map((p) => p.slug).join(",") })); }
+  catch (e) { if (g === rcpB.gen && box.isConnected) say("Couldn't check that", esc(e.message)); return; }
+  if (g !== rcpB.gen || !box.isConnected) return;
+  if (d.pending) {
+    say("Working it out…", d.loading ? "Peaks is still loading your library's frames." : "Peaks is going through every frame. This only happens the first time.");
+    const again = () => { if (g !== rcpB.gen || !box.isConnected) return; if (document.hidden) rcpB.t = setTimeout(again, 1000); else rcpLook(g); };
+    rcpB.t = setTimeout(again, 1000); return;
+  }
+  if (d.untaught.length) return say("Not ready yet", `Teach ${d.untaught.map((x) => `“${esc(x)}”`).join(", ")} first: mark a few yes and no.`);
+  const weak = rcpB.parts.map((p) => cxList.find((c) => c.slug === p.slug)).filter((c) => c && c.reliability !== "taught well");
+  const why = d.scenes < 10 && d.parts.length > 1 ? `${d.parts.map((p) => `${esc(p.name)}: <b>${plural(p.scenes, "scene")}</b>`).join(". ")}. ${d.parts.every((p) => p.with) ? `${d.parts.length === 2 ? "Both" : "All"} at the same moment` : "The whole mix in one moment"}: <b>${d.scenes.toLocaleString()}</b>.` : "";
+  const warn = weak.length ? `${weak.map((c) => `“${esc(c.name)}”`).join(", ")} ${weak.length > 1 ? "aren't" : "isn't"} taught well yet, so expect some misses.` : "";
+  say(d.scenes ? `${plural(d.scenes, "scene")}, ${plural(d.moments, "moment")}` : "Nothing matches", [why, warn].filter(Boolean).join(" ") || (d.scenes ? "The best matches:" : "Peaks doesn't see it clearly anywhere yet. Teach it some more."), d.frames);
+}
 function hlRender() {
   const bar = $("#hl-bar"); if (!bar) return;
   bar.hidden = rv.source !== "highlights" || !hlShowing();
   if (bar.hidden) return;
   bar.querySelectorAll("[data-hls]").forEach((b) => b.classList.toggle("on", b.dataset.hls === hl.source));
-  bar.classList.toggle("radio", hl.source === "radio");
+  bar.classList.toggle("radio", hl.source !== "best"); rcpBar();
   hlAutoSet(hlAuto.on);
   bar.querySelectorAll("[data-hlt]").forEach((b) => b.classList.toggle("on", b.dataset.hlt === hl.tiers));
   bar.querySelectorAll("[data-hlo]").forEach((b) => b.classList.toggle("on", b.dataset.hlo === hl.order));
@@ -8798,6 +8932,10 @@ function hlRender() {
 }
 $("#hl-bar")?.addEventListener("click", (e) => {
   const sb = e.target.closest("[data-hls]");
+  const rc = e.target.closest("[data-rcp]");
+  if (rc) { hl.recipe = rc.dataset.rcp; lsSet("peaks.hl.recipe", hl.recipe); hl.facetsFor = null; return hlLoad(); }      // the one that's on: dealt again
+  if (e.target.closest("[data-rcp-new]")) return rcpOpen();
+  if (e.target.closest("[data-rcp-edit]")) return rcpOpen(rcpNow());
   if (sb) { if (sb.dataset.hls !== hl.source) { hl.source = sb.dataset.hls; lsSet("peaks.hl.source", hl.source); hl.facetsFor = null; return hlLoad(); } return; }
   if (e.target.closest("#hl-auto")) return hlAutoSet(!hlAuto.on);
   if (e.target.closest("#hl-up")) return hlThumb(1);
@@ -8961,7 +9099,7 @@ async function hlEnsure(from) {
   try {
     const d = await apiSoon("/api/highlights/items?ids=" + encodeURIComponent(ids.join(",")));
     const by = new Map(d.items.map((x) => [x.scene_id, x]));
-    list.forEach((x, k) => { if (x.stub && by.has(x.scene_id)) list[k] = { ...by.get(x.scene_id), hl_start: x.hl_start }; });
+    list.forEach((x, k) => { if (x.stub && by.has(x.scene_id)) list[k] = { ...by.get(x.scene_id), hl_start: x.hl_start, hl_at: x.hl_at }; });
   } catch { /* the next look tries again */ }
   finally { ids.forEach((id) => busy.delete(id)); }
 }
@@ -9139,6 +9277,7 @@ function rvPicksGet(sid) {
 }
 function rvPicksApply(v, r, picks) {
   const dur = r.duration || 1;
+  if (r.hl_at && rv.source === "highlights") picks = r.hl_at.map((t) => ({ t }));      // a recipe: the moments that match it
   const list = picks.map((p) => ({ ...p, at: p.start != null ? +p.start : +p.t }));   // where ←/→ and a click land
   rv.peaks = [...new Set(list.map((p) => p.at))].sort((a, b) => a - b);
   $("#rv-nopeaks").hidden = rv.peaks.length > 0;
@@ -9285,7 +9424,7 @@ $("#rv-theater")?.addEventListener("click", () => setTheater(!$("#rv").classList
 $("#rv-full")?.addEventListener("click", rvFullscreen);
 setTheater((() => { try { return localStorage.getItem("peaks_theater") !== "0"; } catch { return true; } })());
 document.addEventListener("keydown", (e) => {
-  if (!$("#review")?.classList.contains("active") || !$("#viewer").hidden || !$("#cmdk").hidden) return;
+  if (!$("#review")?.classList.contains("active") || !$("#viewer").hidden || !$("#cmdk").hidden || document.querySelector("dialog[open]")) return;
   if (e.target.closest("input, select, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase(), v = $("#rv-v");
   if (gradeKey(k)) { e.preventDefault(); rvGrade(RV_GRADES[+k - 1][0]); }
