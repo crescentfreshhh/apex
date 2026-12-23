@@ -5687,6 +5687,86 @@ $("#cx-order")?.addEventListener("click", (e) => {
   renderConcepts();
 });
 
+// --- naming something: your concepts, each with how it's doing, in a list over the box -------------
+const cxShort = (c) => { const r = c.reliability, w = r[0].toUpperCase() + r.slice(1);
+  return `<span class="cxp-st ${r === "taught well" ? "ok" : r === "getting there" || r === "checking" ? "mid" : ""}">${esc(w)}${c.accuracy != null ? `, ${cxPc(c.accuracy)}%` : r === "checking" ? `, ${c.checks || 0} of ${c.checks_need || 12}` : ""}</span>`; };
+const cxSlug = (s) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);      // as the server names them
+const cxNamed = (name) => { const s = cxSlug(name); return s ? cxVisual().find((c) => c.slug.replace(/--vr$/, "") === s) : null; };
+const cxpIs = (name) => { const c = cxNamed(name); return c ? cxShort(c) : cxSlug(name) ? '<span class="cxp-new">New concept</span>' : ""; };
+const cxpBox = (id, name, hint) => `<span class="cxp-w"><input id="${id}" class="cxp-in" value="${esc(name)}" maxlength="60" placeholder="${hint}" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cxp" aria-describedby="${id}-is" /><span class="cxp-is" id="${id}-is">${cxpIs(name)}</span></span>`;
+const cxP = { id: null, at: -1, rows: [], el: null };        // the box it's open for, the highlighted row
+const cxpIn = () => (cxP.id ? document.getElementById(cxP.id) : null);
+function cxpClose() {
+  if (!cxP.id) return;
+  const i = cxpIn(); i?.setAttribute("aria-expanded", "false"); i?.removeAttribute("aria-activedescendant");
+  cxP.id = null; cxP.at = -1; cxP.el.hidden = true;
+}
+function cxpOpen(input) {
+  if (!cxP.el) {
+    const el = cxP.el = document.createElement("div"); el.id = "cxp"; el.setAttribute("role", "listbox"); el.setAttribute("aria-label", "Your concepts"); document.body.append(el);
+    el.addEventListener("mousedown", (e) => { if (e.target.closest("[data-cxp]")) e.preventDefault(); });       // the box keeps the cursor
+    el.addEventListener("click", (e) => { const r = e.target.closest("[data-cxp]"); if (r) cxpPick(+r.dataset.cxp); });
+  }
+  if (cxP.id !== input.id) { cxP.id = input.id; cxP.at = -1; }
+  cxpDraw();
+}
+function cxpDraw() {
+  const i = cxpIn(), el = cxP.el; if (!i || !i.offsetParent) return cxpClose();
+  const q = i.value.trim().toLowerCase(), s = cxSlug(i.value), all = cxVisual().sort(CX_BY.last);
+  const maybe = i.id === "cg-name" ? (cg.d?.group?.names || []).map((n) => cxNamed(n)?.slug) : [];
+  const rank = (c) => { const n = c.name.toLowerCase(); return !q ? (maybe.includes(c.slug) ? 0 : 1) : n.startsWith(q) ? 0 : n.includes(q) ? 1 : s && c.slug.includes(s) ? 2 : 9; };
+  const rows = all.map((c) => [rank(c), c]).filter(([k]) => k < 9).sort((a, b) => a[0] - b[0]).map(([, c]) => c);
+  cxP.rows = rows.map((c) => c.name);
+  const name = (n) => { const k = q ? n.toLowerCase().indexOf(q) : -1; return k < 0 ? esc(n) : `${esc(n.slice(0, k))}<b>${esc(n.slice(k, k + q.length))}</b>${esc(n.slice(k + q.length))}`; };
+  const row = (k, cls, html) => `<div class="cxp-r ${cls}" role="option" id="cxp-${k}" data-cxp="${k}" aria-selected="${k === cxP.at}">${html}</div>`;
+  let html = rows.map((c, k) => row(k, "", `<span class="cxp-n">${name(c.name)}${!q && maybe.includes(c.slug) ? '<i>fits this batch</i>' : ""}</span>${cxShort(c)}<span class="cxp-m">${c.yes} yes · ${c.no} no</span>`)).join("");
+  if (s && !cxNamed(i.value)) { html += row(rows.length, "new", `<span class="cxp-n">New concept: “${esc(i.value.trim())}”</span>`); cxP.rows.push(i.value.trim()); }
+  if (!html) return cxpClose();
+  cxP.at = Math.min(cxP.at, cxP.rows.length - 1);
+  const top = el.hidden ? 0 : el.scrollTop; el.innerHTML = html; el.hidden = false; el.scrollTop = top;
+  i.setAttribute("aria-expanded", "true"); cxpPlace(); cxpMark();
+}
+function cxpPlace() {                                    // over the box; under it only when there's no room above
+  const i = cxpIn(), el = cxP.el; if (!i) return cxpClose();
+  const r = i.getBoundingClientRect(), up = r.top - 16, down = innerHeight - r.bottom - 16, over = up >= 220 || up >= down;
+  const w = Math.min(innerWidth - 16, Math.max(r.width, innerWidth >= 3000 ? 820 : 620));
+  el.style.width = `${w}px`; el.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
+  el.style.maxHeight = `${Math.min(over ? up : down, innerHeight * .5)}px`;
+  el.style.top = over ? "auto" : `${r.bottom + 6}px`; el.style.bottom = over ? `${innerHeight - r.top + 6}px` : "auto";
+}
+function cxpMark() {
+  const i = cxpIn(); cxP.el.querySelectorAll("[data-cxp]").forEach((x, k) => { x.classList.toggle("on", k === cxP.at); x.setAttribute("aria-selected", k === cxP.at); });
+  const on = cxP.at >= 0 ? $(`#cxp-${cxP.at}`) : null;
+  if (!on) return i.removeAttribute("aria-activedescendant");
+  i.setAttribute("aria-activedescendant", on.id);
+  const box = cxP.el; if (on.offsetTop < box.scrollTop) box.scrollTop = on.offsetTop; else if (on.offsetTop + on.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = on.offsetTop + on.offsetHeight - box.clientHeight;
+}
+function cxpPick(k) {                                    // it only fills the box: saving stays yours to press
+  const i = cxpIn(); if (!i || cxP.rows[k] == null) return;
+  i.value = cxP.rows[k]; i.focus({ preventScroll: true }); i.dispatchEvent(new Event("input", { bubbles: true })); cxpClose();
+}
+document.addEventListener("input", (e) => {
+  if (!e.target.classList?.contains("cxp-in")) return;
+  document.getElementById(`${e.target.id}-is`).innerHTML = cxpIs(e.target.value);
+  cxP.at = -1; if (cxP.el) cxP.el.scrollTop = 0; cxpOpen(e.target);
+});
+document.addEventListener("click", (e) => { if (e.target.classList?.contains("cxp-in") && !cxP.id) cxpOpen(e.target); });
+document.addEventListener("pointerdown", (e) => { if (cxP.id && e.target !== cxpIn() && !e.target.closest?.("#cxp")) cxpClose(); }, true);
+document.addEventListener("focusin", (e) => { if (cxP.id && !e.target.classList?.contains("cxp-in")) cxpClose(); });
+document.addEventListener("scroll", (e) => { if (cxP.id && e.target !== cxP.el) cxpPlace(); }, true);
+addEventListener("resize", () => { if (cxP.id) cxpPlace(); });
+addEventListener("hashchange", cxpClose);
+document.addEventListener("keydown", (e) => {            // before the page's own keys: Enter on a row picks it, and doesn't save
+  if (!e.target.classList?.contains("cxp-in") || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+  const eat = () => { e.preventDefault(); e.stopImmediatePropagation(); }, by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (by) {
+    eat(); if (!cxP.id) cxpOpen(e.target); if (!cxP.id) return;
+    const n = cxP.rows.length; cxP.at = cxP.at < 0 ? (by > 0 ? 0 : n - 1) : (cxP.at + by + n) % n; cxpMark();
+  } else if (!cxP.id) return;
+  else if (e.key === "Escape") { eat(); cxpClose(); }
+  else if (e.key === "Enter") { if (cxP.at >= 0) { eat(); cxpPick(cxP.at); } else cxpClose(); }
+}, true);
+
 // --- teaching one concept: it takes the top of the page until you're done --------------------------
 const cxT = { slug: null, items: [], ans: [], at: 0, cols: 1, from: null, shown: new Set(), queue: [], back: 0, gen: 0, saves: Promise.resolve(), timer: 0 };
 const cxOn = () => !!cxT.slug;
@@ -5858,13 +5938,11 @@ new ResizeObserver(() => { clearTimeout(cxT.rs); cxT.rs = setTimeout(() => {    
 }, 80); }).observe(cxScroller());
 function cxRender() {
   const box = $("#cx-rand"); if (!box) return;
-  const names = cxVisual().map((c) => c.name);
   box.innerHTML = `<div class="cx-teach-h"><b>Pick the frames that show something, then name it</b>
       <span class="faint small">Click to pick · ${cxR.sel.size} picked</span><span class="grow"></span>
       <button class="btn sm" data-cxr-more>🎲 New frames</button><button class="btn sm ghost" data-cxr-close>Close</button></div>
     <div class="cx-grid two">${cxR.items.map((x, i) => `<div class="cx-cell cxr ${cxR.sel.has(i) ? "yes" : ""}" data-cxr="${i}"><img data-lsrc="${cxPic(x, 900)}" alt="" /></div>`).join("")}</div>
-    <div class="row cxr-bar"><input id="cxr-name" list="cxr-names" value="${esc(cxR.name)}" placeholder="Name it — a new concept, or one you have" maxlength="60" style="min-width:260px" />
-      <datalist id="cxr-names">${names.map((n) => `<option value="${esc(n)}">`).join("")}</datalist>
+    <div class="row cxr-bar">${cxpBox("cxr-name", cxR.name, "Name it: new, or one you have")}
       <label class="small"><input type="checkbox" id="cxr-rest" ${cxR.rest ? "checked" : ""} /> the rest are <b>not</b> it</label>
       <button class="btn pri sm" data-cxr-save ${cxR.sel.size ? "" : "disabled"}>Save ${cxR.sel.size || ""} as yes</button></div>`;
   cxRfit();
@@ -5954,7 +6032,7 @@ function cgNone(t) {                                   // an empty list says why
 const cgCell = (x, i, cls) => `<button type="button" class="cx-cell cg-cell ${cls}" data-cg="${i}"><img data-lsrc="${cxPic(x, 900)}" alt="Frame ${i + 1}" /></button>`;
 function cgRender() {
   const box = $("#cg"), d = cg.d, g = d?.group; if (!box || !d) return;
-  const any = d.job?.status === "running", run = any && (d.job.bank || "") === cgBank(), typing = document.activeElement?.id === "cg-name";
+  const any = d.job?.status === "running", run = any && (d.job.bank || "") === cgBank(), typing = document.activeElement?.id === "cg-name" && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
   const find = `<button class="btn sm ${d.at || any ? "ghost" : "pri"}" data-cg-find ${any ? "disabled" : ""}>${run ? "Working…" : any ? "Busy with another list…" : d.at ? "Look again" : "Find patterns"}</button>`;
   const undo = d.undo ? `<button class="btn sm ghost" data-cg-undo>Undo ${esc(d.undo)}</button>` : "";
   if (cg.round) {
@@ -5983,14 +6061,14 @@ function cgRender() {
   box.innerHTML = head + `<div class="cg-ask"><b>What do these have in common?</b>
       <span class="faint small">${g.count ? `<b class="cg-share">${g.count}</b> of your ${plural(g.of, "moment")}, in ${plural(g.scenes, "scene")}${g.clear ? ". Clearly more than in the rest of those scenes" : ""}` : g.share ? `In about <b class="cg-share">${cxPc(g.share[0])}%</b> of your ${cgSrc === "moments" ? "moments" : "Légendaires"}, ${cxPc(g.share[1])}% of the rest${cgSrc === "moments" ? " of those scenes" : ""}` : `Seen in ${plural(g.scenes, "scene")}`}${g.why ? ` · ${esc(g.why)}` : ""}${g.again ? " · you passed on this one before" : ""}. Click any that don't belong.</span></div>
     <div class="cg-grid">${g.items.map((x, i) => cgCell(x, i, cg.no.has(i) ? "no" : "")).join("")}</div>
-    <div class="row cg-bar"><input id="cg-name" list="cg-names" value="${esc(cg.name)}" maxlength="60" placeholder="Name it: a new concept, or one you have" />
-      <datalist id="cg-names">${cxVisual().map((c) => `<option value="${esc(c.name)}">`).join("")}</datalist>
+    <div class="row cg-bar">${cxpBox("cg-name", cg.name, "Name it: new, or one you have")}
       <button class="btn pri" data-cg-save>${cgSaveText()}</button>
       <button class="btn" data-cg-later-b title="Show me another pattern. This one may come round again (N)">New batch</button>
       <button class="btn danger" data-cg-black title="Never show me this pattern again (B)">Blacklist this batch</button>
       ${g.names.length ? `<span class="cg-sug"><span class="faint small">Maybe</span>${g.names.map((n) => `<button class="btn sm ghost" data-cg-sug="${esc(n)}">${esc(n)}</button>`).join("")}</span>` : ""}</div>`;
   cgFit();
-  if (typing) { const i = $("#cg-name"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+  if (typing) { const i = $("#cg-name"); i.focus({ preventScroll: true }); i.setSelectionRange(...typing); }
+  if (cxP.id === "cg-name") cxpDraw();                   // the list was open: still is
 }
 async function cgDo(fn) {
   if (cg.busy) return;
