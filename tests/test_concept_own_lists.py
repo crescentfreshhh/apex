@@ -570,3 +570,41 @@ def test_more_like_it_in_all_patterns_stays_with_that_batch(lib):
         now = lib.concept_groups(9, bank=every)["group"]
         assert now["id"] == g["id"] and now["past"] == past
     assert now == g and lib.concept_groups(bank=every)["undo"] is None
+
+
+# --- who and where take turns in a batch ------------------------------------------------------
+
+def test_nobody_twice_while_somebody_new_is_left():
+    from peaks.web.cxgroups import take_turns
+
+    casts = [("a", "x"), ("a", "y"), ("a",), ("b",), ("c", "a"), ("d",), ("e",), ("b", "d")]
+    got = take_turns(casts).tolist()
+    assert got[:4] == [0, 3, 5, 6] and sorted(got) == list(range(8))              # other co-stars don't make her someone new
+    near = np.zeros((8, 8), bool)
+    near[0, 3] = near[3, 0] = True
+    got = take_turns(casts, near).tolist()
+    assert got[:4] == [0, 5, 6, 3]                                                # the same place comes later, but before anyone's second
+    assert take_turns([("a",)] * 5).tolist() == list(range(5))                    # one performer: all still there, clearest first
+    long = take_turns([(f"p{i % 7}",) for i in range(300)], np.eye(300, dtype=bool))
+    assert sorted(long.tolist()) == list(range(300)) and len({i % 7 for i in long[:7].tolist()}) == 7
+
+
+@pytest.mark.parametrize("src", list(TRUTH))
+def test_a_page_shows_as_many_performers_as_it_can(lib, src):
+    bank = src + lib.side
+    lib.run_concept_groups(bank=bank)
+    rows = lib._cg_side(lib.index(), bool(lib.side))
+    for g in lib._cg_state(bank)["groups"]:
+        cast = [frozenset(lib._cg_who(x[2], rows)) for x in g["items"]]
+        new = len(set(cast))
+        first = cast[:min(24, new)]
+        assert len(set(first)) == len(first)
+
+
+def test_ordinary_positions_come_after_unusual_ones(lib, monkeypatch):
+    import peaks.web.cxgroups as cxg
+
+    bank = "acts" + lib.side
+    lib.run_concept_groups(bank=bank)
+    odd = [g["odd"] for g in lib._cg_state(bank)["groups"] if not g["why"]]
+    assert odd and odd[0] == max(odd) and cxg.USUAL < .1
