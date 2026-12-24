@@ -63,3 +63,65 @@ def test_a_scene_you_marked_for_deletion_stays_out(known, monkeypatch):
     p[at("f1")] = p[at("f2")] = 0.9
     monkeypatch.setattr(type(s), "hidden_scene_ids", lambda self: {"f1", "gone"})
     assert _scenes(s.concept_found("look")[0]) == {"f2"}
+
+
+def _brief(s, p, at, monkeypatch):
+    """12 scenes with a sure but short moment, 12 that are kind of close all the way through."""
+    for i in range(12):
+        p[at(f"f{i}").start + 7] = 0.95 - i * 0.005
+        p[at(f"f{12 + i}")] = 0.6
+    monkeypatch.setattr(type(s), "_cx_final", lambda self, slug: True)
+    return {f"f{i}" for i in range(12)}
+
+
+def test_a_short_moment_is_surer_than_a_long_near_miss(known, monkeypatch):
+    s, p, at = known
+    short = _brief(s, p, at, monkeypatch)
+    idx, found = s.index(), s.concept_found("look", per_scene=1)[0]
+    rows = s._cx_strongest("look", idx, p)
+    assert [idx.scene_ids[i] for i in rows[:24]] == [h.scene_id for h in found]                      # as Find has them
+    assert {idx.scene_ids[i] for i in rows[:12]} == short
+    ranks = s._cx_checks("look", idx, p, 24, set(), np.random.default_rng(0))
+    assert all((n < 12) == (idx.scene_ids[i] in short) and p[i] == p[at(idx.scene_ids[i])].max() for i, n in ranks.items())
+    k = idx.sid_key["f0"]                                                 # a no counts against it, it isn't skipped for the next frame
+    s.concept_label("look", k, 14.0, 0, scene_id="f0")
+    assert idx.scene_ids[s._cx_strongest("look", idx, p)[0]] == "f0"
+
+
+def test_a_set_is_mostly_its_strongest_finds(known, monkeypatch):
+    s, p, at = known
+    short = _brief(s, p, at, monkeypatch)
+    fr = s.concept_candidates("look", 12, draw=1)
+    top = [x for x in fr if x["guess"] >= 0.8]
+    assert len(fr) == 12 == len({x["scene_id"] for x in fr}) and len(top) >= 5 and {x["scene_id"] for x in top} <= short
+    assert any(x["guess"] == 0.6 for x in fr) and any(x["guess"] < 0.2 for x in fr)                     # a near miss, a clear no
+    # what you answered isn't asked again: not the scene of a yes, nor beside a no
+    k = {f"f{i}": s.index().sid_key[f"f{i}"] for i in range(2)}
+    s.concept_label("look", k["f0"], 14.0, 1, scene_id="f0")
+    p[at("f1").start + 8] = 0.94
+    s.concept_label("look", k["f1"], 14.0, 0, scene_id="f1")
+    left = [s.index().scene_ids[i] for i in s._cx_strongest("look", s.index(), p, mark_free=True)]
+    assert "f0" not in left and "f1" not in left[:11]
+
+
+def test_find_says_which_concept_a_yes_or_no_teaches(known):
+    from fastapi.testclient import TestClient
+
+    import peaks.web.app as app_mod
+
+    s, p, at = known
+    app_mod.Service, was = (lambda cfg: s), app_mod.Service
+    try:
+        c = TestClient(app_mod.create_app(s.cfg))
+    finally:
+        app_mod.Service = was
+    s.trained_concepts = lambda *a: [("look", "Look")]
+    p[at("f3").start + 4], p[at("f4").start + 4] = 0.9, 0.8
+    ask = lambda: {x["scene_id"]: x for x in c.get("/api/search/text?q=look").json()["items"]}  # noqa: E731
+    got = ask()
+    assert {k: (x["cx"], x["said"]) for k, x in got.items()} == {"f3": ("look", None), "f4": ("look", None)}
+    for k, lab in (("f3", 1), ("f4", 0)):
+        x = got[k]
+        assert c.post(f"/api/concepts/{x['cx']}/label", json={"key": x["key"], "t": x["time"], "scene_id": k, "label": lab}).status_code == 200
+    got = ask()
+    assert set(got) == {"f3"} and got["f3"]["said"] == 1                                               # the no is gone

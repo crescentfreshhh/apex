@@ -371,9 +371,10 @@ class ConceptsMixin:
                 "next": whats_next(pos, neg, score, n)}
 
     def _cx_eyes_model(self, rep: dict) -> str:
-        """What the checks were a test of: another picture model starts a new score."""
+        """What the checks were a test of: another picture model starts a new score, and so did
+        going by each scene's best moment instead of its average."""
         model = self._model_name()
-        return (rep.get("eyes_model") or model) if rep.get("model") == model else model
+        return ((rep.get("eyes_model") or model) if rep.get("model") == model else model) + " best"
 
     def _cx_note_check(self, slug: str, key: str, t: float, label: int | None, rank: int | None) -> None:
         """Keep, change or drop the answer to a check (`rank`: how many scenes it was
@@ -549,7 +550,7 @@ class ConceptsMixin:
     def concept_candidates(self, name_or_slug: str, n: int = SEED_N, skip=(), draw: int | None = None, ahead: bool = False) -> list[dict]:
         """Frames to mark yes/no. They follow the look of the frames you said yes to;
         the name is only a label. Half look-alikes, half near misses; once trained,
-        mostly the look-alikes it's least sure about. Only a concept with no yes yet
+        mostly its strongest finds, and a few it's unsure about. Only a concept with no yes yet
         starts from its name (a CLIP text match) and some varied frames.
         Once trained, a third are checks (`check`): the frames its score is made of.
         `skip`: scenes already shown this sitting, so "More" is always new ones.
@@ -599,11 +600,23 @@ class ConceptsMixin:
         was = None if draw is None else soon.get(slug) if ahead else soon.pop(slug, None)
         if was and p is not None and was[:3] == (draw, id(idx), getattr(idx, "gen", 0)):
             take(was[3], n)                                     # got ready while you answered: kept
-        if looks is not None and not (looks["spread"] and p is not None):
-            self._cx_by_look(looks, p, total, total - n, take, picked, side)
-        elif p is not None:                                     # a detail (hair, a prop) that turns up in every look: anywhere
-            take(mine[np.argsort(np.abs(p[mine] - 0.5))[:deep]], total - total // 3)  # least sure first
-            take(mine[np.argsort(-p[mine])[:deep]], n)                      # a few it's sure of
+        if p is not None:
+            # mostly its strongest finds, in Find's order, so you mostly see the real thing; then a few it's
+            # unsure of, near what you said yes to, and a clear no (more of those while it's short of them)
+            easy = 0 if total < 4 else max(1, total // 4) if looks is not None and looks["few_no"] else 1
+            unsure = max(1, total // 6) if total > 1 else int(rng.random() < 0.25)
+            strong = self._cx_strongest(slug, idx, p, mark_free=True)
+            take(strong, n - easy - unsure)
+            near = mine if looks is None or looks["spread"] else np.flatnonzero((looks["sim"] >= np.asarray(looks["mid"], np.float32)[looks["look"]]) & side)
+            gap = np.abs(p[near] - 0.5)
+            most = min(len(near), max(deep, 20000))
+            near = near[np.argpartition(gap, most - 1)[:most]] if most else near
+            take(near[np.argsort(np.abs(p[near] - 0.5))], n - easy)
+            other = np.flatnonzero((p < 0.2 if looks is None else looks["sim"] < looks["usual"]) & side)
+            take(rng.permutation(other)[:20000], n)
+            take(strong, n)
+        elif looks is not None:
+            self._cx_by_look(looks, total, take, picked, side)
         else:
             try:                                                # no yes yet: the name is all there is to go on
                 if not taught and self.has_clip_index():
@@ -636,17 +649,13 @@ class ConceptsMixin:
         as twice where it can be trusted now, none your marks settle already."""
         if p is None or k < 1 or not self._cx_final(slug):
             return {}
-        scores = self.concept_scene_scores(slug)
-        order = sorted(scores, key=lambda s: -scores[s])
-        on = max(FEWEST, sum(1 for s in order if scores[s] > 0.5))
+        rows = self._cx_strongest(slug, idx, p)
+        on = max(FEWEST, int((p[rows] > 0.5).sum()))
         v = self._cx_reg().get(slug) or {}
         got = v.get("score") or {}
         line = got["scenes"] if got.get("right", 0) >= GOAL else 0
-        order = order[:min(on, 2 * max(2 * FEWEST, line))]
-        best = {}
-        for s in order:
-            a, b = idx._key_rows[idx.sid_key[s]]
-            best[s] = a + int(np.argmax(p[a:b]))
+        best = {str(idx.scene_ids[i]): int(i) for i in rows[:min(on, 2 * max(2 * FEWEST, line))]}
+        order = list(best)
         rounds = self.__dict__.setdefault("_cx_round", {})
         was = rounds.get(slug) if ahead else rounds.pop(slug, None)
         now = {"order": order, "order_t": {s: float(idx.times[i]) for s, i in best.items()},
@@ -726,24 +735,16 @@ class ConceptsMixin:
         return out, taught
 
     @staticmethod
-    def _cx_by_look(lk: dict, p, n: int, checks: int, take, picked: list, side) -> None:
-        """Pick the frames of a set of n that aren't checks, on the looks: see concept_candidates."""
+    def _cx_by_look(lk: dict, n: int, take, picked: list, side) -> None:
+        """Pick the frames of a set of n before it's trained, on the looks: see concept_candidates."""
         sim, look, no = lk["sim"], lk["look"], lk["no"]
-        few = p is None or lk["few_no"]
-        easy = 0 if n < 4 else max(1, n // 4) if few else 1     # clear noes: more while it's short of them, so it learns what it isn't
+        easy = 0 if n < 4 else max(1, n // 4)                   # clear noes, so it learns what it isn't
         k = len(lk["edge"])
-        near = 0 if not few else (n - easy) // (2 if p is None else 3)
-        best = [np.flatnonzero((look == g) & ~no & side) for g in range(k)] if few else []
+        near = (n - easy) // 2
+        best = [np.flatnonzero((look == g) & ~no & side) for g in range(k)]
         best = [r[np.argsort(-sim[r])] for r in best]
-        if p is None:
-            for i in range(n - easy - near):
-                take(best[i % k], len(picked) + 1)
-        else:
-            on = np.flatnonzero((sim >= np.asarray(lk["mid"], np.float32)[look]) & side)
-            sure = max(0, n // 3 - checks)                      # always some that are plainly on the look: the checks are
-            n -= checks
-            take(on[np.argsort(np.abs(p[on] - 0.5) + no[on])], n - easy - near - sure)    # least sure first
-            take(on[np.argsort(-p[on])], n - easy - near)       # a few it's sure of
+        for i in range(n - easy - near):
+            take(best[i % k], len(picked) + 1)
         for i in range(near):                                   # near misses: step down from where your yes frames end
             g = i % k
             want = lk["edge"][g] - (i // k + 1) / (near // k + 1) * (lk["edge"][g] - lk["mid"][g])
@@ -751,6 +752,17 @@ class ConceptsMixin:
         other = np.flatnonzero((sim < lk["usual"]) & side)
         take(np.random.default_rng().permutation(other)[:20000], min(n, len(picked) + easy))
         take(np.argsort(no * 4.0 - sim), n)                     # still short: the next closest
+
+    def _cx_strongest(self, slug: str, idx, p: np.ndarray, mark_free: bool = False) -> np.ndarray:
+        """The strongest frame of every scene on the concept's side, the surest scene first: the order
+        Find shows them in. A short moment counts as much as one that lasts the whole scene.
+        `mark_free`: leaves out scenes you said yes to, and frames you said no to."""
+        q = np.where(self._cx_usable(slug, idx) if mark_free else self._cx_side(idx, self._cx_is_vr(slug)), p, -1.0)
+        yes = {x.key for x in self._cx_store().for_profile(slug) if x.label} if mark_free else ()
+        spans = sorted(ab for k, ab in idx._key_rows.items() if ab[1] > ab[0] and k not in yes and (idx.key_meta.get(k) or {}).get("scene_id") is not None)
+        rows = np.array([a + int(np.argmax(q[a:b])) for a, b in spans], np.int64)
+        rows = rows[q[rows] >= 0] if len(rows) else rows
+        return rows[np.argsort(-p[rows], kind="stable")]
 
     def concept_random_frames(self, n: int = 24, vr: bool = False) -> list[dict]:
         """A fresh handful of random frames — one per scene, rejects left out — to

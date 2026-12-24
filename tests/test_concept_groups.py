@@ -279,8 +279,8 @@ def test_checks_are_drawn_from_the_scenes_it_is_surest_about(svc, words):
     _marks(svc, slug, [3], 6, 0, start=6)
     svc.concept_train(slug)
     before = svc._cx_reg_path().read_bytes()
-    scores = svc.concept_scene_scores(slug)
-    order = sorted(scores, key=lambda s: -scores[s])
+    idx = svc.index()
+    order = [idx.scene_ids[i] for i in svc._cx_strongest(slug, idx, svc._cx_frame_probs(slug))]
     marked = {str(i) for i in range(6)}                               # a yes settles its scene
     where, seen = set(), set()
     for _ in range(12):
@@ -320,10 +320,12 @@ def test_the_score_moves_once_a_set(svc, words):
     assert len(set(last)) == 2                                        # nothing, then the score: when the last check was answered
     c = next(x for x in svc.concepts() if x["slug"] == slug)
     assert (c["accuracy"], c["scenes"]) == (out[-1]["accuracy"], out[-1]["scenes"])
-    x = ch[0]
+    x = min(ch, key=lambda x: x["rank"])
     svc.concept_label(slug, x["key"], x["t"], 1 - int(yes(x)), scene_id=x["scene_id"], rank=x["rank"])
     changed = next(v for v in svc.concepts() if v["slug"] == slug)
-    assert changed["checks"] == 12 and changed["accuracy"] < c["accuracy"]     # changed your mind: the same check, scored again
+    assert changed["checks"] == 12     # changed your mind: the same check, scored again
+    if x["rank"] < min(c["scenes"], changed["scenes"]):              # (further down than the score goes, it says nothing about it)
+        assert changed["accuracy"] < c["accuracy"]
     o = svc.concept_label(slug, x["key"], x["t"], None, scene_id=x["scene_id"], rank=x["rank"])
     assert o["accuracy"] is None and o["checks"] == 11                # taken back
     before = svc._cx_reg_path().read_bytes()
@@ -457,7 +459,7 @@ def test_concepts_taught_before_learn_again_from_their_marks(svc, colour):
     np.savez(f, **{k: z[k] for k in ("w", "b", "model")})             # as it was kept before
     reg = svc._cx_reg()
     reg[slug]["report"] = {"trained": True, "yes": 8, "no": 16, "model": svc._model_name(), "reliability": "taught well"}
-    reg[slug]["checks"], reg[slug]["checks_model"] = [{"key": "k1", "t": 0.0, "yes": 1, "rank": 3}] * 14, svc._model_name()
+    reg[slug]["checks"], reg[slug]["checks_model"] = [{"key": "k1", "t": 0.0, "yes": 1, "rank": 3}] * 14, svc._cx_eyes_model(reg[slug]["report"])
     reg[slug]["score"] = {"right": 1.0, "scenes": 20}
     svc._cx_save_reg(reg)
     marks = svc._cx_labels_path().read_bytes()

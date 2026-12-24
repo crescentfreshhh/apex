@@ -2161,3 +2161,13 @@ body.pt-on { overflow: hidden; }
 .pt-row { margin-bottom: 14px; } .pt-m { display: block; min-height: 18px; margin-top: 4px; font-size: 13px; color: var(--dim); } .pt-m.y { color: var(--ok); }
 @media (max-width: 800px) { #pt-view { padding: 12px; gap: 10px; } .pt-six.big { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 6px; } .pt-both { grid-template-columns: 1fr; }
   #pt-view header h2 { font-size: 17px; } #pt-view footer { gap: 8px; } #pt-view footer .btn { font-size: 14px; padding: 12px; flex: 1 1 40%; } }
+
+/* Find, for one of your concepts: Yes or No under every result */
+.cxf { display: flex; gap: 6px; padding: 7px 0 0; }
+.cxf button { flex: 1; height: 32px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--fg); font-size: 13px; cursor: pointer; }
+.cxf button:hover { border-color: var(--accent); }
+.cxf button[aria-pressed="true"] { background: rgba(var(--accent-rgb), .22); border-color: var(--accent); font-weight: 600; }
+.cxf button[data-say="0"][aria-pressed="true"] { background: rgba(255, 255, 255, .1); border-color: var(--dim); }
+.tile.cxf-no .thumbwrap { opacity: .35; }
+#cxf-bar { display: inline-flex; align-items: center; gap: 10px; }
+#cxf-bar[hidden] { display: none; }

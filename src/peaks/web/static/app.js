@@ -1573,6 +1573,7 @@ function renderHits(hits, container, previewMax) {
           : `<span class="score" data-score="${h.score}" title="How closely this frame matches">${(h.score * 100).toFixed(0)}%</span>`}
         <span class="t">${fmt(h.time)}</span>
       </div>
+      ${h.cx ? cxfRow(h) : ""}
       <div class="meta">
         <div class="title" title="${esc(title)}">${esc(title)}</div>
         <div class="sub" title="${esc(sub)}">${esc(sub)}</div>
@@ -1598,6 +1599,7 @@ function renderHits(hits, container, previewMax) {
     wireTileEdits(tile);
     const h = lastHits[i];
     const open = () => openViewerAt(i);
+    if (h.cx) cxfWire(tile, h);
     tile.querySelector(".play-btn")?.addEventListener("click", open);
     tile.querySelector(".thumbwrap")?.addEventListener("click", open);
     tile.querySelector(".thumb.up")?.addEventListener("click", (e) => thumb(h.key, h.time, 1, h.scene_id, e.currentTarget));
@@ -1605,6 +1607,38 @@ function renderHits(hits, container, previewMax) {
     tile.querySelector(".apex-btn")?.addEventListener("click", (e) => { saveMoment(h.scene_id, h.time); e.currentTarget.classList.add("flash"); });
   });
 }
+
+// --- teaching a concept from what Find shows for it: Yes or No on every result, again to take it back ---
+const cxF = { q: Promise.resolve() };                                   // one answer at a time, in the order you gave them
+const cxfRow = (h) => `<div class="cxf"><button type="button" data-say="1" aria-pressed="${h.said === 1}">Yes</button><button type="button" data-say="0" aria-pressed="${h.said === 0}">No</button></div>`;
+function cxfWire(tile, h) {
+  const paint = () => {
+    tile.classList.toggle("cxf-no", h.said === 0);
+    tile.querySelectorAll(".cxf button").forEach((b) => b.setAttribute("aria-pressed", String(h.said === +b.dataset.say)));
+  };
+  paint();
+  tile.querySelector(".cxf").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-say]"); if (!b) return;
+    const was = h.said ?? null, now = was === +b.dataset.say ? null : +b.dataset.say;
+    if (h.first === undefined) h.first = was;
+    h.said = now; paint(); cxfSay();
+    cxF.q = cxF.q.then(() => api(`/api/concepts/${encodeURIComponent(h.cx)}/label`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key: h.key, t: h.time, scene_id: h.scene_id, label: now }) }))
+      .catch((x) => { toast(`That answer wasn't saved: ${x.message}`, true); if (h.said !== now) return;
+        h.said = was; cxfSay(); if (tile.isConnected) paint(); });
+  });
+}
+function cxfSay() {                                                     // what's been said since this search, and a way to see what it changed
+  const el = $("#cxf-bar"); if (!el) return;
+  el.hidden = !searchResults.some((h) => h.cx);
+  const n = searchResults.filter((h) => h.first !== undefined && h.first !== h.said).length;
+  el.querySelector("span").textContent = n ? `${plural(n, "answer")} saved` : "Yes or No on a result teaches this concept";
+  el.querySelector("button").hidden = !n;
+}
+$("#cxf-again")?.addEventListener("click", async (e) => {
+  const b = e.currentTarget; b.disabled = true;
+  try { await cxF.q; $("#q").value = currentContext.q || $("#q").value; await textSearch(); } finally { b.disabled = false; }
+});
 
 // --- taste: explicit thumbs → trained preference ranking -------------------
 async function thumb(key, time, label, sceneId, btn) {
@@ -1685,6 +1719,7 @@ function searchQuery() {
 const matchMin = () => parseFloat($("#match-min")?.value) || 0;
 function onSearchResults(items) {
   searchResults = (items || []).slice().sort((a, b) => b.score - a.score);
+  cxfSay();
   const bar = $("#results-bar");
   const sl = $("#match-min");
   if (!searchResults.length) { if (bar) bar.hidden = true; renderHits([]); return; }

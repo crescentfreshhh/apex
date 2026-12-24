@@ -1196,8 +1196,14 @@ def create_app(cfg=None):
         slugs = [s for s, nm in service.trained_concepts() if nm.strip().lower() == q.strip().lower()]
         if slugs:                                  # (flat and VR scenes both, when it's taught for both)
             each = [service.concept_found(s, top_k=top_k, per_scene=per_scene if per_scene > 0 else None, min_score=min_score) for s in slugs]
-            hits = sorted((h for hs, _ in each for h in hs), key=lambda h: -h.score)[:top_k]
-            out = _search_payload(service, hits, enrich=enrich)
+            hits = sorted(((h, s) for s, (hs, _) in zip(slugs, each) for h in hs), key=lambda x: -x[0].score)[:top_k]
+            out = _search_payload(service, [h for h, _ in hits], enrich=enrich)
+            store = service._cx_store()
+            yes = {s: store.labeled_ids(s) for s in slugs}         # (what you said no to isn't in here)
+            of = {(h.key, round(h.time, 2)): s for h, s in hits}
+            for it in out["items"]:                                # which concept a Yes or No on it teaches
+                it["cx"] = s = of[it["key"], it["time"]]
+                it["said"] = 1 if (it["key"], it["time"]) in yes[s] else None
             out["found"] = {k: sum(f[k] for _, f in each) for k in ("moments", "scenes")}
             out["found"].update({k: next(f[k] for _, f in each if f.get(k)) for k in ("eased", "why") if any(f.get(k) for _, f in each)})
             out["concept"] = q.strip()
