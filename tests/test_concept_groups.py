@@ -505,3 +505,41 @@ def test_the_main_frames_are_never_dropped_to_make_room(svc, colour, monkeypatch
     assert svc._cx_load_clip("c") is False and built == [] and svc._model_name() in svc._index
     monkeypatch.setattr(memwatch, "soft_limit_bytes", lambda: 19 << 30)
     assert svc._cx_load_clip("c") is True and built == ["c"]
+
+
+def test_the_next_set_is_ready_while_you_answer_and_the_score_stays_fair(svc, words):
+    slug = svc.concept_create("PD")["slug"]
+    _marks(svc, slug, [1], 6, 1)
+    assert svc.concept_candidates(slug, 12, draw=5, ahead=True) == []             # nothing learned: every answer still changes what to ask
+    _marks(svc, slug, [3], 6, 0, start=6)
+    svc.concept_train(slug)
+    yes, shown, ready, same, scored = (lambda x: look_of(x) == 1), [], 0, 0, []
+    fr = svc.concept_candidates(slug, 6, draw=1)
+    for k in range(2, 5):
+        shown += [x["scene_id"] for x in fr]
+        _answer(svc, slug, fr[:2], yes)
+        was = svc._cx_reg_path().read_bytes()
+        soon = svc.concept_candidates(slug, 6, skip=shown, draw=k, ahead=True)
+        assert svc._cx_reg_path().read_bytes() == was
+        out = _answer(svc, slug, fr[2:], yes)                                     # the set on screen still counts in full
+        scored.append(out[-1]["checks"])
+        fr = svc.concept_candidates(slug, 6, skip=shown, draw=k)
+        got = {(x["key"], x["t"]) for x in soon}
+        ready, same = ready + sum((x["key"], x["t"]) in got for x in fr), same + len(fr)
+        assert len(fr) == 6 and not {x["scene_id"] for x in fr} & set(shown) and len({x["scene_id"] for x in fr}) == 6
+        assert sum(x["check"] for x in fr) == 2
+    assert ready >= 0.8 * same and scored == [2, 4, 6]
+
+
+def test_what_is_checked_is_still_drawn_at_random(svc, words):
+    slug = svc.concept_create("PD")["slug"]
+    _marks(svc, slug, [1], 6, 1)
+    _marks(svc, slug, [3], 6, 0, start=6)
+    svc.concept_train(slug)
+    n: dict = {}
+    for d in range(300):
+        for x in svc.concept_candidates(slug, 9, draw=d, ahead=True):
+            if x["check"]:
+                n[x["rank"]] = n.get(x["rank"], 0) + 1
+    seen = np.array(sorted(n.values()))
+    assert len(seen) > 10 and seen.sum() == 900 and seen.max() < 3 * seen.mean() and seen.min() > seen.mean() / 3

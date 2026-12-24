@@ -879,7 +879,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         for h in (0, 1):
             mine = np.flatnonzero(fav & (half[scene] == h))
             other = best & (half != h)
-            k = int(np.clip(len(mine) // FRAMES_PER_GROUP, 2, GROUPS // 2))
+            k = int(np.clip(len(mine) // FRAMES_PER_GROUP, 2, GROUPS[0] // 2))
             if len(mine) < k or not other.any():
                 continue
             km = MiniBatchKMeans(k, batch_size=4096, n_init=3, max_iter=60, random_state=0).fit(X[mine])

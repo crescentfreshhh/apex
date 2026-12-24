@@ -5882,14 +5882,14 @@ window.addEventListener("keydown", (e) => {              // before the page's ow
 }, true);
 
 // --- teaching one concept: it takes the top of the page until you're done --------------------------
-const cxT = { slug: null, items: [], ans: [], at: 0, cols: 1, from: null, shown: new Set(), queue: [], back: 0, gen: 0, saves: Promise.resolve(), timer: 0 };
+const cxT = { slug: null, items: [], ans: [], at: 0, cols: 1, from: null, shown: new Set(), queue: [], back: 0, gen: 0, saves: Promise.resolve(), timer: 0, draw: 0, soon: 0 };
 const cxOn = () => !!cxT.slug;
 const cxScroller = () => { let e = $("#lab"); while (e && !/auto|scroll/.test(getComputedStyle(e).overflowY)) e = e.parentElement; return e || document.scrollingElement; };
 async function cxTeach(slug) {
   const box = $("#cx-teach"), sc = cxScroller(), it = cxList.find((c) => c.slug === slug);
   if (it) cxSetSide(!!it.vr);                             // opened from elsewhere: the page follows
   if (!cxOn()) { cxT.back = sc.scrollTop; cxT.queue = cxSorted().map((c) => c.slug); }      // "Next concept" follows the list as you saw it
-  if (cxT.slug !== slug) { cxT.shown.clear(); const c0 = cxList.find((c) => c.slug === slug) || {}; cxT.from = c0.accuracy == null ? null : [c0.accuracy, c0.scenes]; }
+  if (cxT.slug !== slug) { cxT.shown.clear(); cxT.soon = 0; const c0 = cxList.find((c) => c.slug === slug) || {}; cxT.from = c0.accuracy == null ? null : [c0.accuracy, c0.scenes]; }
   cxT.slug = slug; $("#lab").classList.add("teaching"); box.hidden = false;
   box.style.setProperty("--cx-pad", getComputedStyle(sc).paddingTop);      // the heading sticks right under the top bar
   sc.scrollTop = 0; document.activeElement?.blur?.();
@@ -5898,17 +5898,28 @@ async function cxTeach(slug) {
 async function cxMore() {
   clearTimeout(cxT.timer);
   const g = ++cxT.gen, slug = cxT.slug;
-  cxT.items = []; cxT.ans = []; cxT.at = 0;
+  cxT.items = []; cxT.ans = []; cxT.at = 0; const draw = cxT.soon || cxDrawNo(); cxT.soon = 0;
   cxDraw("Finding frames to ask you about…");
   try {
     const n = cxFit(...cxTeachRoom()).n;                  // as many as fit without scrolling
     await cxT.saves;                                     // your last answers count towards what it asks next
-    const items = await api(`/api/concepts/${encodeURIComponent(slug)}/teach?n=${n}&fresh=1&skip=${[...cxT.shown].slice(-600).join(",")}`);
+    const items = await api(`/api/concepts/${encodeURIComponent(slug)}/teach?n=${n}&fresh=1&draw=${draw}&skip=${cxSkip()}`);
     if (g !== cxT.gen) return;
     cxT.items = items; items.forEach((x) => cxT.shown.add(String(x.scene_id)));
     cxDraw(items.length ? "" : "Nothing left to ask about right now.");
     if (cxScroller().scrollTop > 0) cxScroller().scrollTop = 0;
   } catch (e) { if (g === cxT.gen) cxDraw(e.message); }
+}
+const cxDrawNo = () => 1 + Math.floor(Math.random() * 2 ** 31), cxSkip = () => [...cxT.shown].slice(-600).join(",");
+async function cxAhead() {                               // a third of the way in: the next set's pictures, cut while you answer
+  if (cxT.soon || !cxT.items.length || cxT.items.length - cxLeft() < cxT.items.length / 3) return;
+  const g = cxT.gen, slug = cxT.slug, n = cxT.items.length, w = cxT.w; cxT.soon = cxDrawNo();
+  try {
+    await cxT.saves;
+    if (g !== cxT.gen) return;
+    const next = await api(`/api/concepts/${encodeURIComponent(slug)}/teach?n=${n}&fresh=1&ahead=1&draw=${cxT.soon}&skip=${cxSkip()}`);
+    if (cxT.slug === slug) next.forEach((x) => lanePrefetch(cxPic(x, w)));
+  } catch { /* only a head start */ }
 }
 function cxDraw(say = "") {
   const c = cxList.find((x) => x.slug === cxT.slug) || { name: cxT.slug, yes: 0, no: 0, reliability: "" }, strip = cxStrip(c);
@@ -5921,7 +5932,7 @@ function cxDraw(say = "") {
       <div class="cx-ans"><button data-cx-y>Yes</button><button data-cx-n>No</button></div></div>`).join("")}</div>
     ${say ? `<p class="dim">${esc(say)}</p>` : ""}`;
   cxPaint();
-  const f = cxRefit();
+  const f = cxRefit(); cxT.w = f.w;
   document.querySelectorAll("#cx-teach [data-frame]").forEach((im) => { im.dataset.lsrc = cxPic(cxT.items[+im.dataset.frame], f.w); });
 }
 const cxTeachRoom = () => { const box = $("#cx-teach"); return cxRoom(box.querySelector(".cx-grid"), box, parseFloat(getComputedStyle(cxScroller()).paddingBottom) + 2); };
@@ -5965,6 +5976,7 @@ function cxAnswer(i, v) {                                // the same answer agai
     } catch (err) { toast(err.message, true); if (g === cxT.gen) cxT.ans[i] = was; }
     if (cxT.slug === slug && $("#cx-count")) cxPaint();
   });
+  cxAhead();
   if (cxLeft() === 0) cxT.timer = setTimeout(async () => { await cxT.saves; if (g === cxT.gen && cxOn() && cxLeft() === 0) cxMore(); }, 900);
 }
 const cxLeft = () => cxT.items.filter((_, i) => cxT.ans[i] === undefined).length;

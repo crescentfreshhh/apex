@@ -26,6 +26,7 @@ import json
 import re
 import threading
 import time
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -545,19 +546,22 @@ class ConceptsMixin:
 
     # --- teaching ------------------------------------------------------------------------
 
-    def concept_candidates(self, name_or_slug: str, n: int = SEED_N, skip=()) -> list[dict]:
+    def concept_candidates(self, name_or_slug: str, n: int = SEED_N, skip=(), draw: int | None = None, ahead: bool = False) -> list[dict]:
         """Frames to mark yes/no. They follow the look of the frames you said yes to;
         the name is only a label. Half look-alikes, half near misses; once trained,
         mostly the look-alikes it's least sure about. Only a concept with no yes yet
         starts from its name (a CLIP text match) and some varied frames.
         Once trained, a third are checks (`check`): the frames its score is made of.
-        `skip`: scenes already shown this sitting, so "More" is always new ones."""
+        `skip`: scenes already shown this sitting, so "More" is always new ones.
+        `ahead`: what set number `draw` will most likely be, while you still answer the one
+        before it, so its pictures can be cut by then. Asking again with that `draw` gives the
+        real one: the same frames, but what's checked goes by all of your answers."""
         slug = self._cx_slug_of(name_or_slug)
         idx = self.index(self._model_name())
         if idx.size == 0:
             return []
         done = self._cx_store().labeled_ids(slug)
-        rng = np.random.default_rng()
+        rng = np.random.default_rng(draw)
         side = self._cx_side(idx, self._cx_is_vr(slug))        # flat scenes for a flat concept, VR for VR
         mine = np.flatnonzero(side)
         picked: list[int] = []
@@ -579,15 +583,21 @@ class ConceptsMixin:
                     return
 
         p = self._cx_frame_probs(slug)
+        if ahead and p is None:                                 # each answer still changes what to ask
+            return []
         more = self._cx_more(slug)
         if p is not None and more is not None and more["eyes"] == "detail":
             looks, taught = None, True                          # what it goes by isn't the look
         else:
             looks, taught = self._cx_looks(slug, idx, side)
-        ranks = self._cx_checks(slug, idx, p, max(1, n // 3) if n > 1 else int(rng.random() < 0.3), seen_scene, rng)
+        ranks = self._cx_checks(slug, idx, p, max(1, n // 3) if n > 1 else int(rng.random() < 0.3), seen_scene, rng, draw, ahead)
         checks = list(ranks)
         seen_scene |= {str(idx.scene_ids[i]) for i in checks}
         total, n = n, n - len(checks)
+        soon = self.__dict__.setdefault("_cx_soon", {})
+        was = None if ahead or draw is None else soon.pop(slug, None)
+        if was and p is not None and was[:3] == (draw, id(idx), getattr(idx, "gen", 0)):
+            take(was[3], n)                                     # got ready while you answered
         if looks is not None and not (looks["spread"] and p is not None):
             self._cx_by_look(looks, p, total, len(checks), take, picked, side)
         elif p is not None:                                     # a detail (hair, a prop) that turns up in every look: anywhere
@@ -609,6 +619,8 @@ class ConceptsMixin:
             except Exception:  # noqa: BLE001 — CLIP is a seed, not a requirement
                 pass
             take(rng.permutation(mine)[: n * 40 if not seen_scene else 20000], n)
+        if ahead:
+            soon[slug] = (draw, id(idx), getattr(idx, "gen", 0), picked[:n])
         out = picked[:n] + checks
         if checks:
             out = [out[i] for i in rng.permutation(len(out))]   # nothing gives a check away
@@ -617,7 +629,7 @@ class ConceptsMixin:
                  "guess": None if p is None else round(float(p[i]), 2),       # shown only once you've answered
                  "thumb": f"/api/frame?key={idx.keys[i]}&t={float(idx.times[i]):g}"} for i in out]
 
-    def _cx_checks(self, slug: str, idx, p, k: int, skip: set, rng) -> dict[int, int]:
+    def _cx_checks(self, slug: str, idx, p, k: int, skip: set, rng, draw=None, ahead: bool = False) -> dict[int, int]:
         """Up to k frames that make a fair test → {frame: how many scenes it was surer
         of}: the clearest frame of scenes drawn at random from its surest ones, as far
         as twice where it can be trusted now, none your marks settle already."""
@@ -635,14 +647,20 @@ class ConceptsMixin:
             a, b = idx._key_rows[idx.sid_key[s]]
             best[s] = a + int(np.argmax(p[a:b]))
         rounds = self.__dict__.setdefault("_cx_round", {})
-        was = rounds.pop(slug, None)
+        was = rounds.get(slug) if ahead else rounds.pop(slug, None)
         now = {"order": order, "order_t": {s: float(idx.times[i]) for s, i in best.items()},
                "scene": {idx.keys[i]: s for s, i in best.items()}}
         known = self._cx_known(slug, now)
         done = self._cx_store().labeled_ids(slug)
         pool = [n for n, s in enumerate(order) if s not in known and s not in skip
                 and (idx.keys[best[s]], round(now["order_t"][s], 2)) not in done]
-        out = {best[order[n]]: int(n) for n in (pool[i] for i in rng.permutation(len(pool))[:k])}
+        if draw is None:
+            pool = [pool[i] for i in rng.permutation(len(pool))]
+        else:                                          # as random, but each scene's place in it stays if the others change
+            pool.sort(key=lambda n: zlib.crc32(f"{draw}:{order[n]}".encode()))
+        out = {best[order[n]]: int(n) for n in pool[:k]}
+        if ahead:                                      # nothing's been asked yet
+            return out
         now["left"] = {(idx.keys[i], round(float(idx.times[i]), 2)) for i in out}
         # the last set wasn't finished, or has no score yet: this one's first answer scores it
         now["due"] = not out or bool(was and (was["left"] or was["due"])) or (not got and len(v.get("checks") or []) >= SCORE_FROM)

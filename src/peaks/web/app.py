@@ -3101,9 +3101,9 @@ def create_app(cfg=None):
         raise HTTPException(404, "no such step")
 
     @app.get("/api/concepts/{name}/teach")
-    def concepts_teach(name: str, n: int = Query(12, ge=1, le=48), skip: str = ""):
+    def concepts_teach(name: str, n: int = Query(12, ge=1, le=48), skip: str = "", draw: int | None = Query(None, ge=0), ahead: bool = False):
         try:
-            return service.concept_candidates(name, n=n, skip=[s for s in skip.split(",") if s][:600])
+            return service.concept_candidates(name, n=n, skip=[s for s in skip.split(",") if s][:600], draw=draw, ahead=ahead)
         except LookupError as exc:
             raise HTTPException(404, str(exc))
 
