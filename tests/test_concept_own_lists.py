@@ -211,6 +211,7 @@ def test_the_page_starts_it_and_reading_changes_nothing(lib, monkeypatch):
     bank = "acts" + lib.side
     assert c.get(f"/api/concept-groups?bank={bank}").json()["group"] is None and not lib._cg_path(bank).exists()
     assert c.post("/api/concept-groups/like", json={"t": 3}).status_code == 400
+    assert c.post("/api/concept-groups/more", json={"id": "gone", "bank": bank}).status_code == 404
     assert c.post("/api/concept-groups/like", json={"scene_id": "7", "t": 30, "bank": "nope"}).status_code == 400
     assert c.post("/api/concept-groups/like", json={"scene_id": "7", "t": 30, "bank": bank}).status_code == 200
     for _ in range(100):
@@ -511,3 +512,61 @@ def test_the_same_batches_on_one_core_and_on_many_and_how_long_each_step_took(li
     if src == "acts":
         both = lib.concept_groups(bank="all" + lib.side)["took"]
         assert [x["what"] for x in both["lists"]] == ["positions"] and both["s"] == took["s"]
+
+
+@pytest.mark.parametrize("src", list(TRUTH))
+def test_more_like_it_goes_on_through_the_scenes_a_screen_at_a_time(lib, src):
+    from peaks.web import cxgroups
+
+    bank = src + lib.side
+    lib.run_concept_groups(bank=bank)
+    usual = lib.concept_groups(bank=bank)["group"]
+    assert usual["ahead"] is None and usual["past"] == 0
+    with pytest.raises(ValueError):
+        lib.concept_group_more(usual["id"], 24, bank=bank)                    # only from a frame you pointed at
+    lib.run_concept_groups(bank=bank, like=("7", 20.0))
+    whole = [tuple(x[:2]) for x in lib._cg_state(bank)["groups"][0]["items"]]
+    assert len({k for k, _ in whole}) == len(whole) <= cxgroups.KEEP_LIKE and (src == "body" or len(whole) > cxgroups.KEEP_FRAMES)
+    g = lib.concept_groups(9, bank=bank)["group"]
+    screens = [g]
+    while g["ahead"] > 9:
+        lib.concept_group_more(g["id"], 9, bank=bank)
+        g = lib.concept_groups(9, bank=bank)["group"]
+        assert g["id"] == screens[0]["id"] and g["past"] + g["ahead"] == len(whole)
+        screens.append(g)
+    assert [(x["key"], x["t"]) for s in screens for x in s["items"]] == whole and len(screens) > 3
+    with pytest.raises(ValueError):
+        lib.concept_group_more(g["id"], 9, bank=bank)
+    for s in screens[-2:1:-1]:                                                # Undo: a screen back each time
+        assert lib.concept_groups(bank=bank)["undo"] == "more like this"
+        lib.concept_group_undo(bank=bank)
+        assert lib.concept_groups(9, bank=bank)["group"] == s
+    lib.run_concept_groups(bank=bank)                                         # looking again leaves you where you were
+    assert lib.concept_groups(9, bank=bank)["group"] == screens[2]
+    lib.concept_group_later(g["id"], bank=bank)
+    assert lib.concept_groups(bank=bank)["group"]["id"] != g["id"]
+    lib.concept_group_undo(bank=bank)
+    out = lib.concept_group_name(g["id"], "third", n=9, bank=bank)            # only what's on screen
+    marked = {(x.key, x.time) for x in lib._cx_store().for_profile(out["slug"]) if x.label}
+    assert marked == {(x["key"], x["t"]) for x in screens[2]["items"]}
+    lib.concept_group_undo(bank=bank)
+    assert lib.concept_groups(9, bank=bank)["group"] == screens[2] and lib.concepts() == []
+
+
+def test_more_like_it_in_all_patterns_stays_with_that_batch(lib):
+    every = "all" + lib.side
+    lib.run_concept_groups(bank="acts" + lib.side)
+    lib.run_concept_groups(bank="wear" + lib.side)
+    lib.run_concept_groups(bank="wear" + lib.side, like=("7", 20.0))
+    lib._cg_state(every)["turn"] = 1
+    g = lib.concept_groups(9, bank=every)["group"]
+    assert g["like"] == "wear"
+    for past in (9, 18):
+        lib.concept_group_more(g["id"], 9, bank=every)
+        now = lib.concept_groups(9, bank=every)["group"]
+        assert now["id"] == g["id"] and now["past"] == past
+    for past in (9, 0):
+        lib.concept_group_undo(bank=every)
+        now = lib.concept_groups(9, bank=every)["group"]
+        assert now["id"] == g["id"] and now["past"] == past
+    assert now == g and lib.concept_groups(bank=every)["undo"] is None

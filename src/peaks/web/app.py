@@ -3076,7 +3076,7 @@ def create_app(cfg=None):
 
     @app.post("/api/concept-groups/{act}")
     def concept_groups_act(act: str, body: dict = Body(default={})):
-        """name {id, name, no: [[key, t]], n} · round {slug, items} · later {id} · blacklist {id} · unskip · undo, all with `bank`"""
+        """name {id, name, no: [[key, t]], n} · round {slug, items} · later {id} · more {id, n} · blacklist {id} · unskip · undo, all with `bank`"""
         bank = _bank(body.get("bank"))
         try:
             if act == "name":
@@ -3089,6 +3089,8 @@ def create_app(cfg=None):
                 return service.concept_group_round(str(body.get("slug")), items, bank=bank)
             if act == "later":
                 return service.concept_group_later(str(body.get("id")), bank=bank)
+            if act == "more":
+                return service.concept_group_more(str(body.get("id")), n=max(1, min(int(body.get("n") or 24), 96)), bank=bank)
             if act == "blacklist":
                 return service.concept_group_blacklist(str(body.get("id")), bank=bank)
             if act == "unskip":

@@ -5732,7 +5732,7 @@ let cxVr = (() => { try { return localStorage.getItem("peaks.cxSide") === "vr"; 
 function cxSetSide(vr, load = true) {
   if (vr !== cxVr) {
     cxVr = vr; try { localStorage.setItem("peaks.cxSide", vr ? "vr" : "flat"); } catch { /* private window */ }
-    $("#cx-rand").hidden = true; cxR.name = ""; cg.d = null; cg.wall = null; cg.round = null; cg.no.clear(); cg.name = "";
+    $("#cx-rand").hidden = true; cxR.name = ""; cg.d = null; cg.wall = cg.back = null; cg.round = null; cg.no.clear(); cg.name = "";
     if (load) { renderConcepts(); cgLoad(); }
   }
   document.querySelectorAll("#cx-side [data-side]").forEach((x) => { const on = (x.dataset.side === "vr") === cxVr; x.classList.toggle("on", on); x.setAttribute("aria-pressed", on); });
@@ -6337,8 +6337,16 @@ function cgFit() {                                       // Discover: frames, na
     cg.fitFor = all.id; all.items = all.items.slice(0, f.n); cg.keep = f.n;
     [...grid.children].slice(f.n).forEach((c) => c.remove());
     const b = $("[data-cg-save]"); if (b) b.textContent = cgSaveText();
+    cgNth();
   }
   cxLay(grid, cxFit(...room, { n: all.items.length }));
+}
+function cgNth() {                                       // a frame you pointed at: which ones these are, and if there are more
+  const g = cg.d?.group, b = $("#cg [data-cg-more]"), s = $("#cg .cg-nth"); if (!b || !s) return;
+  const n = g.items.length, all = g.past + g.ahead;
+  b.disabled = g.ahead <= n;
+  b.title = b.disabled ? "That's all of them for the frame you picked" : "The next closest scenes, none twice. Saves nothing (M)";
+  s.textContent = n < all ? `${g.past + 1} to ${g.past + n} of the ${plural(all, "scene")} closest to the frame you picked` : `The ${plural(all, "scene")} closest to the frame you picked`;
 }
 const cgSaveText = () => `Save ${cg.d.group.items.length - cg.no.size} as yes${cg.no.size ? `, ${cg.no.size} as no` : ""}`;
 const cgOpen = () => $("#lab")?.classList.contains("active") && labCur === "concepts";
@@ -6383,8 +6391,9 @@ function likeMenu(b) {
   m.likeFrom = b; m.likeTop = r.top; m.querySelector("button").focus({ preventScroll: true });
   m.onclick = async (e) => {
     const k = e.target.closest("[data-k]"); if (!k || cg.busy) return;
+    const wall = m.likeFrom.closest("#cg") && cg.wall;
     vmenuClose(); cg.busy = true;
-    try { await cgLike(k.dataset.k, x.scene_id, x.t, cxVr, { name, slug, pic: x.thumb }); } finally { cg.busy = false; }
+    try { if (await cgLike(k.dataset.k, x.scene_id, x.t, cxVr, { name, slug, pic: x.thumb }) && wall) { cg.back = wall; x.picked = true; } } finally { cg.busy = false; }
   };
 }
 document.addEventListener("click", (e) => {              // (capture: a click on ⋯ isn't one on the picture)
@@ -6413,9 +6422,9 @@ async function cgLoad() {
   let d; const bank = cgBank();
   try { d = await api(`/api/concept-groups?n=${cgN()}&bank=${bank}`); if (bank !== cgBank()) return; }
   catch (e) { if (!cg.d) $("#cg").innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
-  const was = cg.d?.group?.id, ran = cg.d?.job?.status === "running";
+  const at = (g) => g && `${g.id} ${g.past}`, same = d.group?.id === cg.d?.group?.id, was = at(cg.d?.group), ran = cg.d?.job?.status === "running";
   cg.d = d;
-  if (d.group?.id !== was) { cg.no.clear(); cg.name = ""; cg.fitFor = null; }
+  if (at(d.group) !== was) { cg.no.clear(); if (!same) cg.name = ""; cg.fitFor = null; }        // (the next ones like it keep the name you typed)
   else if (d.group && cg.fitFor === d.group.id) d.group.items = d.group.items.slice(0, cg.keep);
   const on = d.job?.status === "running", w = cg.want;
   if (w && !on) {                                        // the batch you asked for is here: with its name, if it had one
@@ -6423,13 +6432,14 @@ async function cgLoad() {
     if (w.bank === bank || d.job?.bank !== w.bank) cg.want = null;
   }
   if (ran && !on && d.job?.status === "error") toast(String(d.job.error || "").replace(/^\w+Error: /, ""), true);
+  if (ran && !on && cg.wall && w?.bank === bank && d.job?.status === "done") toast("Your batch is ready. Click Back to batches to see it");
   if (!cg.round && !cg.wall && !cgSame()) cgRender();
   clearTimeout(cg.timer);                                // one at a time, however many asked
   if (on) cg.timer = setTimeout(cgPoll, 1500);
 }
 // what's on screen: the same as at the last look? Then only the top line changes, and the pictures stay put
 const cgWaits = () => cg.d?.job?.status === "running" && (cg.d.job.bank || "") === cgBank() && cg.want?.bank === cgBank();
-const cgKey = () => cgWaits() ? `waiting ${cg.want.pic}` : cg.d?.group ? `${cgBank()} ${cg.d.group.id} ${cg.d.group.again}` : "";
+const cgKey = () => cgWaits() ? `waiting ${cg.want.pic}` : cg.d?.group ? `${cgBank()} ${cg.d.group.id} ${cg.d.group.again} ${cg.d.group.past}` : "";
 function cgTop1(html) {                                  // the top line without what may change under your hands, and what it says
   const x = document.createElement("div"); x.innerHTML = html;
   const s = x.querySelector(".cg-stat"), said = s.textContent; s.textContent = ""; x.querySelector("#cg-try").removeAttribute("value");
@@ -6468,7 +6478,7 @@ async function cgTry(q, skip = 0) {                      // your own words: pict
     toast(err || d.why || (skip ? "That's all of them." : "Nothing found."), !!(err || d.why));
     cg.wall = was?.items.length ? was : null; return cg.wall ? cgRender() : cgLoad();
   }
-  cg.wall = { items: d.items, q, skip, more: d.more, of: d.of }; cgRender(); cgTop();
+  cg.back = null; cg.wall = { items: d.items, q, skip, more: d.more, of: d.of }; cgRender(); cgTop();
 }
 const cgMoreTry = () => cg.wall?.more && cgTry(cg.wall.q, cg.wall.skip + cg.wall.items.length);
 const cgTryBox = () => `<form class="cg-try" title="Look at pictures of anything you can describe. Nothing is saved. Put - before a word to steer away from it."><input id="cg-try" value="${esc(cg.q || "")}" placeholder="Type anything to see it" maxlength="200" autocomplete="off" aria-label="Type anything to see pictures of it" /><button class="btn sm">Show me</button></form>`;
@@ -6479,14 +6489,14 @@ async function cgWall() {
   try { items = await api(`/api/concepts-wall?n=${cgWallN()}&vr=${cxVr}`); } catch (e) { err = e.message; }
   if (!cg.wall || bank !== cgBank()) return;
   if (!items.length) { cg.wall = null; toast(err || "Peaks is still loading your library's frames. Try again in a minute.", true); return cgLoad(); }
-  cg.wall = { items }; cgRender(); cgTop();
+  cg.back = null; cg.wall = { items }; cgRender(); cgTop();
 }
 function cgWallDraw(box) {
   const w = cg.wall;
   box.innerHTML = `<div class="cx-teach-h"><h3>${w.q ? `“${esc(w.q)}”` : "Wall"}</h3>${cgTryBox()}<span class="faint small">${w.q ? `Nothing is saved. Click a picture to find more like it.${w.of && w.of[0] < w.of[1] ? ` Searched ${w.of[0].toLocaleString()} of ${plural(w.of[1], "scene")}: the ones with CLIP embeds.` : ""}`
       : "Click what catches your eye. Peaks finds more of it, and you name it."}</span><span class="grow"></span>
       ${w.q ? `<button class="btn sm" data-cg-try-more ${w.more ? "" : "disabled"} title="The next best matches (N)">Show more</button>` : ""}<button class="btn sm ${w.q ? "ghost" : ""}" data-cg-wall title="A fresh set of very different pictures${w.q ? "" : " (N)"}">${w.q ? "Wall" : "New wall"}</button><button class="btn sm ghost" data-cg-wall-x>Back to batches</button></div>
-    <div class="cx-grid two cg-wall">${cg.wall.items.map((x, i) => `<button type="button" class="cx-cell cg-cell" data-like="${i}" aria-haspopup="menu" aria-label="Find more like picture ${i + 1}"><img data-lsrc="${cxPic(x, 640)}" alt="" /></button>`).join("")}</div>`;
+    <div class="cx-grid two cg-wall">${cg.wall.items.map((x, i) => `<button type="button" class="cx-cell cg-cell ${x.picked ? "picked" : ""}" data-like="${i}" aria-haspopup="menu" aria-label="Find more like picture ${i + 1}${x.picked ? ", picked already" : ""}"><img data-lsrc="${cxPic(x, 640)}" alt="" /></button>`).join("")}</div>`;
   cgWallFit();
 }
 function cgWallFit() {
@@ -6514,7 +6524,7 @@ function cgHead() {
   return `<div class="cx-teach-h"><h3>Discover</h3>
       <span class="seg cg-from" title="Where the patterns come from">${CG_FROM.map(([k, nm]) => `<button data-cg-from="${k}" class="${k === cgSrc ? "on" : ""}" aria-pressed="${k === cgSrc}">${nm}</button>`).join("")}</span>
       <span class="faint small cg-stat">${run ? esc(d.job.stage || "starting") + "…" + (d.job.started ? ` ${cgMin(Date.now() / 1000 - d.job.started)} so far` : "") : d.at ? `${plural(d.left, "pattern")} to look at${d.read ? `, from all ${d.read.frames.toLocaleString()} ${cxVr ? "VR" : "flat"} moments` : ""}${cgTook(d.took)}` : ""}</span>
-      <span class="grow"></span>${undo}${cgTryBox()}<button class="btn sm ghost" data-cg-wall title="Very different pictures from all over your library: click one to find more like it">Wall</button>${d.skipped && !run ? `<button class="btn sm ghost" data-cg-unskip title="The old Skip button hid these for good">Bring back ${d.skipped} skipped</button>` : ""}${find}</div>`;
+      <span class="grow"></span>${undo}${cg.back ? `<button class="btn sm" data-cg-back title="The same pictures you picked from">Back to ${cg.back.q ? `“${esc(cg.back.q.length > 24 ? cg.back.q.slice(0, 23) + "…" : cg.back.q)}”` : "the wall"}</button>` : ""}${cgTryBox()}<button class="btn sm ghost" data-cg-wall title="Very different pictures from all over your library: click one to find more like it">${cg.back ? "New wall" : "Wall"}</button>${d.skipped && !run ? `<button class="btn sm ghost" data-cg-unskip title="The old Skip button hid these for good">Bring back ${d.skipped} skipped</button>` : ""}${find}</div>`;
 }
 function cgRender() {
   const box = $("#cg"), d = cg.d, g = d?.group; if (!box || !d) return;
@@ -6550,14 +6560,15 @@ function cgRender() {
     return;
   }
   box.innerHTML = head + `<div class="cg-ask"><b>${CG_KIND[g.kind] || "What do these have in common?"}</b>
-      <span class="faint small">${g.count ? `<b class="cg-share">${g.count}</b> of your ${plural(g.of, "moment")}, in ${plural(g.scenes, "scene")}${g.clear ? ". Clearly more than in the rest of those scenes" : ""}` : g.share ? `In about <b class="cg-share">${cxPc(g.share[0])}%</b> of your ${cgSrc === "moments" ? "moments" : "Légendaires"}, ${cxPc(g.share[1])}% of the rest${cgSrc === "moments" ? " of those scenes" : ""}` : g.like ? `The ${plural(g.scenes, "scene")} closest to the frame you picked` : `Seen in ${plural(g.scenes, "scene")}`}${g.why ? ` · ${esc(g.why)}` : ""}${g.again ? " · you passed on this one before" : ""}. Click any that don't belong.</span></div>
+      <span class="faint small">${g.count ? `<b class="cg-share">${g.count}</b> of your ${plural(g.of, "moment")}, in ${plural(g.scenes, "scene")}${g.clear ? ". Clearly more than in the rest of those scenes" : ""}` : g.share ? `In about <b class="cg-share">${cxPc(g.share[0])}%</b> of your ${cgSrc === "moments" ? "moments" : "Légendaires"}, ${cxPc(g.share[1])}% of the rest${cgSrc === "moments" ? " of those scenes" : ""}` : g.like ? `<span class="cg-nth"></span>` : `Seen in ${plural(g.scenes, "scene")}`}${g.why ? ` · ${esc(g.why)}` : ""}${g.again ? " · you passed on this one before" : ""}. Click any that don't belong.</span></div>
     <div class="cg-grid">${g.items.map((x, i) => cgCell(x, i, cg.no.has(i) ? "no" : "")).join("")}</div>
     <div class="row cg-bar">${cxpBox("cg-name", cg.name, "Name it: new, or one you have")}
       <button class="btn pri" data-cg-save>${cgSaveText()}</button>
-      <button class="btn" data-cg-later-b title="Show me another pattern. This one may come round again (N)">New batch</button>
+      ${g.like ? `<button class="btn" data-cg-more>More like this</button>` : ""}
+      <button class="btn" data-cg-later-b title="${g.like ? "On to another pattern, not like this one" : "Show me another pattern"}. This one may come round again (N)">New batch</button>
       <button class="btn danger" data-cg-black title="Never show me this pattern again (B)">Blacklist this batch</button>
       ${g.names.length ? `<span class="cg-sug"><span class="faint small">Maybe</span>${g.names.map((n) => `<button class="btn sm ghost" data-cg-sug="${esc(n)}">${esc(n)}</button>`).join("")}</span>` : ""}</div>`;
-  cgFit();
+  cgNth(); cgFit();
   if (typing) { const i = document.getElementById(typing[0]); if (i) { i.focus({ preventScroll: true }); i.setSelectionRange(typing[1], typing[2]); } }
   if (cxP.id === "cg-name") cxpDraw();                   // the list was open: still is
 }
@@ -6590,6 +6601,11 @@ const cgLater = () => cgDo(async () => {
   if (cg.d.left < 2) { toast("That's the only pattern left. Look again to find more."); return; }
   await cgPost("later", { id: cg.d.group.id }); await cgLoad(); cgTop();
 });
+const cgMore = () => cgDo(async () => {
+  const g = cg.d?.group; if (!g?.like) return;
+  if (g.ahead <= g.items.length) { toast("That's all of them for the frame you picked."); return; }
+  await cgPost("more", { id: g.id, n: g.items.length }); await cgLoad(); cgTop();
+});
 const cgBlack = () => cgDo(async () => {
   if (!cg.d?.group) return;
   await cgPost("blacklist", { id: cg.d.group.id }); toast("Blacklisted. You won't see that pattern again."); await cgLoad(); cgTop();
@@ -6617,6 +6633,8 @@ $("#cg")?.addEventListener("click", (e) => {
   if (on("[data-cg-round]")) return cgRound();
   if (on("[data-cg-later]")) { cg.round = null; return cgRender(); }
   if (on("[data-cg-later-b]")) return cgLater();
+  if (on("[data-cg-more]")) return cgMore();
+  if (on("[data-cg-back]")) { cg.round = null; cg.wall = cg.back; cgRender(); return cgTop(); }
   if (on("[data-cg-black]")) return cgBlack();
   if (on("[data-cg-unskip]")) return cgUnskip();
   if (on("[data-cg-find]")) return cgDo(async () => { await cgPost("find"); await cgLoad(); });
@@ -6624,7 +6642,7 @@ $("#cg")?.addEventListener("click", (e) => {
 });
 $("#cg")?.addEventListener("submit", (e) => { e.preventDefault(); cgTry($("#cg-try").value); });
 $("#cg")?.addEventListener("input", (e) => { if (e.target.id === "cg-try") cg.q = e.target.value; });
-document.addEventListener("keydown", (e) => {            // Enter saves · N new batch · B blacklists
+document.addEventListener("keydown", (e) => {            // Enter saves · N new batch · M more like it · B blacklists
   if (!cgOpen() || cxOn() || !$("#viewer").hidden || !$("#cmdk").hidden || document.querySelector("dialog[open]") || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   if (e.target.id === "cg-name") { if (e.key === "Enter") { e.preventDefault(); cgSave(); } return; }
   if (e.target.closest("input, select, textarea") || !(cg.round || cg.wall || cg.d?.group) || cg.want && !$("#cg .cg-grid")) return;
@@ -6632,6 +6650,7 @@ document.addEventListener("keydown", (e) => {            // Enter saves · N new
   if (cg.wall) { if (k === "n") { e.preventDefault(); cg.wall.q ? cgMoreTry() : cgWall(); } return; }
   if (k === "enter" && !e.target.closest("button, a, summary")) { e.preventDefault(); cg.round ? cgRound() : cgSave(); }
   else if (k === "n") { e.preventDefault(); if (cg.round) { cg.round = null; cgRender(); } else cgLater(); }
+  else if (k === "m" && !cg.round) { e.preventDefault(); cgMore(); }
   else if (k === "b" && !cg.round) { e.preventDefault(); cgBlack(); }
 });
 

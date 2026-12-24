@@ -54,6 +54,7 @@ FRAMES_PER_GROUP = 40      # … and about this many frames in each when the lib
 MIN_SCENES = 12            # a pattern shows up in at least this many scenes
 LATER = 400                # batches you passed on that stay at the back after looking again
 KEEP_FRAMES = 96           # frames kept per group (one a scene)
+KEEP_LIKE = 480            # …for a frame you pointed at: enough to go on through, a screen at a time
 SHOW = 24
 ROUND_EDGE, ROUND_FAR = 8, 4   # the short round after naming: borderline frames, then clearly different ones
 SAME = 0.85                # two groups this alike are the same pattern
@@ -296,7 +297,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                 q = _unit(q + _unit(X[first[:16]].mean(axis=0)))
             order = np.argsort(-(X @ q))
             first = order[np.sort(np.unique(which[order], return_index=True)[1])]
-            groups = [(first[:KEEP_FRAMES * (1 if whom is None else 4)], {"like": own, "c": q})]
+            groups = [(first[:KEEP_LIKE * (1 if whom is None else 4)], {"like": own, "c": q})]
         elif own == "body":
             groups = traits
         elif own:
@@ -314,7 +315,8 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         if view is not None:
             groups = [(m, x) for m, x in groups if len(m)]
             C = np.stack([x["c"] if "c" in x else _unit(X[m].mean(axis=0)) for m, x in groups])
-            got = self._cg_every_frame(view, C, everyone, spans, stopped, stage, fit=0.0 if like is not None else FITS)
+            got = self._cg_every_frame(view, C, everyone, spans, stopped, stage, fit=0.0 if like is not None else FITS,
+                                       most=KEEP_FRAMES if like is None else KEEP_LIKE)
             if got is None:
                 return {"groups": 0}
             rows2, w2, g2, n2 = got
@@ -327,7 +329,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             last = np.array([float(idx.times[b - 1]) for _, b, _ in spans], dtype=np.float32)[which]
             ends = (t < ENDS * last) | (t > (1 - ENDS) * last)
             new = [old + np.flatnonzero(g2 == g) for g in range(len(groups))]
-            groups = [(new[g][:KEEP_FRAMES] if like is not None else np.concatenate([m, new[g]]), {**x, "n": int(n2[g])})
+            groups = [(new[g][:KEEP_LIKE] if like is not None else np.concatenate([m, new[g]]), {**x, "n": int(n2[g])})
                       for g, (m, x) in enumerate(groups)]
 
         def item(i):
@@ -374,7 +376,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             centre = q if like is not None else c if c is not None else _unit(X[mem].mean(axis=0))
             sim = X @ centre
             order = mem[np.argsort(-sim[mem])]
-            best = one_per_scene(order, KEEP_FRAMES)
+            best = one_per_scene(order, KEEP_FRAMES if like is None else KEEP_LIKE)
             if len(best) < few:
                 continue
             tally["found"] += 1
@@ -506,12 +508,12 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                 stage(len(out) / n)
         return out
 
-    def _cg_every_frame(self, view, C, scenes, spans, stopped, stage, fit: float = 0.0):
+    def _cg_every_frame(self, view, C, scenes, spans, stopped, stage, fit: float = 0.0, most: int = KEEP_FRAMES):
         """Puts every frame with the group it's most like. For each group the best frame of
         each of its best scenes (their rows, whose, which group), and how many scenes have one.
         `fit`: only those at least this much as like it as its clearest dozen are."""
         x, see = view
-        kept, most, T = [], KEEP_FRAMES + ROUND_EDGE, C.T
+        kept, most, T = [], most + ROUND_EDGE, C.T
 
         def best(rows, M, w):
             sim = see(M, w) @ T
@@ -938,7 +940,10 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                                
                                 "again": bool(g.get("again")), "like": g.get("like"), "share": g.get("share"),
                                 "count": g.get("count"), "of": g.get("of"), "clear": bool(g.get("clear")),
-                                "items": self._cg_frames(self._cg_own(g["items"], bank)[:n])}
+                                "items": self._cg_frames(self._cg_own(g["items"], bank)[:n]),
+                                # one you pointed at goes on: how many scenes are left, these too, and how many you've been through
+                                "ahead": len(self._cg_own(g["items"], bank)) if g.get("like") else None,
+                                "past": sum(map(len, g.get("past") or []))}
             return out
 
     # --- your own words, to look at -------------------------------------------------------------------
@@ -1071,13 +1076,13 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                     "left": sum(len(st["groups"]) for st in all_.values()), "undo": (last or {}).get("label"),
                     "skipped": sum(self._cg_old_skip(s) for st in all_.values() for s in st["seen"])}
 
-    def _cg_in_mix(self, bank: str, gid: str, act) -> dict:
-        """Does it in the list that batch is from; then it's the next one's turn."""
+    def _cg_in_mix(self, bank: str, gid: str, act, stay: bool = False) -> dict:
+        """Does it in the list that batch is from; then it's the next one's turn (`stay`: still this one's)."""
         with self._cg_lock():
             banks = self._cg_mixed(bank)
             b = next((b for b in banks if any(g["id"] == gid for g in self._cg_state(b)["groups"])), banks[0])
             out = act(gid, bank=b)
-            self._cg_state(bank).update(turn=(banks.index(b) + 1) % len(banks), was=b)
+            self._cg_state(bank).update(turn=(banks.index(b) + (not stay)) % len(banks), was=b)
             self._cg_save(bank)
         return out
 
@@ -1100,6 +1105,24 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             st["last"] = {"kind": "later", "label": "new batch", "group": g}
             self._cg_save(bank)
         return {"later": gid, "left": len(st["groups"])}
+
+    def concept_group_more(self, gid: str, n: int = SHOW, bank: str = "") -> dict:
+        """The next scenes like the frame you pointed at: the first `n`, on screen now, are behind you."""
+        if bank.startswith("all"):
+            return self._cg_in_mix(bank, gid, lambda gid, bank: self.concept_group_more(gid, n, bank), stay=True)
+        with self._cg_lock():
+            st = self._cg_state(bank)
+            i, g = self._cg_get(gid, bank)
+            own = self._cg_own(g["items"], bank)
+            if not g.get("like") or len(own) <= n:
+                raise ValueError("that's all of them for this frame")
+            k = g["items"].index(own[n])
+            g["past"] = (g.get("past") or []) + [g["items"][:k]]
+            g["items"] = g["items"][k:]
+            st["groups"].insert(0, st["groups"].pop(i))
+            st["last"] = {"kind": "more", "label": "more like this", "group": {"id": gid}}
+            self._cg_save(bank)
+        return {"more": gid, "ahead": len(own) - n}
 
     def concept_group_blacklist(self, gid: str, bank: str = "") -> dict:
         """Never show this pattern again, not even after looking again."""
@@ -1210,7 +1233,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                 if mix.get("was") not in self._cg_mixed(bank):
                     raise LookupError("nothing to undo")
                 out = self.concept_group_undo(mix["was"])
-                mix.update(turn=self._cg_mixed(bank).index(mix["was"]), was=None)
+                mix.update(turn=self._cg_mixed(bank).index(mix["was"]), was=mix["was"] if self._cg_state(mix["was"])["last"] else None)
                 self._cg_save(bank)
             return out
         from ..labels import LabelStore
@@ -1220,6 +1243,12 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             last = st["last"]
             if not last:
                 raise LookupError("nothing to undo")
+            if last["kind"] == "more":                  # a screen back, and again as long as there are any
+                g = self._cg_get(last["group"]["id"], bank)[1]
+                g["items"] = g["past"].pop() + g["items"]
+                st["last"] = last if g["past"] else None
+                self._cg_save(bank)
+                return {"undone": "more"}
             g = last["group"]
             if last["kind"] in ("later", "split"):       # (split: a step kept from before that button went)
                 st["groups"] = [x for x in st["groups"] if x["id"] not in {g["id"], *last.get("parts", [])}]
