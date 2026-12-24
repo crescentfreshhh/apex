@@ -48,7 +48,8 @@ def lib(request, tmp_path, monkeypatch):
     s.worn, s.build = np.arange(len(sc)) // 3 % len(WORN), np.arange(len(sc)) % 3
     s.room = r.integers(24, size=len(sc))
     shape = _unit(np.random.default_rng(8).standard_normal((3, D)))
-    main = np.concatenate([2.5 * rooms[s.room[i]] + g() + 0.7 * shape[s.build[i]] + 0.7 * pos[s.pos[i]] + 0.4 * g(F) for i in range(len(sc))])
+    cloth = _unit(np.random.default_rng(7).standard_normal((len(WORN), D)))
+    main = np.concatenate([2.5 * rooms[s.room[i]] + g() + 0.5 * cloth[s.worn[i]] * (np.arange(F) < 16)[:, None] + 0.7 * shape[s.build[i]] + 0.7 * pos[s.pos[i]] + 0.4 * g(F) for i in range(len(sc))])
     words = {w: v for w, v in zip([*vocab.WEAR, *vocab.BODY, *vocab.AROUND], g(len(vocab.WEAR) + len(vocab.BODY) + len(vocab.AROUND)))}
     more = [w for w in vocab.TRAITS if w not in words]
     words.update(zip(more, _unit(np.random.default_rng(9).standard_normal((len(more), D)))))
@@ -214,8 +215,11 @@ def test_without_the_text_search_model_it_says_so(lib, monkeypatch):
     lib._index.pop("c")
     monkeypatch.setattr(type(lib), "_cx_load_clip", lambda self, clip: False)
     with pytest.raises(RuntimeError, match="text-search model"):
-        lib.run_concept_groups(bank="wear" + lib.side)
-    lib.run_concept_groups(bank="acts" + lib.side)                    # this one doesn't need it
+        lib.run_concept_groups(bank="body" + lib.side)
+    lib.run_concept_groups(bank="acts" + lib.side)                    # these don't need it
+    lib.run_concept_groups(bank="wear" + lib.side)
+    of, many = TRUTH["wear"]
+    assert set(clear(lib, "wear" + lib.side, of)) - {many} == set(range(many))
 
 
 def test_the_page_starts_it_and_reading_changes_nothing(lib, monkeypatch):
@@ -334,3 +338,32 @@ def test_attributes_come_from_every_scene_even_those_without_words(lib):
         assert np.mean([lib.build[int(x[2])] == j for x in items]) >= 0.9
         assert sum(x[2] in without for x in items) >= 0.1 * len(items)
         assert all(0 <= x[1] <= 2 * F for x in items)
+
+
+def test_outfits_come_from_every_scene_even_those_without_words(lib):
+    without = {str(i) for i in range(N) if i // 3 % 4 == 0}
+    for s in without:
+        del lib._index["c"]._key_rows[f"k{s}"]
+    bank, (of, many) = "wear" + lib.side, TRUTH["wear"]
+    lib.run_concept_groups(bank=bank)
+    assert lib.concept_groups(bank=bank)["read"]["scenes"] == N
+    assert set(clear(lib, bank, of)) - {many} == set(range(many))
+    got = {x[2] for g in lib._cg_state(bank)["groups"] for x in g["items"]}
+    assert len(got & without) > 0.15 * len(got)
+
+
+def test_an_outfit_named_when_they_went_by_words_stays_gone(lib, monkeypatch):
+    from peaks import vocab
+
+    bank, (of, many) = "wear" + lib.side, TRUTH["wear"]
+    st = lib._cg_state(bank)
+    mark = lambda j: {"id": f"old-{j}", "slug": "x", "at": 1.0, "centre": [float(w == WORN[j]) for w in vocab.WEAR]}  # noqa: E731
+    st["seen"] = [mark(1)]
+    lib.run_concept_groups(bank=bank)
+    assert set(clear(lib, bank, of)) - {many} == set(range(many)) - {1}
+    size = len(st["seen"][0]["centre"])
+    lib._index.pop("c")                                               # still so without the words
+    monkeypatch.setattr(type(lib), "_cx_load_clip", lambda self, clip: False)
+    lib.run_concept_groups(bank=bank)
+    assert set(clear(lib, bank, of)) - {many} == set(range(many)) - {1}
+    assert len(st["seen"][0]["centre"]) == size and st["seen"][0]["slug"] == "x"

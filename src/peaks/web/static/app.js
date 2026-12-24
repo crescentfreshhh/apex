@@ -6336,7 +6336,7 @@ const cgPost = (act, body = {}) => api(`/api/concept-groups/${act}`, { method: "
 const CG_FROM = [["acts", "Positions"], ["wear", "Outfits"], ["body", "Body attributes"], ["", "All patterns"], ["love", "What I love"], ["moments", "My moments"]];
 const CG_OWN = {                                         // these three play the room down: [what they go by, one frame of it]
   acts: ["Peaks takes out what stays the same through each scene, like the room, and groups what changes: position, angle, how close the camera is", "position"],
-  wear: ["Peaks groups by clothes and accessories, not by the room", "outfit"],
+  wear: ["Peaks groups by the clothes that come off, not by the room", "outfit"],
   body: ["One batch for each attribute, like hair, build, breasts, skin or tattoos, going by all of a performer's scenes and by what Stash says about her", "body type"] };
 async function cgLike(src, sid, t, vr, { name = "", slug = "", pic = "" } = {}) {      // a frame you point at: a batch of what's like it, in Discover
   try {

@@ -20,16 +20,13 @@ common there than in the rest of the same scenes come first.
 
 Those three go by a frame's whole look, and the room is most of that. Three more
 play it down. "Positions" takes out what stays the same through a scene, so what
-changes in it is left. "Outfits" and "Bodies" go by how well each word for clothes,
-or for builds, fits a frame compared with the others, in the text-search model's
-view. For clothes, half of what a scene shows in the quarter that fits a word least is
-taken off: the room is there too, the clothes mostly aren't. "Bodies" has one batch for
-each attribute (peaks.web.cxtraits), so a scene can be in several.
+changes in it is left. "Outfits" goes by what comes off as a scene goes on
+(peaks.web.cxworn). "Bodies" has one batch for each attribute (peaks.web.cxtraits),
+so a scene can be in several.
 Those three and "All patterns" go by every scene you have, graded or not: the groups
 are learned from a sample that always has your liked and saved moments in it, and then
 every frame of every scene is read to fill them. Each of the three remembers what you
-named in its own terms. A frame you point at can start a
-batch in any of them.
+named in its own terms. A frame you point at can start a batch in any of them.
 
 State: state/concept_groups.json (and _vr, _love, _moments …) — the groups still to look at, what you named
 or blacklisted (recognised by likeness, so it stays gone after a refresh), what
@@ -45,6 +42,7 @@ import time
 import numpy as np
 
 from .cxtraits import TraitsMixin
+from .cxworn import WornMixin
 
 SAMPLE = 60_000            # frames looked at, spread evenly over the scenes
 GROUPS = 400               # at most this many groups …
@@ -88,7 +86,7 @@ def _unit(m: np.ndarray) -> np.ndarray:
     return m / np.maximum(np.linalg.norm(m, axis=-1, keepdims=True), 1e-9)
 
 
-class ConceptGroupsMixin(TraitsMixin):
+class ConceptGroupsMixin(TraitsMixin, WornMixin):
     # --- what's kept ---------------------------------------------------------------------
 
     def _cg_lock(self) -> threading.RLock:
@@ -202,6 +200,20 @@ class ConceptGroupsMixin(TraitsMixin):
             X, at, which, whom, words, traits = self._cg_traits(idx, everyone, spans, pool, sids, stopped, stage)
             raw = np.concatenate([_unit(idx.take(at[i:i + 8192]) @ sk.proj) for i in range(0, len(at), 8192)]) if len(at) else raw[:0]
             mean = np.zeros(X.shape[1], np.float32)
+        elif own == "wear":
+            got = self._cg_worn(idx, sk, everyone, spans, stopped, stage)
+            if got is None:
+                return {"groups": 0}
+            if like is None:
+                self._cg_worn_before(state, got[0], got[2], idx, at, which, everyone, spans, pool, sids, stopped, stage)
+            X, at, which = got
+            if like is not None:
+                its = np.flatnonzero(which == next(i for i, s in enumerate(spans) if s[2] == idx.sid_key[str(like[0])]))
+                if not len(its):
+                    raise RuntimeError("that scene is too short to tell its outfit")
+                q = X[its[0]]
+            raw = np.concatenate([_unit(idx.take(at[i:i + 8192]) @ sk.proj) for i in range(0, len(at), 8192)]) if len(at) else raw[:0]
+            mean = np.zeros(X.shape[1], np.float32)
         elif own:
             stage("reading what the text-search model sees")
             X, at, which, q, words, view, whom = self._cg_worded(idx, at, which, everyone, spans, own, like, pool, sids, stopped, stage)
@@ -244,7 +256,7 @@ class ConceptGroupsMixin(TraitsMixin):
         elif own:
             most = int(np.clip(len(everyone) // SCENES_PER_MORE[own], *OWN[own]))
             groups = [(m, {}) for m in self._cg_apart_groups(
-                X, which, min(most, len(X) // FRAMES_PER_GROUP if own == "acts" else len(np.unique(which)) // SCENES_PER_GROUP), turn, OWN_SAME[own])]
+                X, which, min(most, len(X) // (FRAMES_PER_GROUP if own == "acts" else SCENES_PER_GROUP)), turn, OWN_SAME[own])]
         elif love:
             groups = self._cg_love(X, which, sids, pool)
         elif moments:
@@ -355,7 +367,7 @@ class ConceptGroupsMixin(TraitsMixin):
         if like is None:
             self._cg_covered(found, vr)
         if words is None:
-            self._cg_names(found)
+            self._cg_names(found, own)
         if like is not None:
             if not found:
                 raise RuntimeError("Peaks found too few scenes like that frame" + (" that you haven't marked yet" if skip else ""))
@@ -890,13 +902,16 @@ class ConceptGroupsMixin(TraitsMixin):
                     f["names"] = [nm]
                     break
 
-    def _cg_names(self, found: list[dict]) -> None:
+    def _cg_names(self, found: list[dict], own=None) -> None:
         """A few names to start from, when the text-search model is already loaded."""
         try:
             clip = self._hl_loaded(self._clip_name())
             if clip is None or (self.__dict__.get("_vocab_cache") is None and getattr(self, "_clip", None) is None):
                 return
             labels, mat = self._vocab_matrix()
+            if own == "wear":                              # only words for clothes
+                some = [i for i, w in enumerate(labels) if w in vocab.WEAR]
+                labels, mat = [labels[i] for i in some], mat[some]
             got, V = [], []
             for f in found:
                 vs = [v for k, t, _ in f["items"][:8] if (v := clip.vector_at(k, t)) is not None]
@@ -909,7 +924,7 @@ class ConceptGroupsMixin(TraitsMixin):
             S = (S - S.mean(axis=0)) / (S.std(axis=0) + 1e-6)       # what fits this group more than the others
             for f, s in zip(got, S):
                 for j in np.argsort(-s)[:4]:
-                    nm = labels[int(j)].removeprefix("a ").removeprefix("an ")
+                    nm = labels[int(j)].removeprefix("wearing ").removeprefix("a ").removeprefix("an ")
                     if nm not in f["names"]:
                         f["names"].append(nm)
         except Exception:  # noqa: BLE001 — names are only a hint
