@@ -45,7 +45,8 @@ from .cxtraits import TraitsMixin
 from .cxworn import WornMixin
 
 SAMPLE = 60_000            # frames looked at, spread evenly over the scenes
-GROUPS = 400               # at most this many groups …
+GROUPS, SCENES_PER_LOOK = (400, 1500), 6     # whole looks: at most this many groups, in a small library and in a big one; one for every this many scenes in between …
+LOOK_SAME = 0.75           # two of them this alike are one
 FRAMES_PER_GROUP = 40      # … and about this many frames in each when the library is small
 MIN_SCENES = 12            # a pattern shows up in at least this many scenes
 LATER = 400                # batches you passed on that stay at the back after looking again
@@ -59,7 +60,8 @@ IDENTICAL = 0.97           # frames this alike across scenes are blanks and titl
 OWN = {"acts": (100, 1000), "wear": (100, 250), "body": (0, 0)}        # lists with a view of their own, and at most this many groups in each: in a small library, in a big one
 SCENES_PER_MORE = {"acts": 10, "wear": 25}      # …one for every this many scenes in between (measured: beyond these it's mostly repeats and muddle)
 OWN_SAME = {"acts": 0.75, "wear": 0.72, "body": 0.6}     # two groups this alike there are the same pattern: they sit closer than whole looks do
-BANKS = ("", "vr", "love", "lovevr", "moments", "momentsvr", *(b + v for b in OWN for v in ("", "vr")))     # patterns in flat scenes and in VR ones; the same, from your Légendaires; from your moments
+BANKS = ("", "vr", "love", "lovevr", "moments", "momentsvr", *(b + v for b in OWN for v in ("", "vr")), "all", "allvr")     # patterns in flat scenes and in VR ones; the same, from your Légendaires; from your moments; four lists taking turns
+MIX = {"acts": "positions", "wear": "outfits", "": "whole looks", "body": "body attributes"}       # … these
 LOVE_MIN = 40              # "What I love" needs this many Légendaires, and as many others to compare with
 LOVE_REST = 1200           # …of which it reads at most this many
 LOVE_SURE, LOVE_MORE = 3.0, 1.3     # more common in your Légendaires beyond luck (standard errors), and by this much
@@ -160,6 +162,9 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         running, if any: this waits its turn. `like` (scene id, time): one batch only, of
         what's like that frame, put first in the list (Positions, Outfits and Bodies), without
         the scenes you've already marked for the concept `skip`."""
+        if bank.startswith("all"):
+            return self._cg_run_mix(job, wait_on, bank)
+
         def stage(s):
             if job is not None:
                 job.progress = {"stage": s}
@@ -266,8 +271,6 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         if stopped():
             return {"groups": 0}
         stage("grouping look-alikes")
-        from sklearn.cluster import MiniBatchKMeans
-
         t = idx.times[at].astype(np.float32)
         last = np.array([float(idx.times[b - 1]) for _, b, _ in spans], dtype=np.float32)[which]
         ends = (t < ENDS * last) | (t > (1 - ENDS) * last)
@@ -291,9 +294,8 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         elif moments:
             groups = self._cg_moments(X, which, kind)
         else:
-            k = int(np.clip(len(X) // FRAMES_PER_GROUP, 2, GROUPS))
-            lab = MiniBatchKMeans(k, batch_size=4096, n_init=3, max_iter=60, random_state=turn).fit_predict(X)
-            groups = [(np.flatnonzero(lab == g), {}) for g in range(k)]
+            most = int(np.clip(len(everyone) // SCENES_PER_LOOK, *GROUPS))
+            groups = [(m, {}) for m in self._cg_apart_groups(X, which, min(most, len(X) // FRAMES_PER_GROUP), turn, LOOK_SAME)]
 
         if view is not None:
             groups = [(m, x) for m, x in groups if len(m)]
@@ -1002,6 +1004,8 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
 
     def concept_groups(self, n: int = SHOW, bank: str = "") -> dict:
         """The next group to look at. Read-only."""
+        if bank.startswith("all"):
+            return self._cg_mix(n, bank)
         with self._cg_lock():
             st = self._cg_state(bank)
             out = {"at": st["at"], "left": len(st["groups"]), "group": None, "read": st.get("read"),
@@ -1020,6 +1024,64 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                                 "items": self._cg_frames(self._cg_own(g["items"], bank)[:n])}
             return out
 
+    # --- "All patterns": four lists taking turns ---------------------------------------------------
+
+    @staticmethod
+    def _cg_mixed(bank: str) -> list[str]:
+        return [b + bank.removeprefix("all") for b in MIX]
+
+    def _cg_run_mix(self, job, wait_on, bank: str) -> dict:
+        """Looks again in all four, one after the other; each is there to go through once it's done."""
+        class Part:                                    # the job, saying which list it's on
+            def __init__(self, what):
+                object.__setattr__(self, "what", what)
+
+            cancelled = property(lambda self: job.cancelled)
+
+            def __setattr__(self, k, v):
+                setattr(job, k, {**v, "stage": f"{self.what}: {v['stage']}"} if k == "progress" else v)
+
+        out, why = {"groups": 0, "frames": 0, "scenes": 0}, []
+        for b, what in zip(self._cg_mixed(bank), MIX.values()):
+            if job is not None and job.cancelled:
+                break
+            try:
+                got = self.run_concept_groups(None if job is None else Part(what), wait_on, b)
+            except RuntimeError as exc:                # (attributes need the text-search model; the others don't)
+                why.append(exc)
+                continue
+            out = {"groups": out["groups"] + got["groups"], **{k: max(out[k], got.get(k, 0)) for k in ("frames", "scenes")}}
+        if len(why) == len(MIX):
+            raise why[0]
+        return out
+
+    def _cg_mix(self, n: int, bank: str) -> dict:
+        """The next batch, from the list whose turn it is. Read-only."""
+        with self._cg_lock():
+            mix, banks = self._cg_state(bank), self._cg_mixed(bank)
+            all_ = {b: self._cg_state(b) for b in banks}
+            k = int(mix.get("turn") or 0)
+            line = [b for b in banks[k:] + banks[:k] if all_[b]["groups"]]
+            line.sort(key=lambda b: bool(all_[b]["groups"][0].get("again")))        # new ones first, from any of them
+            out = self.concept_groups(n, line[0] if line else banks[0])
+            if out["group"]:
+                out["group"]["kind"] = line[0].removesuffix("vr") or "look"
+            last = all_[mix["was"]]["last"] if mix.get("was") in all_ else None
+            read = max((st["read"] for st in all_.values() if st.get("read")), key=lambda r: r["frames"], default=None)
+            return {**out, "at": max((st["at"] for st in all_.values() if st["at"]), default=None), "read": read, "tally": None,
+                    "left": sum(len(st["groups"]) for st in all_.values()), "undo": (last or {}).get("label"),
+                    "skipped": sum(self._cg_old_skip(s) for st in all_.values() for s in st["seen"])}
+
+    def _cg_in_mix(self, bank: str, gid: str, act) -> dict:
+        """Does it in the list that batch is from; then it's the next one's turn."""
+        with self._cg_lock():
+            banks = self._cg_mixed(bank)
+            b = next((b for b in banks if any(g["id"] == gid for g in self._cg_state(b)["groups"])), banks[0])
+            out = act(gid, bank=b)
+            self._cg_state(bank).update(turn=(banks.index(b) + 1) % len(banks), was=b)
+            self._cg_save(bank)
+        return out
+
     def _cg_get(self, gid: str, bank: str = "") -> tuple[int, dict]:
         for i, g in enumerate(self._cg_state(bank)["groups"]):
             if g["id"] == gid:
@@ -1028,6 +1090,8 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
 
     def concept_group_later(self, gid: str, bank: str = "") -> dict:
         """Another batch, please: this one goes to the back and may come round again."""
+        if bank.startswith("all"):
+            return self._cg_in_mix(bank, gid, self.concept_group_later)
         with self._cg_lock():
             st = self._cg_state(bank)
             i, g = self._cg_get(gid, bank)
@@ -1040,6 +1104,8 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
 
     def concept_group_blacklist(self, gid: str, bank: str = "") -> dict:
         """Never show this pattern again, not even after looking again."""
+        if bank.startswith("all"):
+            return self._cg_in_mix(bank, gid, self.concept_group_blacklist)
         with self._cg_lock():
             st = self._cg_state(bank)
             i, g = self._cg_get(gid, bank)
@@ -1056,6 +1122,8 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
 
     def concept_group_unskip(self, bank: str = "") -> dict:
         """Forget what the old Skip hid. The patterns return the next time Peaks looks."""
+        if bank.startswith("all"):
+            return {"back": sum(self.concept_group_unskip(b)["back"] for b in self._cg_mixed(bank))}
         with self._cg_lock():
             st = self._cg_state(bank)
             keep = [s for s in st["seen"] if not self._cg_old_skip(s)]
@@ -1092,6 +1160,8 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                            bank: str = "") -> dict:
         """This group is `name`: its shown frames are yes, except the ones in `no`
         ([[key, t], …]). Returns the short round that shows where it ends."""
+        if bank.startswith("all"):
+            return self._cg_in_mix(bank, gid, lambda gid, bank: self.concept_group_name(gid, name, no, n, bank))
         from .concepts import _slug
 
         name = (name or "").strip()
@@ -1120,6 +1190,8 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
 
     def concept_group_round(self, slug: str, items: list[dict], bank: str = "") -> dict:
         """The round after naming. Its marks belong to that naming: Undo takes both back."""
+        if bank.startswith("all"):
+            bank = self._cg_state(bank).get("was") or bank.removeprefix("all")
         with self._cg_lock():
             st = self._cg_state(bank)
             nm = self._cx_reg()[self._cx_slug_of(slug)]["name"]
@@ -1133,6 +1205,15 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
 
     def concept_group_undo(self, bank: str = "") -> dict:
         """Take back the last name, new batch or blacklist — only what that step did."""
+        if bank.startswith("all"):
+            with self._cg_lock():
+                mix = self._cg_state(bank)
+                if mix.get("was") not in self._cg_mixed(bank):
+                    raise LookupError("nothing to undo")
+                out = self.concept_group_undo(mix["was"])
+                mix.update(turn=self._cg_mixed(bank).index(mix["was"]), was=None)
+                self._cg_save(bank)
+            return out
         from ..labels import LabelStore
 
         with self._cg_lock():

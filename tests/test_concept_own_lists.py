@@ -412,3 +412,81 @@ def test_positions_you_named_before_stay_gone(lib):
     was = list(st["seen"][0]["centre"])
     lib.run_concept_groups(bank=bank)                  # once is enough
     assert st["seen"][0]["centre"] == was
+
+
+# --- All patterns: four lists taking turns ---------------------------------------------------------
+
+def test_all_patterns_takes_turns_between_four_kinds(lib):
+    bank = "all" + lib.side
+    assert lib.concept_groups(bank=bank)["group"] is None
+    lib.run_concept_groups(bank=bank)
+    parts = ["acts", "wear", "", "body"]
+    count = lambda: {b: len(lib._cg_state(b + lib.side)["groups"]) for b in parts}  # noqa: E731
+    was = count()
+    d = lib.concept_groups(bank=bank)
+    assert all(was.values()) and d["left"] == sum(was.values()) and d["read"]["frames"] == N * F and d["at"]
+    kinds = []
+    for _ in range(8):
+        g = lib.concept_groups(bank=bank)["group"]
+        kinds.append(g["kind"])
+        lib.concept_group_blacklist(g["id"], bank=bank)
+    assert kinds == ["acts", "wear", "look", "body"] * 2
+    assert count() == {b: n - 2 for b, n in was.items()}                        # each from its own list
+
+
+def test_every_button_in_all_patterns_acts_on_the_batchs_own_list(lib):
+    bank = "all" + lib.side
+    lib.run_concept_groups(bank=bank)
+    a = lib.concept_groups(bank=bank)["group"]                                  # a position
+    lib.concept_group_later(a["id"], bank=bank)
+    assert lib._cg_state("acts" + lib.side)["groups"][-1]["id"] == a["id"]
+    b = lib.concept_groups(bank=bank)
+    assert b["group"]["kind"] == "wear" and b["undo"] == "new batch"
+    r = lib.concept_group_name(b["group"]["id"], "stripes", bank=bank)
+    seen = lib._cg_state("wear" + lib.side)["seen"]
+    assert [s["slug"] for s in seen] == [r["slug"]] and r["yes"] == len(b["group"]["items"])
+    assert r["round"]
+    lib.concept_group_round(r["slug"], [{**x, "label": 0} for x in r["round"]], bank=bank)
+    lib.concept_group_undo(bank=bank)                                           # the name and the round after it
+    now = lib.concept_groups(bank=bank)
+    assert now["group"]["id"] == b["group"]["id"] and now["undo"] is None
+    assert not lib._cg_state("wear" + lib.side)["seen"] and not lib._cx_store().for_profile(r["slug"])
+    with pytest.raises(LookupError):
+        lib.concept_group_undo(bank=bank)
+    with pytest.raises(LookupError):
+        lib.concept_group_later("gone", bank=bank)
+
+
+def test_all_patterns_without_the_text_search_model_and_when_one_list_is_done(lib, monkeypatch):
+    bank = "all" + lib.side
+    lib._index.pop("c")
+    monkeypatch.setattr(type(lib), "_cx_load_clip", lambda self, clip: False)
+    lib.run_concept_groups(bank=bank)
+    assert not lib._cg_state("body" + lib.side)["groups"]
+    lib._cg_state("wear" + lib.side)["groups"].clear()
+    kinds = []
+    for _ in range(4):
+        g = lib.concept_groups(bank=bank)["group"]
+        kinds.append(g["kind"])
+        lib.concept_group_later(g["id"], bank=bank)
+    assert kinds == ["acts", "look"] * 2
+
+
+def test_looking_at_all_patterns_writes_nothing(lib):
+    bank = "all" + lib.side
+    lib.run_concept_groups(bank=bank)
+    files = lambda: {p.name: p.stat().st_mtime_ns for p in lib._state_dir().glob("concept_groups*")}  # noqa: E731
+    was = files()
+    a, b = lib.concept_groups(bank=bank), lib.concept_groups(bank=bank)
+    assert a == b and files() == was
+
+
+def test_a_big_library_gets_more_whole_looks():
+    from peaks.web import cxgroups as G
+
+    r = np.random.default_rng(3)
+    looks, k = _unit(r.standard_normal((450, 192))), np.repeat(np.arange(450), 40)
+    X = _unit(looks[k] + 0.6 * _unit(r.standard_normal((len(k), 192)))).astype(np.float32)
+    which, o = np.arange(len(k)) % 1200, np.argsort(np.arange(len(k)) % 1200, kind="stable")
+    got = G.ConceptGroupsMixin._cg_apart_groups(X[o], which[o], int(np.clip(3600 // G.SCENES_PER_LOOK, *G.GROUPS)), 0, G.LOOK_SAME)
+    assert len({int(np.bincount(k[o][m]).argmax()) for m in got if np.bincount(k[o][m]).max() >= 0.7 * len(m)}) > 400

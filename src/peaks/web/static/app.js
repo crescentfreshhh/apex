@@ -6333,7 +6333,7 @@ const cgSaveText = () => `Save ${cg.d.group.items.length - cg.no.size} as yes${c
 const cgOpen = () => $("#lab")?.classList.contains("active") && labCur === "concepts";
 const cgPost = (act, body = {}) => api(`/api/concept-groups/${act}`, { method: "POST",
   headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, bank: cgBank() }) });
-const CG_FROM = [["acts", "Positions"], ["wear", "Outfits"], ["body", "Body attributes"], ["", "All patterns"], ["love", "What I love"], ["moments", "My moments"]];
+const CG_FROM = [["acts", "Positions"], ["wear", "Outfits"], ["body", "Body attributes"], ["all", "All patterns"], ["love", "What I love"], ["moments", "My moments"]];
 const CG_OWN = {                                         // these three play the room down: [what they go by, one frame of it]
   acts: ["Peaks takes out what stays the same through each scene, like the room, and groups what changes: position, angle, how close the camera is", "position"],
   wear: ["Peaks groups by the clothes that come off, not by the room", "outfit"],
@@ -6387,7 +6387,8 @@ window.addEventListener("keydown", (e) => {              // while it's open its 
   else if (e.key === "Escape") { e.preventDefault(); const b = m.likeFrom; vmenuClose(); b.focus({ preventScroll: true }); }
   else if (e.key !== "Enter" && e.key !== " ") e.preventDefault();
 }, true);
-let cgSrc = (() => { try { const s = localStorage.getItem("peaks.cgFrom") ?? (localStorage.getItem("peaks.cgLove") === "1" ? "love" : ""); return CG_FROM.some(([k]) => k === s) ? s : ""; } catch { return ""; } })();
+let cgSrc = (() => { try { const s = localStorage.getItem("peaks.cgFrom") ?? (localStorage.getItem("peaks.cgLove") === "1" ? "love" : ""); return CG_FROM.some(([k]) => k === s) ? s : "all"; } catch { return "all"; } })();
+const CG_KIND = { acts: "Same position?", wear: "Same outfit?", body: "Same body attribute?", look: "Same kind of place, light or look?" };     // in All patterns: what to look for
 const cgBank = () => cgSrc + (cxVr ? "vr" : "");
 function cgFrom(src) {
   if (src === cgSrc || cg.busy) return;
@@ -6457,10 +6458,10 @@ function cgRender() {
       : cgSrc === "love" ? (d.at ? cgNone(d.tally)
       : `Peaks looks for what shows up more in your ${cxVr ? "VR " : ""}Légendaires than in the rest of your graded scenes, and you say what it is.`) : d.at ? "That's all of them. Look again: Peaks reads other frames each time, so different ones can turn up."
       : CG_OWN[cgSrc] ? `${CG_OWN[cgSrc][0]}. It reads every frame of every ${cxVr ? "VR " : "flat "}scene, with your liked and saved moments always in, and you say what each batch is.`
-      : `Peaks reads every frame of every ${cxVr ? "VR " : "flat "}scene for ones that look alike, and you say what they are.`}</p>`;
+      : `Positions, outfits, body attributes and whole looks, taking turns. It reads every frame of every ${cxVr ? "VR " : "flat "}scene, and you say what each batch is.`}</p>`;
     return;
   }
-  box.innerHTML = head + `<div class="cg-ask"><b>What do these have in common?</b>
+  box.innerHTML = head + `<div class="cg-ask"><b>${CG_KIND[g.kind] || "What do these have in common?"}</b>
       <span class="faint small">${g.count ? `<b class="cg-share">${g.count}</b> of your ${plural(g.of, "moment")}, in ${plural(g.scenes, "scene")}${g.clear ? ". Clearly more than in the rest of those scenes" : ""}` : g.share ? `In about <b class="cg-share">${cxPc(g.share[0])}%</b> of your ${cgSrc === "moments" ? "moments" : "Légendaires"}, ${cxPc(g.share[1])}% of the rest${cgSrc === "moments" ? " of those scenes" : ""}` : g.like ? `The ${plural(g.scenes, "scene")} closest to the frame you picked` : `Seen in ${plural(g.scenes, "scene")}`}${g.why ? ` · ${esc(g.why)}` : ""}${g.again ? " · you passed on this one before" : ""}. Click any that don't belong.</span></div>
     <div class="cg-grid">${g.items.map((x, i) => cgCell(x, i, cg.no.has(i) ? "no" : "")).join("")}</div>
     <div class="row cg-bar">${cxpBox("cg-name", cg.name, "Name it: new, or one you have")}
