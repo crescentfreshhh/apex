@@ -177,7 +177,7 @@ def test_strays_go_to_the_end_of_a_batch_and_nothing_is_lost(lib):
 def test_performers_still_take_turns_among_those_that_belong():
     p = [SHAPES[0][None]] * 13 + [SHAPES[k][None] for k in range(5, 10)]
     casts = [("a",)] * 6 + [(f"b{i}",) for i in range(12)]
-    got = bodies.tidy(p, casts, list(range(18)))
+    got = bodies.tidy(p, casts, list(range(18)), np.eye(18))
     assert sorted(got) == list(range(18)) and set(got[13:]) == set(range(13, 18))
     assert len({casts[i] for i in got[:8]}) == 8                     # her five others wait, but still come before the strays
 
@@ -199,3 +199,59 @@ def test_saving_marks_what_was_on_your_screen_even_if_the_order_changed(lib):
     slug = lib.concepts()[0]["slug"]
     marks = {(x.key, round(x.time, 2)): x.label for x in lib._cx_store().for_profile(slug)}
     assert set(marks) == set(seen) and marks[seen[0]] == 0 and sum(marks.values()) == 5
+
+
+def test_copies_of_a_picture_count_once_and_go_last(lib):
+    eye = np.eye(20)
+    p = [SHAPES[0][None]] * 14 + [SHAPES[k][None] for k in range(5, 11)]
+    p = [x / np.array([600, 600, 1], np.float32) for x in p]
+    looks = eye.copy()
+    looks[1:7] = eye[0]                                              # 0 to 6 are one picture
+    got = bodies.tidy(p, [(f"p{i}",) for i in range(20)], list(range(20)), looks)
+    assert sorted(got) == list(range(20)) and got[-6:] == [1, 2, 3, 4, 5, 6] and set(got[:8]) == {0, *range(7, 14)}
+    # not quite the same look (faded, cropped): a copy only when every joint is in the same spot too
+    near = np.stack([[1, 0, 0], [.9, np.sqrt(1 - .81), 0]])
+    a = p[0]
+    assert bodies.firsts([a, a], near).tolist() == [True, False]
+    assert bodies.firsts([a, a + np.array([.1, 0, 0], np.float32)], near).tolist() == [True, True]
+    assert bodies.firsts([a, a], np.eye(3)[:2]).tolist() == [True, True]      # the same position elsewhere isn't a copy
+
+
+def test_a_batch_of_copies_goes_behind(lib):
+    put(lib, ["same", "mixed", "same", "mixed"])
+    idx = lib.index()
+    for x in lib._cg_state("acts")["groups"][0]["items"]:             # one picture, in sixteen scenes
+        a, _ = idx._key_rows[x[0]]
+        idx.matrix[a + 2] = idx.matrix[2]
+    lib.run_body_check()
+    G = lib._cg_state("acts")["groups"]
+    assert G[0]["id"] == "same2" and G[-1]["id"] == "same0" and G[-1]["why"] == bodies.COPIES
+
+
+def passed(s, *ids):
+    for g in ids:
+        s.concept_group_later(g, bank="acts")
+
+
+def test_one_you_passed_on_comes_back_when_tidying_made_it_good(lib):
+    put(lib, ["strays", "mixed", "mixed", "mixed", "mixed", "mixed", "mixed"])
+    G = lib._cg_state("acts")["groups"][0]
+    G["items"] = sorted(G["items"], key=lambda x: lib.shows[f"/{x[2]}.mp4"] == 39)      # its strays were what you saw
+    passed(lib, "strays0", "mixed1")
+    lib.run_body_check()
+    G = {g["id"]: g for g in lib._cg_state("acts")["groups"]}
+    assert not G["strays0"]["again"] and G["strays0"]["second"] and G["mixed1"]["again"]
+    assert next(iter(G)) == "strays0" and lib.concept_groups(bank="acts")["group"]["second"]
+    passed(lib, "strays0")                                          # passed on again, tidy: that's final
+    lib.run_body_check()
+    G = {g["id"]: g for g in lib._cg_state("acts")["groups"]}
+    assert G["strays0"]["again"] and [x.get("tidy", False) for x in lib._cg_state("acts")["later"]] == [False, False, True]
+
+
+def test_undo_of_a_pass_still_works(lib):
+    put(lib, ["same", "mixed"])
+    lib.run_body_check()
+    first = lib._cg_state("acts")["groups"][0]["id"]
+    passed(lib, first)
+    lib.concept_group_undo(bank="acts")
+    assert lib.concept_groups(bank="acts")["group"]["id"] == first and lib._cg_state("acts")["later"] == []

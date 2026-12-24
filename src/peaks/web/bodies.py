@@ -11,6 +11,10 @@ picture of the best ones. Those are tidied too: the position most of them share 
 first and the strays go to the end, and they're judged by the whole of them, since a
 dozen that agree can be picked out of any crowd. What was found in a picture is kept,
 so stopping loses nothing and the next check is shorter.
+
+A copy of a picture (the same video twice, a studio's title card) is in the very same
+position, so only one of them counts and the others go to the end. Batches you passed on
+before they were ever tidied are tidied last, and come back if that made them good.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from ..gpu import gpu_owned
+from ..pose import MIN_JOINTS, SURE
 
 BANK = "acts"
 FEW, MORE = 6, 12          # pictures looked at in every batch, and in the better half
@@ -28,11 +33,15 @@ BEST = 100                 # batches whose every picture is looked at
 CORE = 12                  # the pictures of a batch that agree most say what its position is
 STRAY = 0.7                # a picture this much as like them as they are to each other still belongs
 CLOSE = 0.2                # how much a picture's look (its place in the batch) counts next to its position
+COPY = 0.97                # two pictures this alike are one picture …
+NEARLY, STILL = 0.85, 0.03 # … or this alike, with every joint in the same spot (a share of the width)
+GAIN = 1.25                # a batch you passed on comes back when its first page agrees this much more than it did
 LEAST = 4                  # fewer that could be read say nothing
 SHOWN = 0.5                # people show clearly in fewer than this share of them: hardly anyone there
 PLACE = 0.3                # how much the places being alike counts against a batch, next to the bodies
 EVERY = 40                 # batches between two sortings, so the front gets better while it's still going
 NOBODY = "hardly anyone shows clearly"
+COPIES = "mostly copies of the same picture"
 
 
 def bodies_alike(people: list[np.ndarray]) -> tuple[float, float]:
@@ -48,9 +57,41 @@ def bodies_alike(people: list[np.ndarray]) -> tuple[float, float]:
     return float(S.sum() / (n * (n - 1))), len(there) / n      # a picture with nobody is like none
 
 
-def tidy(people: list[np.ndarray], casts: list, spots: list) -> list[int]:
+def firsts(people: list[np.ndarray], looks: np.ndarray) -> np.ndarray:
+    """Which pictures aren't a copy of an earlier one. `looks`: what each looks like, length one."""
+    out, like = [], looks @ looks.T
+    for i, p in enumerate(people):
+        for j in out:
+            q = people[j]
+            if like[i, j] >= COPY:
+                break
+            if like[i, j] >= NEARLY and len(p) and len(p) == len(q):
+                on = (p[:, :, 2] > SURE) & (q[:, :, 2] > SURE)
+                if on.sum() >= MIN_JOINTS and np.linalg.norm(p[on][:, :2] - q[on][:, :2], axis=1).mean() <= STILL:
+                    break
+        else:
+            out.append(i)
+    return np.isin(np.arange(len(people)), out)
+
+
+def judged(people: list[np.ndarray], looks: np.ndarray) -> tuple[float, str | None]:
+    """(how alike the people are placed, copies counting as strays; what's wrong with it, if anything)."""
+    one = firsts(people, looks)
+    got = bodies_alike([p if o else p[:0] for p, o in zip(people, one)])[0]
+    if one.mean() <= SHOWN:
+        return got, COPIES
+    return got, NOBODY if np.mean([len(p) > 0 for p, o in zip(people, one) if o]) < SHOWN else None
+
+
+def tidy(people: list[np.ndarray], casts: list, spots: list, looks: np.ndarray) -> list[int]:
     """The pictures of a batch, those in the position most of them share first, performers and
-    places taking turns among them; the strays behind."""
+    places taking turns among them; the strays behind, and copies last."""
+    one = firsts(people, looks)
+    on, off = np.flatnonzero(one), np.flatnonzero(~one)
+    return [int(on[i]) for i in _tidy(*([x[i] for i in on] for x in (people, casts, spots)))] + off.tolist()
+
+
+def _tidy(people, casts, spots) -> list[int]:
     from ..pose import Poses, alike
     from .cxgroups import take_turns
 
@@ -99,6 +140,17 @@ def in_order(groups: list[dict]) -> list[dict]:
     return sorted(groups, key=key)                     # (equal ones keep their places)
 
 
+def bring_back(groups: list[dict]) -> None:
+    """Batches you passed on that being tidied made good: as good as the usual new one, on a
+    first page that agrees clearly more than the one you saw."""
+    done = [g for g in groups if g.get("few") is not None and not g.get("why")]
+    new = [g for g in done if not g.get("again")]
+    bar = float(np.median([g["bodies"] for g in (new if len(new) >= 5 else done)])) if done else 0.0
+    for g in done:
+        if g.get("again") and (g.get("gain") or 0) >= GAIN and g["bodies"] >= bar:
+            g["again"], g["second"] = False, True
+
+
 class BodyCheckMixin:
     def _bc_path(self):
         return self._state_dir() / "pose_frames.npz"
@@ -144,7 +196,7 @@ class BodyCheckMixin:
         paths = {s: r["path"] for s, r in side.items() if r.get("path")}
         who = lambda x: self._cg_who(str(x[2]), side) if str(x[2]) in side else (f"scene {x[2]}",)  # noqa: E731
         seen, run, finder, checked, fresh = self._bc_load(), SenseRun(), None, 0, 0
-        keep_of = ("id", "items", "bodies", "looked", "spots", "like")
+        keep_of = ("id", "items", "bodies", "looked", "spots", "like", "again", "why", "few", "had")
         name = lambda x: f"{x[0]}@{float(x[1]):.2f}"  # noqa: E731
 
         def grab(x):
@@ -182,25 +234,36 @@ class BodyCheckMixin:
             k = seen[name(x)]
             return k[(k[:, :, 2] > 0).any(axis=1)]
 
-        def judge(xs):
-            its = [folk(x) for x in xs if name(x) in seen]
-            return bodies_alike(its) if len(its) >= LEAST else None
+        def looks(xs):
+            at = []
+            for k, t, _ in xs:
+                a, b = idx._key_rows.get(k, (0, 1))
+                at.append(a + min(int(np.searchsorted(idx.times[a:b], float(t) - 0.02)), b - a - 1))
+            v = idx.take(np.array(at, np.int64))
+            return v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-9)
 
-        def sort(marks):
+        def judge(xs):
+            its = [x for x in xs if name(x) in seen]
+            return judged([folk(x) for x in its], looks(its)) if len(its) >= LEAST else None
+
+        def sort(marks, back=False):
             with self._cg_lock():
                 st = self._cg_state(BANK)
                 for g in st["groups"]:
                     if g["id"] not in marks:
                         continue
-                    n, got, order = marks[g["id"]]
+                    n, got, order, gain = marks[g["id"]]
                     if order is not None and [x[:2] for x in g["items"]] != [x[:2] for x in order[0]]:
                         continue                       # not the pictures that were looked at
                     if order is not None and got is not None:
                         g["few"] = g["bodies"]
                         g["items"], g["spots"] = [order[0][i] for i in order[1]], [order[2][i] for i in order[1]]
                     g["looked"], g["bodies"] = n, 0.0 if got is None else round(got[0], 4)     # (none could be read: not something to show first)
-                    if got is not None and got[1] < SHOWN and not g.get("why"):
-                        g["why"] = NOBODY
+                    g["gain"] = gain
+                    if got is not None and got[1] and not g.get("why"):
+                        g["why"] = got[1]
+                if back:
+                    bring_back(st["groups"])
                 st["groups"] = in_order(st["groups"])
                 self._cg_save(BANK)
             if fresh:
@@ -208,11 +271,14 @@ class BodyCheckMixin:
 
         try:
             with ThreadPoolExecutor(4) as grabs:
-                steps = ((FEW, "a quick look at every batch"), (MORE, "a closer look at the better half"), (None, "tidying the best batches"))
-                for n, what in steps:
+                steps = ((FEW, "a quick look at every batch"), (MORE, "a closer look at the better half"), (None, "tidying the best batches"),
+                         (None, "a second look at those you passed on"))
+                for step, (n, what) in enumerate(steps):
                     with self._cg_lock():
                         line = [{k: g.get(k) for k in keep_of} for g in self._cg_state(BANK)["groups"]
-                                if n == FEW or not (g.get("why") or g.get("again") or (g.get("like") and n is None))]
+                                if n == FEW or not (g.get("why") or bool(g.get("again")) != (step == 3) or (g.get("like") and n is None))]
+                    if step == 3:                      # not the ones you passed on when they were tidy already
+                        line = sorted((g for g in line if g["few"] is None and not g["had"]), key=lambda g: -(g["bodies"] or 0.0))
                     if n != FEW:                       # (they're in order by now)
                         line = line[:(len(line) + 1) // 2 if n else BEST]
                     todo = [g for g in line if (g["looked"] or 0) < min(n or len(g["items"]), len(g["items"]))]
@@ -228,18 +294,21 @@ class BodyCheckMixin:
                             break
                         xs = g["items"][:n]
                         look(xs, grabs)
-                        order = None
+                        order = gain = None
                         if n is None:
                             on = [k for k, x in enumerate(xs) if name(x) in seen]
-                            line_up = tidy([folk(xs[k]) for k in on], [who(xs[k]) for k in on], [(g["spots"] or range(len(xs)))[k] for k in on])
+                            line_up = tidy([folk(xs[k]) for k in on], [who(xs[k]) for k in on], [(g["spots"] or range(len(xs)))[k] for k in on], looks([xs[k] for k in on]))
                             order = (xs, [on[k] for k in line_up] + [k for k in range(len(xs)) if name(xs[k]) not in seen], g["spots"] or list(range(len(xs))))
-                        marks[g["id"]] = (len(xs), judge(xs), order)
+                            if step == 3:
+                                was, now = (judge(z[:MORE]) for z in (xs, [xs[k] for k in order[1]]))
+                                gain = round(now[0] / max(was[0], 0.01), 3) if was and now else None
+                        marks[g["id"]] = (len(xs), judge(xs), order, gain)
                         checked += 1
                         stage(stage=what, done=i + 1, total=len(todo), eta_s=round((time.time() - t0 - idle) / (i + 1) * (len(todo) - i - 1)))
                         if len(marks) >= (EVERY if n else EVERY // 4):
                             sort(marks)
                             marks = {}
-                    sort(marks)
+                    sort(marks, back=step == 3)
                     if stopped():
                         break
         finally:

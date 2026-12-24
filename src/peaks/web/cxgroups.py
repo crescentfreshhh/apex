@@ -490,9 +490,15 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                 self._cg_save(bank)
             return {"groups": 1, "frames": len(X), "scenes": found[0]["scenes"]}
         with self._cg_lock():
+            tidied = [g["centre"] for g in state["groups"] if g.get("again") and g.get("few") is not None]      # (passed on before that was kept)
+            for s in state["later"]:
+                if s["centre"] in tidied:
+                    s["tidy"] = True
             passed = state["later"][:]
         for f in found:
             f["again"] = self._cg_is_seen(f["centre"], passed, mean, OWN_SAME.get(own, SAME))
+            if f["again"] and own == "acts":           # you passed on it tidied: no second chance
+                f["had"] = self._cg_is_seen(f["centre"], [s for s in passed if s.get("tidy")], mean, OWN_SAME[own])
         # new ones first, then those you passed on; the clearest patterns in the most scenes
         # first, the doubtful ones behind them, and what a concept already covers at the back
         def order_of(x):
@@ -1011,7 +1017,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                 g = st["groups"][0]
                 out["group"] = {"id": g["id"], "scenes": g["scenes"], "why": g["why"], "names": [n for n in g["names"] if self._cx_find(n, bank.endswith("vr"))][:5],        # yours, no others
                                
-                                "again": bool(g.get("again")), "like": g.get("like"), "share": g.get("share"),
+                                "again": bool(g.get("again")), "second": bool(g.get("second")) and not g.get("again"), "like": g.get("like"), "share": g.get("share"),
                                 "count": g.get("count"), "of": g.get("of"), "clear": bool(g.get("clear")),
                                 "items": self._cg_frames(self._cg_own(g["items"], bank)[:n]),
                                 # one you pointed at goes on: how many scenes are left, these too, and how many you've been through
@@ -1174,7 +1180,8 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             i, g = self._cg_get(gid, bank)
             st["groups"].append(st["groups"].pop(i))
             g["again"] = True
-            st["later"] = (st["later"] + [{"centre": g["centre"]}])[-LATER:]
+            g.pop("gain", None)
+            st["later"] = (st["later"] + [{"centre": g["centre"], **({"tidy": True} if g.get("few") is not None else {})}])[-LATER:]
             st["last"] = {"kind": "later", "label": "new batch", "group": g}
             self._cg_save(bank)
         return {"later": gid, "left": len(st["groups"])}

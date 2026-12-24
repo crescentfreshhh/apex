@@ -632,3 +632,16 @@ def test_a_position_batch_knows_which_of_its_places_are_alike(lib):
         for s, r in zip(g["spots"], rooms):
             by.setdefault(s, []).append(r)
         assert np.mean([max(v.count(x) for x in v) / len(v) for v in by.values()]) > .9
+
+
+def test_a_position_you_passed_on_tidied_gets_no_second_chance(lib):
+    bank = "acts" + lib.side
+    lib.run_concept_groups(bank=bank)
+    a, b = [g["id"] for g in lib._cg_state(bank)["groups"][:2]]
+    lib._cg_get(a, bank)[1]["few"] = .5                              # as one that was tidied has
+    for g in (a, b):
+        lib.concept_group_later(g, bank=bank)
+    for s in lib._cg_state(bank)["later"]:
+        s.pop("tidy", None)                                          # as passed on before Peaks kept that
+    lib.run_concept_groups(bank=bank)
+    assert sorted(bool(g.get("had")) for g in lib._cg_state(bank)["groups"] if g["again"]) == [False, True]
