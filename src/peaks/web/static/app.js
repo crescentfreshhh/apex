@@ -5711,9 +5711,9 @@ const cxPic = (x, w) => `${x.thumb}&size=${w * Math.min(devicePixelRatio || 1, 3
 // Frames that fill the space there is, without scrolling: how many across and down.
 // `n`: these frames, whatever happens; else between `least` and `most` of them.
 const CX_GAP = 12;
-function cxFit(W, H, { n = 0, least = 1, most = 24 } = {}) {
+function cxFit(W, H, { n = 0, least = 1, most = 24, wide = 0 } = {}) {
   let best = null;
-  const want = innerWidth > 800 ? Math.max(420, W / 4) : W;
+  const want = wide || (innerWidth > 800 ? Math.max(420, W / 4) : W);
   for (let c = 1; c <= 8; c++) for (let r = 1; r <= 8; r++) {
     const k = c * r;
     if (n ? r !== Math.ceil(n / c) || c > n : k < least || k > most) continue;
@@ -5736,7 +5736,7 @@ let cxVr = (() => { try { return localStorage.getItem("peaks.cxSide") === "vr"; 
 function cxSetSide(vr, load = true) {
   if (vr !== cxVr) {
     cxVr = vr; try { localStorage.setItem("peaks.cxSide", vr ? "vr" : "flat"); } catch { /* private window */ }
-    $("#cx-rand").hidden = true; cxR.name = ""; cg.d = null; cg.round = null; cg.no.clear(); cg.name = "";
+    $("#cx-rand").hidden = true; cxR.name = ""; cg.d = null; cg.wall = null; cg.round = null; cg.no.clear(); cg.name = "";
     if (load) { renderConcepts(); cgLoad(); }
   }
   document.querySelectorAll("#cx-side [data-side]").forEach((x) => { const on = (x.dataset.side === "vr") === cxVr; x.classList.toggle("on", on); x.setAttribute("aria-pressed", on); });
@@ -6318,6 +6318,7 @@ document.addEventListener("click", async (e) => {
 const cg = { d: null, no: new Set(), name: "", round: null, busy: false, timer: null };
 const cgN = () => (innerWidth > 800 ? 24 : 12);          // asked for; what fits of them is shown
 function cgFit() {                                       // Discover: frames, name and buttons on one screen
+  if (cg.wall) return cgWallFit();
   const grid = $("#cg .cg-grid"), all = cg.round || cg.d?.group; if (!grid || !all || !grid.clientWidth || innerWidth <= 800) return;
   const room = cxRoom(grid, $("#cg"), 4);
   const bar = $("#cg .cg-bar"); if (bar) bar.style.bottom = `-${getComputedStyle(cxScroller()).paddingBottom}`;     // it sticks to the window's edge, not over the last row
@@ -6344,7 +6345,7 @@ async function cgLike(src, sid, t, vr, { name = "", slug = "", pic = "" } = {}) 
     await api("/api/concept-groups/like", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scene_id: sid, t, slug, bank: src + (vr ? "vr" : "") }) });
   } catch (e) { toast(e.message, true); return false; }
   cgSrc = src; try { localStorage.setItem("peaks.cgFrom", src); } catch { /* private window */ }
-  cg.d = null; cg.round = null; cg.no.clear(); cg.name = "";
+  cg.d = null; cg.wall = null; cg.round = null; cg.no.clear(); cg.name = "";
   if (!$("#viewer").hidden) closeViewer();
   if (cxOn()) cxDone();
   $("#cx-rand").hidden = true; cxR.sel.clear(); cxR.name = "";
@@ -6357,6 +6358,7 @@ function likeOf(b) {                                     // the frame, and the c
   const i = +b.dataset.like, known = (name) => ({ name: name.trim(), slug: cxNamed(name)?.slug || "" });
   if (b.closest("#cx-teach")) return { x: cxT.items[i], slug: cxT.slug, name: cxList.find((c) => c.slug === cxT.slug)?.name || "" };
   if (b.closest("#cx-rand")) return { x: cxR.items[i], ...known(cxR.name) };
+  if (cg.wall) return { x: cg.wall.items[i], slug: "", name: "" };
   return cg.round ? { x: cg.round.items[i], slug: cg.round.slug, name: cg.round.name } : { x: cg.d?.group?.items[i], ...known(cg.name) };
 }
 function likeMenu(b) {
@@ -6393,7 +6395,7 @@ const cgBank = () => cgSrc + (cxVr ? "vr" : "");
 function cgFrom(src) {
   if (src === cgSrc || cg.busy) return;
   cgSrc = src; try { localStorage.setItem("peaks.cgFrom", src); } catch { /* private window */ }
-  cg.d = null; cg.round = null; cg.no.clear(); cg.name = ""; cgLoad();
+  cg.d = null; cg.wall = null; cg.round = null; cg.no.clear(); cg.name = ""; cgLoad();
 }
 async function cgLoad() {
   clearTimeout(cg.timer);
@@ -6411,7 +6413,7 @@ async function cgLoad() {
     if (w.bank === bank || d.job?.bank !== w.bank) cg.want = null;
   }
   if (ran && !on && d.job?.status === "error") toast(String(d.job.error || "").replace(/^\w+Error: /, ""), true);
-  if (!cg.round) cgRender();
+  if (!cg.round && !cg.wall) cgRender();
   if (on) cg.timer = setTimeout(cgPoll, 1500);
 }
 function cgPoll() {                                    // only while you're looking at it
@@ -6428,8 +6430,34 @@ function cgNone(t) {                                   // an empty list says why
       : `It found ${plural(t.found, "look")}: ${all.map(([n, s]) => `${n} ${s}`).join(", ")}.`} Look again after you've ${more}.`;
 }
 const cgCell = (x, i, cls) => `<div class="cg-w"><button type="button" class="cx-cell cg-cell ${cls}" data-cg="${i}"><img data-lsrc="${cxPic(x, 900)}" alt="Frame ${i + 1}" /></button>${likeDot(i)}</div>`;
+// --- the wall: very different pictures; the one you click starts a batch -----------------------------
+async function cgWall() {
+  const bank = cgBank(), box = $("#cg"); cg.round = null;
+  cg.wall = { items: [] }; box.innerHTML = '<p class="dim">Picking very different pictures…</p>';
+  let items = [], err = "";
+  try { items = await api(`/api/concepts-wall?n=${innerWidth > 800 ? 48 : 12}&vr=${cxVr}`); } catch (e) { err = e.message; }
+  if (!cg.wall || bank !== cgBank()) return;
+  if (!items.length) { cg.wall = null; toast(err || "Peaks is still loading your library's frames. Try again in a minute.", true); return cgLoad(); }
+  cg.wall = { items }; cgRender(); cgTop();
+}
+function cgWallDraw(box) {
+  box.innerHTML = `<div class="cx-teach-h"><h3>Wall</h3><span class="faint small">Click what catches your eye. Peaks finds more of it, and you name it.</span><span class="grow"></span>
+      <button class="btn sm" data-cg-wall title="A fresh set of pictures (N)">New wall</button><button class="btn sm ghost" data-cg-wall-x>Back to batches</button></div>
+    <div class="cx-grid two cg-wall">${cg.wall.items.map((x, i) => `<button type="button" class="cx-cell cg-cell" data-like="${i}" aria-haspopup="menu" aria-label="Find more like picture ${i + 1}"><img data-lsrc="${cxPic(x, 640)}" alt="" /></button>`).join("")}</div>`;
+  cgWallFit();
+}
+function cgWallFit() {
+  const box = $("#cg"), grid = box.querySelector(".cg-wall"), w = cg.wall; if (!grid?.clientWidth || innerWidth <= 800) return;
+  const room = cxRoom(grid, box, 24, grid.offsetTop - box.offsetTop + 8), wide = Math.max(300, room[0] / 7);
+  if (!w.n) {
+    w.n = cxFit(...room, { least: Math.min(12, w.items.length), most: w.items.length, wide }).n; w.items = w.items.slice(0, w.n);
+    [...grid.children].slice(w.n).forEach((c) => c.remove());
+  }
+  cxLay(grid, cxFit(...room, { n: w.items.length, wide }));
+}
 function cgRender() {
   const box = $("#cg"), d = cg.d, g = d?.group; if (!box || !d) return;
+  if (cg.wall) return cgWallDraw(box);
   const any = d.job?.status === "running", run = any && (d.job.bank || "") === cgBank(), typing = document.activeElement?.id === "cg-name" && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
   const find = `<button class="btn sm ${d.at || any ? "ghost" : "pri"}" data-cg-find ${any ? "disabled" : ""}>${run ? "Working…" : any ? "Busy with another list…" : d.at ? "Look again" : "Find patterns"}</button>`;
   const undo = d.undo ? `<button class="btn sm ghost" data-cg-undo>Undo ${esc(d.undo)}</button>` : "";
@@ -6447,7 +6475,7 @@ function cgRender() {
   const head = `<div class="cx-teach-h"><h3>Discover</h3>
       <span class="seg cg-from" title="Where the patterns come from">${CG_FROM.map(([k, nm]) => `<button data-cg-from="${k}" class="${k === cgSrc ? "on" : ""}" aria-pressed="${k === cgSrc}">${nm}</button>`).join("")}</span>
       <span class="faint small">${run ? esc(d.job.stage || "starting") + "…" : d.at ? `${plural(d.left, "pattern")} to look at${d.read ? `, from all ${d.read.frames.toLocaleString()} ${cxVr ? "VR" : "flat"} moments` : ""}` : ""}</span>
-      <span class="grow"></span>${undo}${d.skipped && !run ? `<button class="btn sm ghost" data-cg-unskip title="The old Skip button hid these for good">Bring back ${d.skipped} skipped</button>` : ""}${find}</div>`;
+      <span class="grow"></span>${undo}<button class="btn sm ghost" data-cg-wall title="Very different pictures from all over your library: click one to find more like it">Wall</button>${d.skipped && !run ? `<button class="btn sm ghost" data-cg-unskip title="The old Skip button hid these for good">Bring back ${d.skipped} skipped</button>` : ""}${find}</div>`;
   if (run && cg.want?.bank === cgBank()) {               // not the batch that happened to be next
     box.innerHTML = head + `<div class="cg-want">${cg.want.pic ? `<img data-lsrc="${esc(cg.want.pic)}&size=640" alt="The frame you picked" />` : ""}<p>Looking through every scene for the same ${CG_OWN[cgSrc][1]}${cg.want.name ? `, for “${esc(cg.want.name)}”` : ""}…</p></div>`;
     return;
@@ -6519,6 +6547,8 @@ $("#cg")?.addEventListener("click", (e) => {
     $(`#cg [data-cg="${i}"]`)?.focus({ preventScroll: true });
     return;
   }
+  if (on("[data-cg-wall]")) return cgWall();
+  if (on("[data-cg-wall-x]")) { cg.wall = null; return cgLoad(); }
   if (on("[data-cg-sug]")) { cg.name = on("[data-cg-sug]").dataset.cgSug; cgRender(); $("#cg-name").focus(); return; }
   if (on("[data-cg-from]")) return cgFrom(on("[data-cg-from]").dataset.cgFrom);
   if (on("[data-cg-save]")) return cgSave();
@@ -6533,8 +6563,9 @@ $("#cg")?.addEventListener("click", (e) => {
 document.addEventListener("keydown", (e) => {            // Enter saves · N new batch · B blacklists
   if (!cgOpen() || cxOn() || !$("#viewer").hidden || !$("#cmdk").hidden || document.querySelector("dialog[open]") || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   if (e.target.id === "cg-name") { if (e.key === "Enter") { e.preventDefault(); cgSave(); } return; }
-  if (e.target.closest("input, select, textarea") || !(cg.round || cg.d?.group) || cg.want && !$("#cg .cg-grid")) return;
+  if (e.target.closest("input, select, textarea") || !(cg.round || cg.wall || cg.d?.group) || cg.want && !$("#cg .cg-grid")) return;
   const k = e.key.toLowerCase();
+  if (cg.wall) { if (k === "n") { e.preventDefault(); cgWall(); } return; }
   if (k === "enter" && !e.target.closest("button, a, summary")) { e.preventDefault(); cg.round ? cgRound() : cgSave(); }
   else if (k === "n") { e.preventDefault(); if (cg.round) { cg.round = null; cgRender(); } else cgLater(); }
   else if (k === "b" && !cg.round) { e.preventDefault(); cgBlack(); }

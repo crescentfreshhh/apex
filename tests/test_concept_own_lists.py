@@ -490,3 +490,34 @@ def test_a_big_library_gets_more_whole_looks():
     which, o = np.arange(len(k)) % 1200, np.argsort(np.arange(len(k)) % 1200, kind="stable")
     got = G.ConceptGroupsMixin._cg_apart_groups(X[o], which[o], int(np.clip(3600 // G.SCENES_PER_LOOK, *G.GROUPS)), 0, G.LOOK_SAME)
     assert len({int(np.bincount(k[o][m]).argmax()) for m in got if np.bincount(k[o][m]).max() >= 0.7 * len(m)}) > 400
+
+
+# --- the wall ------------------------------------------------------------------------------------------
+
+def test_the_wall_is_varied_one_a_scene_and_has_what_no_batch_shows(lib, monkeypatch):
+    vr = lib.side == "vr"
+    assert lib.concept_wall(24, vr=vr) == []                                     # nothing to pick from yet: it doesn't start any work
+    lib._hl_sketch_build(lib._model_name(), wait=True)
+    first = lib.concept_wall(24, vr=vr)
+    assert len(first) == 24 and not any(x["odd"] for x in first)                 # no batches yet
+    lib.run_concept_groups(bank="acts" + lib.side)
+    # as if the last position had never had a batch
+    st, gone = lib._cg_state("acts" + lib.side), POS - 1
+    st["groups"] = [g for g in st["groups"] if np.bincount([position(lib, {"scene_id": x[2], "t": x[1]}) for x in g["items"]]).argmax() != gone]
+    files = {p.name: p.stat().st_mtime_ns for p in lib._state_dir().glob("concept_groups*")}
+    odd, rest = [], []
+    for _ in range(6):
+        w = lib.concept_wall(24, vr=vr)
+        assert len({x["scene_id"] for x in w}) == len(w) == 24 and all(int(x["scene_id"]) < N for x in w)
+        assert sum(x["odd"] for x in w) == 8 and any(x["odd"] for x in w[:3])     # a third, also of the first few
+        for x in w:
+            (odd if x["odd"] else rest).append(position(lib, x) == gone)
+    assert np.mean(odd) > 2 * max(np.mean(rest), 1 / POS)
+    assert {p.name: p.stat().st_mtime_ns for p in lib._state_dir().glob("concept_groups*")} == files
+    assert {x["scene_id"] for x in lib.concept_wall(24, vr=vr)} != {x["scene_id"] for x in w}      # a fresh set each time
+
+    m, at = lib.index("m"), lambda w: np.stack([m.matrix[int(x["scene_id"]) * F + int(x["t"] // 2)] for x in w])  # noqa: E731
+    alike = lambda X: float((X @ X.T)[np.triu_indices(len(X), 1)].mean())  # noqa: E731
+    r = np.random.default_rng(1)
+    any24 = [alike(m.matrix[r.choice(N, 24, replace=False) * F + r.integers(F, size=24)]) for _ in range(20)]
+    assert np.mean([alike(at(lib.concept_wall(24, vr=vr))) for _ in range(10)]) < np.mean(any24)

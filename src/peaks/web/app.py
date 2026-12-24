@@ -3014,6 +3014,11 @@ def create_app(cfg=None):
     def concepts_random(n: int = 24, vr: bool = False):
         return service.concept_random_frames(max(1, min(n, 96)), vr=vr)
 
+    @app.get("/api/concepts-wall")
+    def concepts_wall(n: int = Query(48, ge=6, le=96), vr: bool = False):
+        """Very different frames, one a scene; a third of them like no batch."""
+        return service.concept_wall(n, vr=vr)
+
     @app.post("/api/concepts-mark")
     def concepts_mark(body: dict = Body(...)):
         """{name, items: [{key, t, scene_id, label}]}: name some frames — a new

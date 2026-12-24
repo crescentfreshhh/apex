@@ -82,6 +82,7 @@ SAMPLE_ALL = 160_000       # frames the groups are learned from when it's every 
 FITS = 0.8                 # a frame this much as like its group as the clearest ones are belongs in it; less, and it's just nearest
 CLEAREST, SHARPEN = 16, 3  # Positions, Outfits, Bodies: a group goes by what this many of its clearest scenes share, found again this many times
 AT_ONCE = 16_384           # frames read at a time
+WALL_FROM, WALL_TRIES = 600, 40    # the wall: one frame from each of this many scenes; each picture is the best of this many
 WAIT_FOR = ("ingest", "embed", "fix", "warmup", "sync", "backup", "restore")
 
 
@@ -1023,6 +1024,60 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                                 "count": g.get("count"), "of": g.get("of"), "clear": bool(g.get("clear")),
                                 "items": self._cg_frames(self._cg_own(g["items"], bank)[:n])}
             return out
+
+    # --- the wall ---------------------------------------------------------------------------------
+
+    def concept_wall(self, n: int = 48, vr: bool = False) -> list[dict]:
+        """Frames as different from each other as can be, one a scene, rejects left out: a
+        third of them (`odd`) like no position or whole look that has a batch. Read-only."""
+        model = self._model_name()
+        idx = self._hl_loaded(model)
+        sk = self._hl_sketch(model, build=False) if idx is not None and idx.size else None
+        if sk is None:
+            return []
+        lay = sk._layout(idx)
+        pool = {s for s, x in self._cg_side(idx, vr).items() if x.get("tier") != "rejected"}
+        rng = np.random.default_rng()
+        here = np.array([i for i, s in enumerate(lay["sids"]) if s in pool], np.int64)
+        got, looks, moves = [], [], []
+        for w in rng.permutation(here)[:max(WALL_FROM, 8 * n)]:
+            a, b = np.searchsorted(lay["which"], [w, w + 1])
+            r = sk.rows[a:b]
+            t = idx.times[r]
+            ok = np.flatnonzero((t > 0.05 * t[-1]) & (t < 0.95 * t[-1])) if b > a else []      # not a title
+            if not len(ok):
+                continue
+            M = _unit(sk.vecs[a:b].astype(np.float32))
+            i = int(rng.choice(ok))
+            got.append(int(r[i]))
+            looks.append(M[i])
+            moves.append(M[i] - _room(M))
+        if not got:
+            return []
+        X, R = np.stack(looks), _unit(np.stack(moves))
+        mean = X.mean(axis=0)
+        X = _unit(X - mean)
+        near = np.zeros(len(X), np.float32)            # how like a batch it is
+        side = "vr" if vr else ""
+        with self._cg_lock():
+            has = [[g["centre"] for k in ("groups", "seen") for g in self._cg_state(b + side)[k] if len(g["centre"]) == X.shape[1]] for b in ("acts", "")]
+        for Z, C, m in ((R, has[0], 0.0), (X, has[1], mean)):
+            if C:
+                s = (Z @ _unit(np.asarray(C, np.float32) - m).T).max(axis=1)
+                near += (s - s.mean()) / (s.std() + 1e-6)
+        order = np.argsort(near, kind="stable")
+        odd = set(order[len(order) // 50:max(n, len(order) // 4)].tolist()) if any(has) else set()       # (the very oddest are blanks)
+        left = [rng.permutation([i for i in range(len(X)) if (i in odd) == o]).tolist() for o in (False, True)]
+        line: list = []
+        close = np.full(len(X), -1.0, np.float32)
+        while len(line) < n and any(left):
+            of = left[1] if (len(line) % 3 == 2 or not left[0]) and left[1] else left[0]
+            i = min(of[:WALL_TRIES], key=lambda j: close[j])       # of a few, the one least like those already up
+            of.remove(i)
+            line.append(i)
+            close = np.maximum(close, X @ X[i])
+        rows = [(idx.keys[got[i]], round(float(idx.times[got[i]]), 2), str(idx.scene_ids[got[i]])) for i in line]
+        return [{**f, "odd": i in odd} for f, i in zip(self._cg_frames(rows), line)]
 
     # --- "All patterns": four lists taking turns ---------------------------------------------------
 
