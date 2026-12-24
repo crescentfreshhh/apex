@@ -4888,6 +4888,7 @@ function cxmDraw() {
     <div class="cxm-names">${chips.map((c) => `<button class="btn sm ${same(c) ? "on" : ""}" data-m-name="${esc(c.name)}">${esc(c.name)}</button>`).join("")}</div>
     ${cxpBox("cxm-name", name, all.length ? "Or type another, or a new one" : "Name what you see")}
     <div class="cxm-ans"><button class="btn pri" data-m-ans="1" title="This frame shows it (Y)">Yes, it is</button><button class="btn" data-m-ans="0" title="This frame doesn't (N)">No, it isn't</button></div>
+    <div class="cxm-like"><span>Find more like this</span>${Object.entries(CG_OWN).map(([k, [, one]]) => `<button class="btn sm" data-m-like="${k}" title="Opens Discover with a batch of this ${one} from other scenes">${one[0].toUpperCase()}${one.slice(1)}</button>`).join("")}</div>
     <div class="cxm-said">${cxM.last ? `<span>${esc(cxM.last.text)}</span><button class="btn sm ghost" data-m-undo>Undo</button>` : ""}</div>`;
   if (typing) { const x = $("#cxm-name"); x.focus({ preventScroll: true }); x.setSelectionRange(...typing); }
   if (cxP.id === "cxm-name") cxpDraw();
@@ -4909,6 +4910,12 @@ async function cxmAnswer(label) {
   cxM.name = o.name; cxM.last = { undo: o.undo, text: `Saved ${label ? "yes" : "no"} for “${o.name}”. It has ${o.yes} yes, ${o.no} no.` };
   document.activeElement?.blur?.(); cxmDraw();
 }
+async function cxmLike(src) {
+  if (cxM.busy) return;
+  const st = cxlW.get(cxM.v), t = st.d.times[cxM.i], el = cxM.el; cxM.busy = true;
+  const ok = await cgLike(src, st.sid, t, !!st.d.vr); cxM.busy = false;
+  if (ok && cxM.el === el) cxmClose(false);
+}
 async function cxmUndo() {
   if (cxM.busy || !cxM.last) return;
   const el = cxM.el; if (!await cxmPost({ undo: cxM.last.undo }) || cxM.el !== el) return;
@@ -4925,6 +4932,7 @@ document.addEventListener("click", (e) => {
   if (on("[data-m-name]")) { cxM.name = on("[data-m-name]").dataset.mName; return cxmDraw(); }
   if (on("[data-m-ans]")) return cxmAnswer(+on("[data-m-ans]").dataset.mAns);
   if (on("[data-m-undo]")) return cxmUndo();
+  if (on("[data-m-like]")) return cxmLike(on("[data-m-like]").dataset.mLike);
   if (on("[data-m-close]")) return cxmClose();
 });
 document.addEventListener("keydown", (e) => {                // C opens it; while it's open, its keys come before the player's
@@ -6325,7 +6333,21 @@ const cgSaveText = () => `Save ${cg.d.group.items.length - cg.no.size} as yes${c
 const cgOpen = () => $("#lab")?.classList.contains("active") && labCur === "concepts";
 const cgPost = (act, body = {}) => api(`/api/concept-groups/${act}`, { method: "POST",
   headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, bank: cgBank() }) });
-const CG_FROM = [["", "All patterns"], ["love", "What I love"], ["moments", "My moments"]];
+const CG_FROM = [["acts", "Positions"], ["wear", "Outfits"], ["body", "Body types"], ["", "All patterns"], ["love", "What I love"], ["moments", "My moments"]];
+const CG_OWN = {                                         // these three play the room down: [what they go by, one frame of it]
+  acts: ["Peaks takes out what stays the same through each scene, like the room, and groups what changes: position, angle, how close the camera is", "position"],
+  wear: ["Peaks groups by clothes and accessories, not by the room", "outfit"],
+  body: ["Peaks groups by build, one frame a scene, not by the room", "body type"] };
+async function cgLike(src, sid, t, vr) {                 // a frame you point at: a batch of what's like it, in Discover
+  try {
+    await api("/api/concept-groups/like", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scene_id: sid, t, bank: src + (vr ? "vr" : "") }) });
+  } catch (e) { toast(e.message, true); return false; }
+  cgSrc = src; try { localStorage.setItem("peaks.cgFrom", src); } catch { /* private window */ }
+  cg.d = null; cg.round = null; cg.no.clear(); cg.name = "";
+  if (!$("#viewer").hidden) closeViewer();
+  cxSetSide(vr, false); labCur = "concepts"; go("lab"); cgLoad();
+  return true;
+}
 let cgSrc = (() => { try { const s = localStorage.getItem("peaks.cgFrom") ?? (localStorage.getItem("peaks.cgLove") === "1" ? "love" : ""); return CG_FROM.some(([k]) => k === s) ? s : ""; } catch { return ""; } })();
 const cgBank = () => cgSrc + (cxVr ? "vr" : "");
 function cgFrom(src) {
@@ -6385,13 +6407,14 @@ function cgRender() {
   if (!g) {
     box.innerHTML = head + `<p class="cap">${why ? esc(why) + "." : cgSrc === "moments" ? (d.at ? cgNone(d.tally)
       : `Peaks looks for what keeps coming back in the ${cxVr ? "VR " : ""}moments you saved or gave a 👍, and you say what it is.`)
-      : cgSrc ? (d.at ? cgNone(d.tally)
-      : `Peaks looks for what shows up more in your ${cxVr ? "VR " : ""}Légendaires than in the rest of your graded scenes, and you say what it is.`) : d.at ? "That's all of them. Look again after you've added scenes, and new patterns will show up here."
-      : `Peaks looks through your Légendaire and Exceptionnelle ${cxVr ? "VR " : ""}scenes for frames that look alike, and you say what they are.`}</p>`;
+      : cgSrc === "love" ? (d.at ? cgNone(d.tally)
+      : `Peaks looks for what shows up more in your ${cxVr ? "VR " : ""}Légendaires than in the rest of your graded scenes, and you say what it is.`) : d.at ? "That's all of them. Look again: Peaks reads other frames each time, so different ones can turn up."
+      : CG_OWN[cgSrc] ? `${CG_OWN[cgSrc][0]}. It reads every frame of every ${cxVr ? "VR " : "flat "}scene, with your liked and saved moments always in, and you say what each batch is.`
+      : `Peaks reads every frame of every ${cxVr ? "VR " : "flat "}scene for ones that look alike, and you say what they are.`}</p>`;
     return;
   }
   box.innerHTML = head + `<div class="cg-ask"><b>What do these have in common?</b>
-      <span class="faint small">${g.count ? `<b class="cg-share">${g.count}</b> of your ${plural(g.of, "moment")}, in ${plural(g.scenes, "scene")}${g.clear ? ". Clearly more than in the rest of those scenes" : ""}` : g.share ? `In about <b class="cg-share">${cxPc(g.share[0])}%</b> of your ${cgSrc === "moments" ? "moments" : "Légendaires"}, ${cxPc(g.share[1])}% of the rest${cgSrc === "moments" ? " of those scenes" : ""}` : `Seen in ${plural(g.scenes, "scene")}`}${g.why ? ` · ${esc(g.why)}` : ""}${g.again ? " · you passed on this one before" : ""}. Click any that don't belong.</span></div>
+      <span class="faint small">${g.count ? `<b class="cg-share">${g.count}</b> of your ${plural(g.of, "moment")}, in ${plural(g.scenes, "scene")}${g.clear ? ". Clearly more than in the rest of those scenes" : ""}` : g.share ? `In about <b class="cg-share">${cxPc(g.share[0])}%</b> of your ${cgSrc === "moments" ? "moments" : "Légendaires"}, ${cxPc(g.share[1])}% of the rest${cgSrc === "moments" ? " of those scenes" : ""}` : g.like ? `The ${plural(g.scenes, "scene")} closest to the frame you picked` : `Seen in ${plural(g.scenes, "scene")}`}${g.why ? ` · ${esc(g.why)}` : ""}${g.again ? " · you passed on this one before" : ""}. Click any that don't belong.</span></div>
     <div class="cg-grid">${g.items.map((x, i) => cgCell(x, i, cg.no.has(i) ? "no" : "")).join("")}</div>
     <div class="row cg-bar">${cxpBox("cg-name", cg.name, "Name it: new, or one you have")}
       <button class="btn pri" data-cg-save>${cgSaveText()}</button>

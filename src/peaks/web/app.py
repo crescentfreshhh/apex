@@ -3053,6 +3053,18 @@ def create_app(cfg=None):
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))
 
+    @app.post("/api/concept-groups/like")
+    def concept_groups_like(body: dict = Body(...)):
+        """{scene_id, t, bank}: a batch of what's like that frame, first in Positions, Outfits or Bodies."""
+        bank = _bank(body.get("bank"))
+        try:
+            like = (str(body["scene_id"]), float(body["t"]))
+            return jobs.start("cxgroups", lambda j: service.run_concept_groups(j, bank=bank, like=like), args={"bank": bank}).as_dict(log_tail=1)
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(400, f"which frame? ({exc})")
+
     @app.post("/api/concept-groups/{act}")
     def concept_groups_act(act: str, body: dict = Body(default={})):
         """name {id, name, no: [[key, t]], n} · round {slug, items} · later {id} · blacklist {id} · unskip · undo, all with `bank`"""

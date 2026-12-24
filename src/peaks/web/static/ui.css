@@ -2085,6 +2085,7 @@ body.cxl-on .cxl { display: block; position: relative; height: 90px; padding-top
 .cxm-names button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cxm-names .on { background: var(--fg); color: #0b0b0e; border-color: var(--fg); }
 .cxm input { width: 100%; } .cxm-ans { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; } .cxm-ans .btn { justify-content: center; height: 40px; }
+.cxm-like { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; color: var(--dim); font-size: 13px; } .cxm-like span { margin-right: 4px; }
 .cxm-said { display: flex; align-items: center; gap: 10px; margin-top: 10px; color: var(--dim); min-height: 30px; } .cxm-said span { flex: 1; min-width: 0; }
 @media (max-width: 1400px) { #review.hl .hl-stage .cxl { order: -1; } }
 @media (max-width: 800px) {

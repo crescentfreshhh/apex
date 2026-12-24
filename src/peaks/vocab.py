@@ -112,3 +112,14 @@ DEFAULT_VOCAB: list[str] = [
     "candlelight", "a colorful background", "a dark background",
     "a high quality photo", "a grainy low quality photo", "black and white",
 ]
+
+
+def _between(first: str, last: str) -> list[str]:
+    return DEFAULT_VOCAB[DEFAULT_VOCAB.index(first):DEFAULT_VOCAB.index(last) + 1]
+
+
+# What Discover's Outfits and Bodies go by, and what neither of them should (peaks.web.cxgroups).
+WEAR = _between("wearing lingerie", "a black bikini") + ["wearing glasses", "wearing a hat", "wearing gloves", "a necklace", "large hoop earrings"]
+BODY = _between("a slim woman", "enhanced fake breasts") + _between("a small butt", "a bubble butt") + _between("fair pale skin", "dark skin")
+AROUND = (_between("a close-up shot", "a plain backdrop") + _between("standing", "stretching") + _between("the missionary position", "pinned against a wall")
+          + _between("dim mood lighting", "black and white"))

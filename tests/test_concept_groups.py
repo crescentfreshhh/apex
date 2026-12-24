@@ -18,8 +18,8 @@ LOOKS, D, F = 4, 32, 40
 
 @pytest.fixture
 def svc(tmp_path, monkeypatch):
-    """40 pool scenes: each quarter of every scene is one of four looks. Plus an
-    unreviewed, a reject and a VR scene that must never turn up."""
+    """40 graded scenes, an unreviewed one and a reject: each quarter of every scene is
+    one of four looks. Plus a VR scene that must never turn up."""
     import peaks.web.service as svc_mod
     from peaks.config import Config
     from peaks.search import SearchIndex
@@ -55,14 +55,14 @@ def look_of(x):
     return int(x["t"] // 2) * LOOKS // F
 
 
-def test_look_alikes_come_together_one_frame_a_scene_from_the_pool_only(svc):
+def test_look_alikes_come_together_one_frame_a_scene_from_every_flat_one(svc):
     r = svc.run_concept_groups()
-    assert r["groups"] == LOOKS and r["scenes"] == 40
+    assert r["groups"] == LOOKS and r["scenes"] == 42
     for _ in range(LOOKS):
         g = svc.concept_groups()["group"]
         assert len({look_of(x) for x in g["items"]}) == 1 and len(g["items"]) == 24
         s = [x["scene_id"] for x in g["items"]]
-        assert len(set(s)) == len(s) and not {"u", "r", "v"} & set(s)
+        assert len(set(s)) == len(s) and "v" not in s
         svc.concept_group_blacklist(g["id"])
     assert svc.concept_groups()["group"] is None
 

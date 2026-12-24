@@ -1,0 +1,210 @@
+"""Discover's Positions, Outfits and Body types: the room played down (peaks.web.cxgroups)."""
+
+import os
+import sys
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, os.path.dirname(__file__))
+pytest.importorskip("fastapi")
+pytest.importorskip("sklearn")
+
+from fakestash import FakeStash  # noqa: E402
+from test_highlights import EXC, LEG, _sc  # noqa: E402
+
+N, F, D = 480, 24, 512
+POS, WORN, BUILDS = 5, ["wearing latex", "wearing a hat", "wearing jeans", "wearing fishnet stockings",
+               "wearing gloves", "a red dress"], ["a slim woman", "a curvy woman", "a muscular woman"]
+
+
+def _unit(m):
+    return m / np.linalg.norm(m, axis=-1, keepdims=True)
+
+
+@pytest.fixture(params=["", "vr"])
+def lib(request, tmp_path, monkeypatch):
+    """480 scenes, each in a room of its own that's far stronger than the position, the
+    outfit or the build in it. Two scenes of the other side must never turn up."""
+    import peaks.web.service as svc_mod
+    from peaks import vocab
+    from peaks.config import Config
+    from peaks.search import SearchIndex
+
+    side = request.param
+    who = lambda i: 100 * (i % 3) + i // 3 % 41  # noqa: E731 — builds go by performer; each has a few scenes
+    tags = lambda vr: {"tags": ["Virtual Reality"]} if vr else {}  # noqa: E731
+    sc = {str(i): _sc(LEG if i % 2 else EXC, [(f"p{who(i)}", f"N{who(i)}")], studio=f"S{i % 9}", **tags(bool(side) == (i < N))) for i in range(N + 2)}
+    stash = FakeStash(sc)
+    cfg = Config()
+    cfg.embedding.cache_dir, cfg.modeling.dir = str(tmp_path / "cache"), str(tmp_path / "models")
+    monkeypatch.setattr(svc_mod.Service, "client", lambda self: stash)
+    monkeypatch.setattr(svc_mod.Service, "_meta_client", lambda self: stash)
+    s = svc_mod.Service(cfg)
+    r = np.random.default_rng(4)
+    g = lambda *n: _unit(r.standard_normal((*n, D)))  # noqa: E731
+    pos, rooms = g(POS), g(24)
+    s.pos = np.stack([np.repeat(r.choice(POS, 4, replace=False), F // 4) for _ in sc])           # which position, when
+    s.worn, s.build = np.arange(len(sc)) // 3 % len(WORN), np.arange(len(sc)) % 3
+    s.room = r.integers(24, size=len(sc))
+    main = np.concatenate([2.5 * rooms[s.room[i]] + g() + 0.7 * pos[s.pos[i]] + 0.4 * g(F) for i in range(len(sc))])
+    words = {w: v for w, v in zip([*vocab.WEAR, *vocab.BODY, *vocab.AROUND], g(len(vocab.WEAR) + len(vocab.BODY) + len(vocab.AROUND)))}
+    seen = np.concatenate([1.5 * rooms[s.room[i]] + g() + 0.7 * words[WORN[s.worn[i]]] * (np.arange(F) < 16)[:, None] + 0.7 * words[BUILDS[s.build[i]]] + 0.4 * g(F) for i in range(len(sc))])
+
+    def index(name, m, late):
+        idx = SearchIndex(None, name)
+        idx.matrix = _unit(m).astype(np.float32)
+        idx.times = np.tile(np.arange(F, dtype=np.float32) * 2.0 + late, len(sc))
+        idx.keys, idx.scene_ids = [f"k{x}" for x in sc for _ in range(F)], [x for x in sc for _ in range(F)]
+        idx._key_rows = {f"k{x}": (i * F, (i + 1) * F) for i, x in enumerate(sc)}
+        idx.key_meta = {f"k{x}": {"scene_id": x} for x in sc}
+        return idx
+
+    a, b = index("m", main, 0.0), index("c", seen, 1.0)
+    s._index = {s._model_name(): a, "c": b}
+    monkeypatch.setattr(svc_mod.Service, "index", lambda self, model=None: b if model == "c" else a)
+    monkeypatch.setattr(svc_mod.Service, "_clip_name", lambda self: "c")
+    monkeypatch.setattr(svc_mod.Service, "has_clip_index", lambda self: False)
+    monkeypatch.setattr(svc_mod.Service, "_clip_text_batch", lambda self, ls: np.stack([words[x] for x in ls]))
+    s.side = side
+    return s
+
+
+def position(s, x):
+    return int(s.pos[int(x["scene_id"]), int(x["t"] // 2)])
+
+
+TRUTH = {"acts": (position, POS), "wear": (lambda s, x: int(s.worn[int(x["scene_id"])]) if x["t"] < 32 else len(WORN), len(WORN)), "body": (lambda s, x: int(s.build[int(x["scene_id"])]), len(BUILDS))}
+
+
+def clear(s, bank, of):
+    """What has a batch of its own: at least 8 in 10 of what it shows, from many rooms."""
+    out = []
+    for g in s._cg_state(bank)["groups"]:
+        n = np.bincount([of(s, x) for x in s._cg_frames(g["items"][:24])])
+        if n.max() >= 0.8 * n.sum() and len({int(s.room[int(x[2])]) for x in g["items"][:24]}) >= 8:
+            out.append(int(n.argmax()))
+    return out
+
+
+@pytest.mark.parametrize("src", list(TRUTH))
+def test_each_list_finds_what_the_room_drowns_out(lib, src):
+    of, many = TRUTH[src]
+    lib.run_concept_groups(bank=lib.side)
+    lib.run_concept_groups(bank=src + lib.side)
+    assert set(clear(lib, src + lib.side, of)) - {many} == set(range(many)) > set(clear(lib, lib.side, of))
+    for g in lib._cg_state(src + lib.side)["groups"]:
+        sids = [x[2] for x in g["items"]]
+        assert len(set(sids)) == len(sids) and max(map(int, sids)) < N          # one a scene, this side only
+
+
+@pytest.mark.parametrize("src", list(TRUTH))
+def test_named_and_blacklisted_stay_gone_here_and_undo_brings_them_back(lib, src):
+    bank, (of, _) = src + lib.side, TRUTH[src]
+    lib.run_concept_groups(bank=bank)
+    before = clear(lib, bank, of)
+    a = lib.concept_groups(bank=bank)["group"]
+    lib.concept_group_name(a["id"], "one", bank=bank)
+    b = lib.concept_groups(bank=bank)["group"]
+    lib.concept_group_blacklist(b["id"], bank=bank)
+    lib.concept_group_undo(bank=bank)
+    assert lib.concept_groups(bank=bank)["group"]["id"] == b["id"]
+    lib.concept_group_blacklist(b["id"], bank=bank)
+    lib.run_concept_groups(bank=bank)
+    gone, after = {of(lib, a["items"][3]), of(lib, b["items"][3])}, clear(lib, bank, of)
+    assert sum(x in gone for x in after) <= sum(x in gone for x in before) / 2          # a build has many shades: some may be left
+    if src != "body":
+        assert not gone & set(after)
+
+
+@pytest.mark.parametrize("src", list(TRUTH))
+def test_a_frame_you_point_at_starts_a_batch_from_other_scenes(lib, src):
+    bank, (of, _) = src + lib.side, TRUTH[src]
+    lib.run_concept_groups(bank=bank)
+    before = lib.concept_groups(bank=bank)
+    me = {"scene_id": "7", "t": 20.0}
+    lib.run_concept_groups(bank=bank, like=("7", 20.0))
+    now = lib.concept_groups(bank=bank)
+    g = now["group"]
+    assert now["left"] == before["left"] + 1 and g["like"] == src and lib.concepts() == []       # nothing marked
+    assert np.mean([of(lib, x) == of(lib, me) for x in g["items"]]) >= 0.8
+    assert len({x["scene_id"] for x in g["items"]}) == len(g["items"])
+    lib.run_concept_groups(bank=bank)
+    assert lib.concept_groups(bank=bank)["group"]["id"] == g["id"]                               # still first
+    lib.concept_group_name(g["id"], "pointed at", bank=bank)
+    assert [c["name"] for c in lib.concepts()] == ["pointed at"]
+
+
+def test_every_frame_of_every_scene_and_every_moment_counts(lib, monkeypatch):
+    """The best frame wins even if the groups weren't learned from it, and a moment you
+    liked or saved is always among those they are learned from."""
+    seen, kept = {}, type(lib)._cg_every_frame
+    monkeypatch.setattr("peaks.web.cxgroups.SAMPLE_ALL", N * 2)
+    monkeypatch.setattr(type(lib), "_saved_markers", lambda self, name: [{"scene_id": "5", "seconds": 21.0}])
+    apart = type(lib)._cg_apart
+
+    def look(idx, sk, raw, which, *a):
+        seen["learned"] = [(int(w), tuple(np.round(v[:4], 3))) for w, v in zip(which, raw)]
+        return apart(idx, sk, raw, which, *a)
+
+    def every(self, view, C, scenes, spans, *a):
+        x, see = view
+        seen["read"] = 0
+
+        def count(M, w):
+            seen["read"] += len(M)
+            return see(M, w)
+        out = kept(self, (x, count), C, scenes, spans, *a)
+        seen["read_all"] = seen["read"]
+        return out
+    monkeypatch.setattr(type(lib), "_cg_apart", staticmethod(look))
+    monkeypatch.setattr(type(lib), "_cg_every_frame", every)
+    lib.run_concept_groups(bank="acts" + lib.side)
+    assert seen["read_all"] == N * F
+    assert sum(w == 5 for w, _ in seen["learned"]) == 3                # two of its own, and the moment
+
+
+def test_look_again_learns_from_other_frames(lib, monkeypatch):
+    drawn, sample = [], type(lib)._cg_sample
+
+    def look(*a):
+        out = sample(*a)
+        drawn.append(set(out[0].tolist()))
+        return out
+    monkeypatch.setattr("peaks.web.cxgroups.SAMPLE_ALL", N * 2)
+    monkeypatch.setattr(type(lib), "_cg_sample", staticmethod(look))
+    for bank in (lib.side, "acts" + lib.side):
+        for _ in range(3):
+            lib.run_concept_groups(bank=bank)
+        a, b, c = drawn[-3:]
+        assert a != b != c != a
+
+
+def test_without_the_text_search_model_it_says_so(lib, monkeypatch):
+    lib._index.pop("c")
+    monkeypatch.setattr(type(lib), "_cx_load_clip", lambda self, clip: False)
+    with pytest.raises(RuntimeError, match="text-search model"):
+        lib.run_concept_groups(bank="wear" + lib.side)
+    lib.run_concept_groups(bank="acts" + lib.side)                    # this one doesn't need it
+
+
+def test_the_page_starts_it_and_reading_changes_nothing(lib, monkeypatch):
+    import time
+
+    from fastapi.testclient import TestClient
+
+    import peaks.web.app as app_mod
+
+    monkeypatch.setattr(app_mod, "Service", lambda cfg=None: lib)
+    c = TestClient(app_mod.create_app(lib.cfg))
+    bank = "acts" + lib.side
+    assert c.get(f"/api/concept-groups?bank={bank}").json()["group"] is None and not lib._cg_path(bank).exists()
+    assert c.post("/api/concept-groups/like", json={"t": 3}).status_code == 400
+    assert c.post("/api/concept-groups/like", json={"scene_id": "7", "t": 30, "bank": "nope"}).status_code == 400
+    assert c.post("/api/concept-groups/like", json={"scene_id": "7", "t": 30, "bank": bank}).status_code == 200
+    for _ in range(100):
+        d = c.get(f"/api/concept-groups?bank={bank}").json()
+        if d["job"]["status"] != "running":
+            break
+        time.sleep(0.1)
+    assert d["group"] and d["group"]["like"] == "acts", d["job"]
