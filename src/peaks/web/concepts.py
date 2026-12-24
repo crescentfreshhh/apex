@@ -1216,24 +1216,40 @@ class ConceptsMixin:
         if p is None:
             raise LookupError("teach this concept first — mark a few yes and no")
         idx = self.index(self._model_name())
-        p = shown(p, self._cx_strict(slug))
-        ok = (p > 0.5) & self._cx_usable(slug, idx)
+        raw, usable, strict = p, self._cx_usable(slug, idx), self._cx_strict(slug)
+        for at in range(strict, min(strict, 0) - 1, -1):      # so strict that nothing is left: the strictest that shows something
+            p = shown(raw, at)
+            rows = np.flatnonzero((p > 0.5) & usable)
+            if len(rows):
+                break
+        eased = strict - at if len(rows) else 0
         if min_score > 0.5:
-            ok &= p >= min_score
-        rows = np.flatnonzero(ok)
+            rows = rows[p[rows] >= min_score]
         if not len(rows):
-            return [], {"moments": 0, "scenes": 0}
+            return [], {"moments": 0, "scenes": 0, "why": self._cx_why_none(slug, idx, raw, usable, min_score)}
         if per_scene is not None:
             rows, turn, _ = self._cx_apart(idx, rows, p, per_scene)
             n_scenes = int((turn == 0).sum())
         else:
             n_scenes = len({idx.keys[i] for i in rows.tolist()})
             turn = np.zeros(len(rows), np.int32)
-        found = {"moments": len(rows), "scenes": n_scenes}
+        found = {"moments": len(rows), "scenes": n_scenes, **({"eased": eased} if eased else {})}
         if top_k is not None and len(rows) > top_k:
             rows = rows[np.lexsort((-p[rows], turn))[:top_k]]
         rows = rows[np.argsort(-p[rows], kind="stable")]
         return [Hit(scene_id=idx.scene_ids[i], key=idx.keys[i], time=float(idx.times[i]), score=float(p[i])) for i in rows.tolist()], found
+
+    def _cx_why_none(self, slug: str, idx, p: np.ndarray, usable: np.ndarray, min_score: float) -> str:
+        """Why a concept has nothing to show, in one plain sentence."""
+        if (usable & (p > 0.5)).any():
+            return f"Nothing is as sure as the {min_score:.0%} you asked for."
+        n, vr = int((p > 0.5).sum()), self._cx_is_vr(slug)
+        if not self._cx_side(idx, vr).any():
+            return f"Peaks doesn't know of any {'VR' if vr else 'flat'} scenes right now, and this is a {'VR' if vr else 'flat'} concept."
+        if n:
+            return (f"{n:,} moments match, but all of them are {'flat' if vr else 'VR'} scenes (this is a {'VR' if vr else 'flat'} concept), "
+                    "frames you marked No, or scenes marked for deletion.")
+        return f"The closest moment is {float(p.max()) if len(p) else 0:.0%} sure, and it takes more than 50%. A few more Yes marks should do it."
 
     @staticmethod
     def _cx_apart(idx, rows: np.ndarray, score: np.ndarray, per: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

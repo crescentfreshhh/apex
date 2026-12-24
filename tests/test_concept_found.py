@@ -47,7 +47,8 @@ def test_a_scenes_moments_are_its_strongest_and_apart(known):
 
 def test_only_moments_that_show_it(known):
     s, p, at = known
-    assert s.concept_found("look") == ([], {"moments": 0, "scenes": 0})
+    hits, found = s.concept_found("look")
+    assert (hits, found["moments"], found["scenes"]) == ([], 0, 0) and "10% sure" in found["why"]
     p[at("f3").start + 4] = 0.51
     p[at("v3")] = 0.99                                                     # a VR scene isn't this concept's
     assert [(h.scene_id, h.time) for h in s.concept_search("look", top_k=500)] == [("f3", 8.0)]

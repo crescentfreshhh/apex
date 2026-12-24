@@ -605,7 +605,7 @@ function updateStatus() {
   }
   const label = State.shuffle
     ? `shuffle · ${(State.pool || []).length} scenes`
-    : /^(concept|recipe|mix):/.test(State.source || "") ? conceptCount({ moments: State.apexes.length, scenes: new Set(State.apexes.map((a) => a.scene_id)).size })
+    : /^(concept|recipe|mix):/.test(State.source || "") ? conceptCount({ moments: State.apexes.length, scenes: new Set(State.apexes.map((a) => a.scene_id)).size }) + (State.eased === State.source ? " · its strictness setting left nothing, so eased a little" : "")
     : `${State.apexes.length} ${State.searchMode ? "moments" : "saved moments"}`;
   setStatus(`${pivot}${label} · ${State.tiles.length} tiles · ${steer()}`);
 }
@@ -1530,8 +1530,9 @@ async function loadSource(src, opts = {}) {
       let d;
       try { d = await navApi(tok, "/api/board/concept?" + qs.toString()); }
       catch (e) { return isStale(tok) ? undefined : showError("Couldn't load this concept.\n\n(" + e.message + ")"); }
+      if (!isStale(tok)) State.eased = d.found?.eased ? src : "";
       State.apexes = (d.items || []).filter((h) => h.scene_id && h.stream).map(apexFromHit);
-      if (!State.apexes.length) return isStale(tok) ? undefined : showError(`Nothing shows “${d.concept || key}” clearly enough yet. Teach it some more and try again.`);
+      if (!State.apexes.length) return isStale(tok) ? undefined : showError(`Nothing to show for “${d.concept || key}”. ${d.found?.moments ? "Its moments couldn't be opened from Stash." : d.found?.why || "Teach it some more and try again."}`);
       pickApex = makeQueuePicker(State.apexes);
       const icon = { sound: "🔊", motion: "〰" }[d.kind] || "✦";
       setStatus(`${icon} ${d.concept} · ${conceptCount(d.found, State.apexes.length)}`);

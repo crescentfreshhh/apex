@@ -1732,8 +1732,8 @@ async function textSearch() {
     const d = await api("/api/search/text?q=" + encodeURIComponent(q) + searchQuery());
     onSearchResults(d.items);
     currentContext.concept = !!d.concept;
-    if (d.concept) toast(!d.found || d.found.moments ? `Your concept “${d.concept}”${d.found ? `: ${plural(d.found.moments, "moment")} from ${plural(d.found.scenes, "scene")}${d.found.moments > d.items.length ? `. Here are ${d.items.length.toLocaleString()} of them, the board plays them all` : ""}` : ""}`
-      : `Nothing shows “${d.concept}” clearly enough yet. Teach it some more and try again.`);
+    if (d.concept) toast(!d.found || d.found.moments ? `Your concept “${d.concept}”${d.found ? `: ${plural(d.found.moments, "moment")} from ${plural(d.found.scenes, "scene")}${d.found.moments > d.items.length ? `. Here are ${d.items.length.toLocaleString()} of them, the board plays them all` : ""}` : ""}${d.found?.eased ? ". At the strictness you set nothing was left, so this is the strictest that shows something" : ""}`
+      : `Nothing to show for “${d.concept}”. ${d.found?.why || "Teach it some more and try again."}`);
   } catch (e) { $("#results").innerHTML = ""; toast(e.message, true); }
 }
 

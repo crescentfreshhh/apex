@@ -95,6 +95,26 @@ def test_strictness_moves_every_place_the_same_way(two):
     assert s._cx_strict("a") == 5
 
 
+def test_strictness_never_empties_a_concept_and_an_empty_board_says_why(two, monkeypatch):
+    s, p = two
+    svc_ = lambda **k: s.concept_board("a", **k)  # noqa: E731
+    full = p["a"].copy()
+    assert "eased" not in svc_()[2] and "why" not in svc_()[2]
+    p["a"] *= 0.85 / full.max()                              # taught well, yet never above 85% sure
+    s.concept_strict("a", 5)
+    assert not (shown(p["a"], 5) > 0.5).any()
+    _, hits, found = svc_()
+    assert found["eased"] == 2 and 0 < found["scenes"] < N and len(hits) == found["moments"]     # notch 3: 82% is enough
+    assert all(h.score > 0.5 for h in hits) and s._cx_strict("a") == 5                          # your setting stays
+    s.concept_strict("a", 0)
+    assert svc_(min_score=0.99)[2]["why"].startswith("Nothing is as sure as the 99%")
+    p["a"][:] = full * 0.4 / full.max()
+    assert "40% sure" in svc_()[2]["why"]
+    p["a"][:] = full
+    monkeypatch.setattr(type(s), "_cx_vr_scenes", lambda self: frozenset(f"f{i}" for i in range(N)) | frozenset(f"v{i}" for i in range(N)))
+    assert "any flat scenes" in svc_()[2]["why"]
+
+
 def test_strictness_shows_the_last_frames_that_still_make_it(two):
     s, p = two
     step = next(x for x in s.concept_strict_look("a")["steps"] if x["v"] == 0)

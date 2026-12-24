@@ -1199,6 +1199,7 @@ def create_app(cfg=None):
             hits = sorted((h for hs, _ in each for h in hs), key=lambda h: -h.score)[:top_k]
             out = _search_payload(service, hits, enrich=enrich)
             out["found"] = {k: sum(f[k] for _, f in each) for k in ("moments", "scenes")}
+            out["found"].update({k: next(f[k] for _, f in each if f.get(k)) for k in ("eased", "why") if any(f.get(k) for _, f in each)})
             out["concept"] = q.strip()
             return out
         if not service.has_clip_index():
