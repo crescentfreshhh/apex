@@ -1158,8 +1158,10 @@ def create_app(cfg=None):
         key: str | None = None, t: float = 0.0, scene_id: str | None = None,
         top_k: int = Query(60, ge=1, le=5000), taste: bool = False, per_scene: int = 3,
         min_score: float = 0.0, enrich: int = Query(300, ge=0, le=5000), whole_peak: bool | None = None,
-        limit: int | None = Query(None, ge=1, le=50000),
+        limit: int | None = Query(None, ge=1, le=50000), find: bool = False, concept: str = "",
     ):
+        """`find`: for the Find page, so only flat scenes for a flat frame (and VR for VR), with what
+        you've said for `concept` already."""
         # the megaboard knows scene_id, not the cache key — resolve it so
         # "more like this moment" works from a board tile.
         if key is None and scene_id is not None:
@@ -1173,15 +1175,37 @@ def create_app(cfg=None):
             min_score=(min_score if min_score > 0 else None),
             whole_peak=whole_peak,
         )
-        return _search_payload(service, hits, enrich=enrich, limit=limit)
+        if find:
+            vrs = service._cx_vr_scenes()
+            vr = str((service.index().key_meta.get(key) or {}).get("scene_id")) in vrs
+            hits = [h for h in hits if (str(h.scene_id) in vrs) == vr]
+        out = _search_payload(service, hits, enrich=enrich, limit=limit)
+        if find:
+            service.find_said(out["items"], concept)
+        return out
+
+    @app.post("/api/search/picks")
+    def search_picks(body: dict = Body(...)):
+        """More like the frames you said yes to on the Find page, and less like the no's. Saves nothing."""
+        try:
+            yes, no = ([(str(k), float(t)) for k, t in (body.get(x) or [])[:400]] for x in ("yes", "no"))
+            hits = service.find_by_picks(yes, no, per_scene=max(0, min(50, int(body.get("per_scene", 3)))))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "yes and no are lists of [key, time]")
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+        out = _search_payload(service, hits)
+        service.find_said(out["items"], str(body.get("concept") or ""))
+        return out
 
     @app.get("/api/search/text")
     def search_text(
         q: str, top_k: int = Query(60, ge=1, le=20000), taste: bool = False, per_scene: int = 3,
-        min_score: float = 0.0, neg_weight: float = 0.5, enrich: int = Query(300, ge=0, le=5000),
+        min_score: float = 0.0, neg_weight: float = 0.5, enrich: int = Query(300, ge=0, le=5000), concept: str = "",
     ):
+        """`concept`: one of yours by its id, whatever's in `q`."""
         head, _, rest = q.partition(":")
-        if head.strip().lower() in ("sound", "motion") and rest.strip():
+        if not concept and head.strip().lower() in ("sound", "motion") and rest.strip():
             sense, what = head.strip().lower(), rest.strip()
             key = service.sense_concept_key(sense, what)      # one of your named sound / motion concepts
             if key:
@@ -1193,7 +1217,9 @@ def create_app(cfg=None):
                 return search_sound(what, top_k=top_k, enrich=enrich)
             raise HTTPException(404, f"no motion concept called “{what}” — save one in Lab → Motion")
         # one of your trained concepts, by name: search with what Peaks learned from you
-        slugs = [s for s, nm in service.trained_concepts() if nm.strip().lower() == q.strip().lower()]
+        slugs = [s for s, nm in service.trained_concepts() if (s == concept if concept else nm.strip().lower() == q.strip().lower())]
+        if concept and not slugs:
+            raise HTTPException(404, "teach this concept first: mark a few yes and no")
         if slugs:                                  # (flat and VR scenes both, when it's taught for both)
             each = [service.concept_found(s, top_k=top_k, per_scene=per_scene if per_scene > 0 else None, min_score=min_score) for s in slugs]
             hits = sorted(((h, s) for s, (hs, _) in zip(slugs, each) for h in hs), key=lambda x: -x[0].score)[:top_k]
@@ -1204,6 +1230,7 @@ def create_app(cfg=None):
             for it in out["items"]:                                # which concept a Yes or No on it teaches
                 it["cx"] = s = of[it["key"], it["time"]]
                 it["said"] = 1 if (it["key"], it["time"]) in yes[s] else None
+                it["side"] = "vr" if service._cx_is_vr(s) else "flat"
             out["found"] = {k: sum(f[k] for _, f in each) for k in ("moments", "scenes")}
             out["found"].update({k: next(f[k] for _, f in each if f.get(k)) for k in ("eased", "why") if any(f.get(k) for _, f in each)})
             out["concept"] = q.strip()
@@ -1221,7 +1248,9 @@ def create_app(cfg=None):
             )
         except ImportError as exc:
             raise HTTPException(500, f"CLIP unavailable: {exc}")
-        return _search_payload(service, hits, enrich=enrich)
+        out = _search_payload(service, hits, enrich=enrich)
+        service.find_said(out["items"])
+        return out
 
     @app.get("/api/search/sound")
     def search_sound(q: str, top_k: int = Query(60, ge=1, le=5000), enrich: int = Query(300, ge=0, le=5000)):
@@ -3733,7 +3762,7 @@ def create_app(cfg=None):
         clicks around the Catalogue) can't hold up the requests behind it."""
         import anyio
 
-        size = max(32, min(int(size), 1280))
+        size = max(32, min(int(size), 1920))
         hit = await anyio.to_thread.run_sync(service.frame_cached, key, t, size)
         if hit:
             return Response(content=hit, media_type="image/jpeg", headers=_FRAME_HEADERS)
@@ -4700,7 +4729,7 @@ import re as _re
 _WAKES = ("/api/hold", "/api/watch", "/api/seedjob", "/api/jobs/")
 _TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|recipes|concepts/[^/]+/strict$|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
                          r"seedjobs?|prefs/|labels$|memory/|criteria$|scene/[^/]+/criteria|performer/[^/]+/criteria|"
-                         r"moments/(check|feedback)|pick/)")
+                         r"moments/(check|feedback)|pick/|search/picks$)")
 
 
 def _scheduler_once(service: Service, jobs: JobManager, state: dict, _embed_then_sync) -> None:

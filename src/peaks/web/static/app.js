@@ -202,7 +202,7 @@ function ptag() { return PROFILE.isDefault() ? undefined : PROFILE.name; }
 
 // --- navigation: sidebar pages, remembered in the URL hash ----------------------
 const VIEWS = ["foryou", "board", "explore", "performers", "studios", "upgrades", "range", "catalogue", "review", "dupes",
-  "statistics", "lab", "taste", "activity", "seedbox", "dashboard", "perfreview", "highlights"];
+  "statistics", "lab", "taste", "activity", "seedbox", "dashboard", "perfreview", "highlights", "concepts", "discover"];
 // a video plays only where you can see it: not on a page you've left, not in a hidden
 // pane or the closed scene viewer. Leaving a page pauses its videos, and any play that
 // lands later (metadata loaded, picks arrived, autoplay) on a hidden one is stopped at once.
@@ -219,10 +219,11 @@ document.addEventListener("play", (e) => {
   if ((m instanceof HTMLMediaElement) && !mediaVisible(m)) m.pause();
 }, true);
 // show a page without side effects (used when another action lands on it)
-// the five areas on the rail; each area's pages are the tabs in the top bar
+// the six areas on the rail; each area's pages are the tabs in the top bar
 const AREAS = {
   watch: ["foryou", "highlights", "board"],
-  library: ["explore", "catalogue", "performers", "studios"],
+  concepts: ["concepts", "discover", "explore"],        // (explore: Find, by the name its bookmarks have)
+  library: ["catalogue", "performers", "studios"],
   curate: ["review", "perfreview", "dupes", "upgrades"],
   understand: ["statistics", "taste", "lab"],
   system: ["activity", "range", "seedbox", "dashboard"],
@@ -252,8 +253,10 @@ document.querySelectorAll(".area[data-area]").forEach((b) => b.addEventListener(
   if (v === "review") rv.fromNav = true;
   go(v);
 }));
+let curView = "foryou";                                  // the page you're on ("discover" and "concepts" share a section, so ask this)
 function showView(name) {
   if (!VIEWS.includes(name)) name = "foryou";
+  curView = name;
   const area = areaOf(name);
   showArea(area);
   if (areaLast[area] !== name) {
@@ -264,7 +267,8 @@ function showView(name) {
   document.querySelectorAll(".nav[data-view]").forEach((x) => x.classList.toggle("active", x.dataset.view === name));
   document.querySelectorAll(".tab-b[data-tab-view]").forEach((x) => x.classList.toggle("on", x.dataset.tabView === name));
   $("#tab-more")?.classList.toggle("on", !["foryou", "review", "catalogue"].includes(name));
-  const sec = name === "highlights" ? "review" : name;          // Highlights plays in the Review player
+  const sec = { highlights: "review", discover: "concepts" }[name] || name;          // Highlights plays in the Review player
+  $("#concepts")?.classList.toggle("disc", name === "discover");
   if (name !== "highlights" && typeof hlCancelPictures === "function") { hlCancelPictures(); hlLeave(); }
   document.querySelectorAll(".view").forEach((x) => x.classList.toggle("active", x.id === sec));
   $("#review")?.classList.toggle("hl", name === "highlights");
@@ -299,6 +303,7 @@ function showView(name) {
 })();
 // open a page and load what it shows
 function go(name) {
+  if (name === "find") name = "explore";
   if (name === "floor") {                              // its old name, still bookmarked
     name = "range";
     history.replaceState(null, "", location.hash.replace("#/floor", "#/range"));
@@ -322,12 +327,16 @@ function go(name) {
   if (name === "statistics") openStatistics();
   if (name === "taste") openTaste();
   if (name === "lab") openLabPage();
+  if (name === "concepts") { cxSetSide(cxVr, false); loadConcepts(true); }
+  if (name === "discover") { if (cxOn()) cxDone(true); cxSetSide(cxVr, false); if (cg.d) cgRender(); cgLoad(); }
+  if (name === "explore") fdSize();
   if (name === "dashboard") { loadTierNames(); loadTierTags(); }
   if (name === "seedbox") openSeedbox();
   if (name === "perfreview") openPerfReview();
 }
 document.querySelectorAll(".nav[data-view]").forEach((b) => b.addEventListener("click", () => {
   if (b.dataset.view === "review") rv.fromNav = true;      // the menu's Review queue: the queue, not the last list
+  if (b.dataset.view === "concepts" && curView === "concepts" && cxOn()) return void cxDone(true);      // teaching: back to the list
   go(b.dataset.view);
 }));
 // pointing at a page starts loading it; once the app is idle, the usual pages are warmed
@@ -1561,6 +1570,7 @@ function renderHits(hits, container, previewMax) {
   if (!lastHits.length) { g.innerHTML = '<p class="dim">No results.</p>'; return; }
   // render only a preview slice when asked (search can return thousands)
   const shown = (previewMax && lastHits.length > previewMax) ? lastHits.slice(0, previewMax) : lastHits;
+  const find = g.id === "results", px = find ? fdPx() : 0;
   g.innerHTML = shown.map((h) => {
     const perf = (h.performers || []).slice(0, 3).join(", ");
     const sub = [h.studio, perf].filter(Boolean).join(" · ") || `scene ${h.scene_id ?? "?"}`;
@@ -1568,12 +1578,12 @@ function renderHits(hits, container, previewMax) {
     const sid = h.scene_id ?? "";
     return `<div class="tile" data-sid="${sid}">
       <div class="thumbwrap">
-        <img data-lsrc="${h.thumb}" alt="" onerror="this.style.opacity=.15" />
+        <img data-lsrc="${h.thumb}${px ? `&size=${px}` : ""}" ${px ? `data-px="${px}"` : ""} alt="" onerror="this.style.opacity=.15" />
         ${g.id === "foryou-results" ? tasteChip(h.score)
           : `<span class="score" data-score="${h.score}" title="How closely this frame matches">${(h.score * 100).toFixed(0)}%</span>`}
         <span class="t">${fmt(h.time)}</span>
       </div>
-      ${h.cx ? cxfRow(h) : ""}
+      ${find && h.side ? fdRow : ""}
       <div class="meta">
         <div class="title" title="${esc(title)}">${esc(title)}</div>
         <div class="sub" title="${esc(sub)}">${esc(sub)}</div>
@@ -1593,13 +1603,12 @@ function renderHits(hits, container, previewMax) {
       </div>
     </div>`;
   }).join("");
-  g.querySelectorAll("button[data-key]").forEach((b) =>
-    b.addEventListener("click", () => similar(b.dataset.key, b.dataset.t)));
   g.querySelectorAll(".tile").forEach((tile, i) => {
     wireTileEdits(tile);
     const h = lastHits[i];
     const open = () => openViewerAt(i);
-    if (h.cx) cxfWire(tile, h);
+    if (tile.querySelector(".cxf")) { tile.fdh = h; fdPaint(tile); }
+    tile.querySelector("button[data-key]")?.addEventListener("click", () => similar(h.key, h.time, h));
     tile.querySelector(".play-btn")?.addEventListener("click", open);
     tile.querySelector(".thumbwrap")?.addEventListener("click", open);
     tile.querySelector(".thumb.up")?.addEventListener("click", (e) => thumb(h.key, h.time, 1, h.scene_id, e.currentTarget));
@@ -1607,38 +1616,6 @@ function renderHits(hits, container, previewMax) {
     tile.querySelector(".apex-btn")?.addEventListener("click", (e) => { saveMoment(h.scene_id, h.time); e.currentTarget.classList.add("flash"); });
   });
 }
-
-// --- teaching a concept from what Find shows for it: Yes or No on every result, again to take it back ---
-const cxF = { q: Promise.resolve() };                                   // one answer at a time, in the order you gave them
-const cxfRow = (h) => `<div class="cxf"><button type="button" data-say="1" aria-pressed="${h.said === 1}">Yes</button><button type="button" data-say="0" aria-pressed="${h.said === 0}">No</button></div>`;
-function cxfWire(tile, h) {
-  const paint = () => {
-    tile.classList.toggle("cxf-no", h.said === 0);
-    tile.querySelectorAll(".cxf button").forEach((b) => b.setAttribute("aria-pressed", String(h.said === +b.dataset.say)));
-  };
-  paint();
-  tile.querySelector(".cxf").addEventListener("click", (e) => {
-    const b = e.target.closest("[data-say]"); if (!b) return;
-    const was = h.said ?? null, now = was === +b.dataset.say ? null : +b.dataset.say;
-    if (h.first === undefined) h.first = was;
-    h.said = now; paint(); cxfSay();
-    cxF.q = cxF.q.then(() => api(`/api/concepts/${encodeURIComponent(h.cx)}/label`, { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ key: h.key, t: h.time, scene_id: h.scene_id, label: now }) }))
-      .catch((x) => { toast(`That answer wasn't saved: ${x.message}`, true); if (h.said !== now) return;
-        h.said = was; cxfSay(); if (tile.isConnected) paint(); });
-  });
-}
-function cxfSay() {                                                     // what's been said since this search, and a way to see what it changed
-  const el = $("#cxf-bar"); if (!el) return;
-  el.hidden = !searchResults.some((h) => h.cx);
-  const n = searchResults.filter((h) => h.first !== undefined && h.first !== h.said).length;
-  el.querySelector("span").textContent = n ? `${plural(n, "answer")} saved` : "Yes or No on a result teaches this concept";
-  el.querySelector("button").hidden = !n;
-}
-$("#cxf-again")?.addEventListener("click", async (e) => {
-  const b = e.currentTarget; b.disabled = true;
-  try { await cxF.q; $("#q").value = currentContext.q || $("#q").value; await textSearch(); } finally { b.disabled = false; }
-});
 
 // --- taste: explicit thumbs → trained preference ranking -------------------
 async function thumb(key, time, label, sceneId, btn) {
@@ -1717,9 +1694,9 @@ function searchQuery() {
 }
 // the match-% slider is the SAME number printed on the tiles; it live-hides weaker ones
 const matchMin = () => parseFloat($("#match-min")?.value) || 0;
-function onSearchResults(items) {
-  searchResults = (items || []).slice().sort((a, b) => b.score - a.score);
-  cxfSay();
+function onSearchResults(items, ordered = false) {
+  searchResults = (items || []).slice(); if (!ordered) searchResults.sort((a, b) => b.score - a.score);
+  fdSize();
   const bar = $("#results-bar");
   const sl = $("#match-min");
   if (!searchResults.length) { if (bar) bar.hidden = true; renderHits([]); return; }
@@ -1737,7 +1714,7 @@ function onSearchResults(items) {
 $("#rb-peak")?.addEventListener("change", (e) => {
   wholePeakOverride = e.target.checked;
   if (currentContext.kind === "frame" && currentContext.key != null) {
-    similar(currentContext.key, currentContext.t);   // re-run the same query both ways
+    fdRun(true);   // re-run the same query both ways
   }
 });
 function applyMatchFilter() {
@@ -1750,27 +1727,237 @@ function applyMatchFilter() {
     (shown.length !== searchResults.length ? ` (of ${searchResults.length.toLocaleString()} matches)` : " matches");
 }
 $("#match-min")?.addEventListener("input", applyMatchFilter);
-async function similar(key, t) {
-  setActiveView("explore");
-  currentContext = { kind: "frame", key, t };
-  $("#results").innerHTML = '<p class="dim">Finding similar moments…</p>';
-  try {
-    const d = await api(`/api/search/similar?key=${key}&t=${t}` + searchQuery());
-    onSearchResults(d.items);
-  } catch (e) { toast(e.message, true); }
+// --- Find: a concept's results, a search in words, and what looks like a frame, on one page. The steps
+// that got you here are a trail. Yes and No go to the concept you came from, or are held for a new one:
+// nothing is saved to a new concept until you name it.
+const fd = { trail: [], at: -1, gen: 0, from: "", to: "", bar: "", q: Promise.resolve(),
+  picks: { "": new Map((() => { try { return JSON.parse(localStorage.getItem("peaks.fdPicks")) || []; } catch { return []; } })()) } };                 // what you said, by concept ("" = the one without a name yet)
+const FD_HEAD = { method: "POST", headers: { "Content-Type": "application/json" } };
+const fdId = (h) => `${h.key}|${(+(h.time ?? h.t)).toFixed(2)}`;
+const fdSet = (to = fd.to) => (fd.picks[to] ||= new Map());
+const fdOf = (label, to = fd.to) => [...fdSet(to).values()].filter((p) => p.label === label);
+const fdCx = (slug = fd.to) => (slug ? cxList.find((c) => c.slug === slug) : null);
+const fdVr = () => { const p = fdSet("").values().next().value; return p ? !!p.vr : cxVr; };       // a new concept is Flat or VR by its first pick
+const fdSide = () => cxList.filter((c) => (c.kind || "visual") === "visual" && !!c.vr === fdVr());
+const fdKeep = () => lsSet("peaks.fdPicks", [...fdSet("")]);
+const fdStep = () => fd.trail[fd.at];
+const fdSaid = (h) => { const p = fdSet().get(fdId(h)); return p ? p.label : fd.to && h.saidTo === fd.to ? h.said ?? null : null; };
+const fdRow = '<div class="cxf"><button type="button" data-say="1" aria-pressed="false">Yes</button><button type="button" data-say="0" aria-pressed="false">No</button></div>';
+function fdPaint(el) {
+  const v = fdSaid(el.fdh);
+  el.classList.toggle("cxf-no", v === 0);
+  el.querySelectorAll(".cxf button").forEach((b) => b.setAttribute("aria-pressed", String(v === +b.dataset.say)));
+}
+const fdPaintAll = () => document.querySelectorAll("#results .tile, #fd-top .fd-pin").forEach((el) => { if (el.fdh) fdPaint(el); });
+function fdPut(h, label, auto = false) {
+  const id = fdId(h), set = fdSet(), was = set.get(id);
+  if (!fd.to && label == null) set.delete(id);
+  else set.set(id, { key: h.key, t: +h.time, scene_id: h.scene_id, vr: h.side === "vr", thumb: h.thumb, label, was: was ? was.was : fd.to ? fdSaid(h) : null, ...(auto ? { auto } : {}) });
+  if (!fd.to) fdKeep();
+}
+function fdAnswer(h, v) {                                               // the same answer again takes it back
+  const c = fdCx(), vr = h.side === "vr", to = fd.to;
+  if ((to ? !!c?.vr : fdSet().size ? fdVr() : vr) !== vr) return toast(`${c ? `“${c.name}”` : "Your new concept"} is for ${vr ? "flat" : "VR"} scenes, and this one is ${vr ? "VR" : "flat"}.`, true);
+  const was = fdSaid(h), now = was === v ? null : v;
+  fdPut(h, now); fdPaintAll(); fdBar();
+  if (!to) return;
+  fd.q = fd.q.then(() => api(`/api/concepts/${encodeURIComponent(to)}/label`, { ...FD_HEAD, body: JSON.stringify({ key: h.key, t: h.time, scene_id: h.scene_id, label: now }) }))
+    .catch((x) => {                                                     // one at a time, in the order you gave them
+      toast(`That answer wasn't saved: ${x.message}`, true);
+      const p = fdSet(to).get(fdId(h)); if (p?.label === now) { p.label = was; fdPaintAll(); fdBar(); }
+    });
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("#explore .cxf [data-say]"), el = b?.closest(".tile, .fd-pin");
+  if (el?.fdh) fdAnswer(el.fdh, +b.dataset.say);
+});
+// a new trail: `from` is the concept it starts at, if any
+function fdStart(step, from = "") {
+  fd.trail = [step]; fd.at = 0; fd.from = fd.to = from; fdDraw();
+  return ++fd.gen;
+}
+function fdLeave() { const s = fdStep(); if (s) s.y = $("#content").scrollTop; }
+function fdPush(step) { fdLeave(); fd.trail = [...fd.trail.slice(0, fd.at + 1), step]; fd.at = fd.trail.length - 1; return fdRun(); }
+function findConcept(slug) {
+  const c = cxList.find((x) => x.slug === slug); if (!c) return;
+  if (curView !== "explore") showView("explore");
+  $("#q").value = ""; fdStart({ kind: "concept", slug, name: cxFull(c) }, slug);
+  return fdRun();
+}
+function similar(key, t, h = null) {                                    // from a result: the trail goes on. From anywhere else: a new one
+  const on = curView === "explore" && $("#viewer").hidden || (curView === "explore" && fd.trail.length > 0);
+  if (curView !== "explore") setActiveView("explore");
+  const step = { kind: "frame", key, t: +t, h: { ...(h || {}), key, time: +t, thumb: h?.key === key && +h.time === +t && h.thumb ? h.thumb : `/api/frame?key=${encodeURIComponent(key)}&t=${t}` } };
+  if (on && fd.trail.length) return fdPush(step);
+  fdStart(step); return fdRun();
 }
 async function textSearch() {
   const q = $("#q").value.trim(); if (!q) return;
-  currentContext = { kind: "text", q };
-  $("#results").innerHTML = '<p class="dim">Searching…</p>';
-  try {
-    const d = await api("/api/search/text?q=" + encodeURIComponent(q) + searchQuery());
-    onSearchResults(d.items);
-    currentContext.concept = !!d.concept;
-    if (d.concept) toast(!d.found || d.found.moments ? `Your concept “${d.concept}”${d.found ? `: ${plural(d.found.moments, "moment")} from ${plural(d.found.scenes, "scene")}${d.found.moments > d.items.length ? `. Here are ${d.items.length.toLocaleString()} of them, the board plays them all` : ""}` : ""}${d.found?.eased ? ". At the strictness you set nothing was left, so this is the strictest that shows something" : ""}`
-      : `Nothing to show for “${d.concept}”. ${d.found?.why || "Teach it some more and try again."}`);
-  } catch (e) { $("#results").innerHTML = ""; toast(e.message, true); }
+  const mine = cxList.filter((c) => c.trained && (c.kind || "visual") === "visual" && c.name.trim().toLowerCase() === q.toLowerCase());
+  if (mine.length) return findConcept((mine.find((c) => !!c.vr === cxVr) || mine[0]).slug);       // one of yours: what it learned beats its name
+  fdStart({ kind: "text", q }); return fdRun();
 }
+// show the step you're on. `again`: ask even if its results are still here
+async function fdRun(again = false) {
+  const s = fdStep(); if (!s) return false;
+  const g = ++fd.gen, to = fd.to, kept = !again && s.items && (!to || s.to === to);
+  currentContext = s.kind === "frame" ? { kind: "frame", key: s.key, t: s.t } : s.kind === "concept" ? { kind: "text", q: fdCx(s.slug)?.name || s.name, slug: s.slug, concept: true }
+    : s.kind === "text" ? { kind: "text", q: s.q } : { kind: s.kind };
+  if (s.kind === "text") $("#q").value = s.q;
+  fdDraw();
+  if (!kept) {
+    if (!again) { $("#results-bar").hidden = true; $("#results").innerHTML = `<p class="dim">${s.kind === "text" ? "Searching…" : s.kind === "concept" ? "Finding its moments…" : "Finding similar moments…"}</p>`; $("#content").scrollTo(0, 0); }
+    const as = to ? `&concept=${encodeURIComponent(to)}` : "";
+    try {
+      await fd.q;                                                       // your last answers count
+      const d = s.kind === "frame" ? await api(`/api/search/similar?find=true&key=${encodeURIComponent(s.key)}&t=${s.t}${as}` + searchQuery())
+        : s.kind === "concept" ? await api(`/api/search/text?q=${encodeURIComponent(s.name)}&concept=${encodeURIComponent(s.slug)}` + searchQuery())
+          : s.kind === "text" ? await api("/api/search/text?q=" + encodeURIComponent(s.q) + searchQuery())
+            : s.kind === "picks" ? await api("/api/search/picks", { ...FD_HEAD, body: JSON.stringify({ yes: s.yes, no: s.no, concept: to, per_scene: searchParams().per }) })
+              : { items: s.items || [] };
+      if (g !== fd.gen) return false;
+      s.items = d.items; s.to = to; s.found = d.found; s.items.forEach((h) => { h.saidTo = h.cx || to; });
+      if (s.kind === "concept") for (const [id, p] of fdSet(s.slug)) if (p.label !== p.was) p.was = p.label;       // counted from here again
+      if (s.kind === "text" && d.concept) s.concept = d.concept;
+    } catch (e) { if (g === fd.gen) { $("#results").innerHTML = `<p class="dim">${esc(e.message)}</p>`; $("#results-bar").hidden = true; } return false; }
+    if (s.kind === "frame") {
+      s.h.side ||= s.items[0]?.side;
+      if (!to && s.h.side) fdFirst(s);
+    }
+  }
+  if (g !== fd.gen) return false;
+  onSearchResults(s.items);
+  fdDraw();
+  if (s.kind === "concept" && !s.items.length) $("#results").innerHTML = `<p class="dim">${esc(s.found?.why || "Nothing shows it clearly enough yet. Teach it some more and try again.")}</p>`;
+  if (kept) $("#content").scrollTop = s.y || 0;
+  return s.items.length > 0;
+}
+function fdFirst(s) {                                                   // a new concept starts with the frame you started from
+  const set = fdSet(""), all = [...set.values()];
+  if (all.length && !all.every((p) => p.auto)) return;
+  set.clear(); fdPut(s.h, 1, true);
+}
+function fdTo(slug) {
+  if (fd.to === slug) return;
+  fd.to = slug; const s = fdStep();
+  if (!slug && s?.kind === "frame" && s.h.side) fdFirst(s);
+  if (slug && s && s.to !== slug) return fdRun(true);                   // what you've said for that one before
+  fdDraw(); fdPaintAll();
+}
+function fdMore() {
+  const pin = fdStep()?.kind === "frame" ? fdStep().h : null, yes = fdOf(1), no = fdOf(0), at = (p) => [p.key, p.t ?? p.time];
+  if (pin && fdSaid(pin) == null) yes.unshift(pin);                     // the frame on top counts, unless you said no to it
+  if (!yes.length) return toast("Say yes to a frame first", true);
+  const step = { kind: "picks", n: yes.length, yes: yes.map(at), no: no.map(at) };
+  if (fdStep()?.kind === "picks") { fd.trail = fd.trail.slice(0, fd.at + 1); fd.trail[fd.at] = step; return fdRun(); }
+  return fdPush(step);
+}
+async function fdSave() {
+  const name = $("#fd-name").value.trim(), items = [...fdSet("").values()], b = $("#fd-save");
+  if (!name) { toast("Give it a name first", true); return $("#fd-name").focus(); }
+  if (b.disabled) return; b.disabled = true;
+  try {
+    const r = await api("/api/concepts-mark", { ...FD_HEAD, body: JSON.stringify({ name, vr: fdVr(), items: items.map(({ key, t, scene_id, label }) => ({ key, t, scene_id, label })) }) });
+    fdSet("").clear(); fdKeep(); fd.name = ""; fd.bar = "";
+    toast(`“${r.name}”: ${r.yes} yes, ${r.no} no saved`);
+    fd.trail = []; fd.at = -1; fd.from = fd.to = r.slug; fdDraw(); $("#results").innerHTML = ""; $("#results-bar").hidden = true;
+    await loadConcepts(true); cxTeach(r.slug, "find");
+  } catch (e) { toast(e.message, true); b.disabled = false; }
+}
+function fdDraw() { fdTrail(); fdTop(); fdBar(); }
+function fdTrail() {
+  const el = $("#fd-trail"); el.hidden = !fd.trail.length; if (el.hidden) return;
+  const name = (s) => (s.kind === "concept" ? esc(s.name = fdCx(s.slug) ? cxFull(fdCx(s.slug)) : s.name) : s.kind === "text" ? `“${esc(s.q)}”` : s.kind === "picks" ? `Like your ${plural(s.n, "pick")}` : s.kind === "frame" ? `<img src="${esc(s.h.thumb)}&size=320" alt="" />Similar` : esc(s.name));
+  el.innerHTML = (fd.trail[0].kind === "concept" ? '<button type="button" data-go="concepts">My concepts</button><i>›</i>' : "")
+    + fd.trail.map((s, i) => `<button type="button" data-fd-at="${i}" class="${i > fd.at ? "past" : ""}" ${i === fd.at ? 'aria-current="step"' : ""}>${name(s)}</button>`).join("<i>›</i>");
+}
+function fdTop() {                                                      // what these results are of
+  const el = $("#fd-top"), s = fdStep(), c = s?.kind === "concept" ? fdCx(s.slug) : null; if (!el) return;
+  document.querySelector("#explore > .head").hidden = !!c;
+  el.hidden = !(c || s?.kind === "frame"); if (el.hidden) { el.innerHTML = ""; el.of = null; return; }
+  if (c) {
+    el.of = null;
+    el.innerHTML = `<div class="fd-c" data-cx="${esc(c.slug)}"><div class="fd-c-t"><h1>${esc(c.name)}${cxTag(c)}</h1><div class="cx-meter">${cxMeter(c)}<span class="faint">${c.yes} yes, ${c.no} no</span></div>
+        <div class="row"><button class="btn pri" data-fd-teach>Teach</button><button class="btn" data-cx-yesses>Yes frames</button>
+          <a class="btn" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank">Megaboard</a>${cxStrictRow(c)}</div></div><div class="cx-strip">${cxStrip(c)}</div></div>`;
+    return;
+  }
+  if (el.of !== s) {
+    el.of = s; const sub = [s.h.title, (s.h.performers || []).slice(0, 3).join(", ")].filter(Boolean).join(" · ");
+    el.innerHTML = `<div class="fd-pin"><img src="${esc(s.h.thumb)}&size=960" alt="The frame you started from" /><div><h2>Similar to this frame</h2><p class="faint">${esc(sub ? `${sub} · ` : "")}${fmt(s.t)}</p>${s.h.side ? fdRow : ""}
+      ${s.h.stream ? '<button class="btn sm ghost" data-fd-play>Play ▸</button>' : ""}</div></div>`;
+    el.firstElementChild.fdh = s.h;
+  } else if (s.h.side && !el.querySelector(".cxf")) el.querySelector("p").insertAdjacentHTML("afterend", fdRow);
+  fdPaint(el.firstElementChild);
+}
+function fdBar() {                                                      // where your Yes and No go, and what to do with them
+  const el = $("#fd-bar"), s = fdStep(); if (!el) return;
+  const c = fdCx(), held = fdSet("").size, yes = fdOf(1), no = fdOf(0);
+  el.hidden = !(s && (s.kind !== "text" || held || s.items?.some((h) => h.side))) && !held; if (el.hidden) { fd.bar = ""; return; }
+  const from = fdCx(fd.from), n = c ? [...fdSet().values()].filter((p) => p.label !== p.was).length : 0;
+  const kind = `${fd.to}|${from ? cxFull(from) : ""}|${!c && held > 0}`;
+  if (fd.bar !== kind) {
+    fd.bar = kind;
+    const seg = from ? `<div class="seg" role="group" aria-label="Where your answers go"><span role="button" tabindex="0" data-fd-to="${esc(from.slug)}" class="${fd.to ? "on" : ""}" aria-pressed="${!!fd.to}">${esc(cxFull(from))}</span><span role="button" tabindex="0" data-fd-to="" class="${fd.to ? "" : "on"}" aria-pressed="${!fd.to}">A new concept<em id="fd-held"></em></span></div>` : "<b>A new concept</b>";
+    el.innerHTML = `<div class="fd-r"><span class="faint">Yes and No teach</span>${seg}<span id="fd-say"></span><button class="btn" data-fd-more title="Search with every frame you said yes to, and away from the no's">More from my picks</button>${c ? '<button class="btn ghost" data-fd-again title="Search again with what it learned">Find again</button>' : ""}
+        ${!c && held ? `<span class="grow"></span>${cxpBox("fd-name", fd.name || "", "Name it…")}<button class="btn pri" id="fd-save">Save and teach</button><button class="btn ghost" data-fd-drop>Drop them</button>` : ""}</div>
+      ${!c && held ? '<div id="fd-got"></div>' : ""}`;
+  }
+  $("#fd-say").textContent = c ? (n ? `${plural(n, "answer")} saved` : "") : held ? `${yes.length} yes, ${no.length} no. Nothing is saved until you name it` : "Nothing is saved until you name it";
+  const h = $("#fd-held"); if (h) h.textContent = c && held ? ` (${held} held)` : "";
+  el.querySelector("[data-fd-more]").hidden = !(yes.length || (s?.kind === "frame" && fdSaid(s.h) !== 0));
+  const again = el.querySelector("[data-fd-again]"); if (again) again.hidden = !n || s?.kind !== "concept";
+  const got = $("#fd-got"); if (!got) return;
+  const all = [...fdSet("")].reverse();                                 // newest first; one row of them
+  const now = all.map(([id, p]) => `${id}${p.label}`).join(); if (got.dataset.now === now) return; got.dataset.now = now;
+  got.innerHTML = all.slice(0, 40).map(([id, p]) => `<button type="button" class="${p.label ? "" : "no"}" data-fd-un="${esc(id)}" title="${p.label ? "Yes" : "No"}. Click to take it back" aria-label="Take back this ${p.label ? "yes" : "no"}"><img src="${esc(p.thumb)}&size=320" alt="" /></button>`).join("");
+}
+document.addEventListener("click", (e) => {
+  const at = (q) => e.target.closest(q), x = at("[data-fd-at]"), to = at("[data-fd-to]"), un = at("[data-fd-un]");
+  if (x) { const i = +x.dataset.fdAt; if (i === fd.at) return void $("#content").scrollTo(0, 0); fdLeave(); fd.at = i; return void fdRun(); }
+  if (to) return void fdTo(to.dataset.fdTo);
+  if (un) { fdSet("").delete(un.dataset.fdUn); fdKeep(); fdPaintAll(); return fdBar(); }
+  if (at("[data-fd-more]")) return void fdMore();
+  if (at("[data-fd-again]")) return void fdRun(true);
+  if (at("[data-fd-teach]")) return void cxTeach(at("[data-cx]").dataset.cx, "find");
+  if (at("[data-fd-play]")) return openViewer(fdStep().h);
+  if (at("#fd-save")) return void fdSave();
+  if (at("[data-fd-drop]")) {
+    const was = [...fdSet("")]; fdSet("").clear(); fdKeep(); fd.name = ""; fdPaintAll(); fdBar();
+    vmenuUndo(`${plural(was.length, "pick")} dropped.`, () => { fd.picks[""] = new Map(was); fdKeep(); fdPaintAll(); fdBar(); });
+  }
+});
+document.addEventListener("input", (e) => { if (e.target.id === "fd-name") fd.name = e.target.value; });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.id === "fd-name") { e.preventDefault(); fdSave(); }
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[data-fd-to]")) { e.preventDefault(); e.target.click(); }
+});
+// how big the cards are: up to two across, remembered. Pictures get sharper as they grow, and your place is kept
+const FD_GAP = 18;
+const fdWide = () => $("#results").clientWidth || 0;
+const fdCard = () => { const w = fdWide(), small = w < 700; return Math.max(small ? 140 : 200, Math.min(small ? w : Math.floor((w - FD_GAP) / 2), lsGet("peaks.fdCard", 0) || (w > 2600 ? 400 : 260))); };
+function fdPx() {                                                       // the picture size that's sharp at the width a card really gets
+  const w = fdWide(), n = Math.max(1, Math.floor((w + FD_GAP) / (fdCard() + FD_GAP))), px = ((w - FD_GAP * (n - 1)) / n) * Math.min(devicePixelRatio || 1, 3);
+  return [320, 640, 960, 1280, 1920].find((x) => x >= px * 0.95) || 1920;
+}
+function fdSize() {
+  const w = fdWide(), sl = $("#fd-size"); if (!w) return;
+  sl.min = w < 700 ? 140 : 200; sl.max = w < 700 ? w : Math.floor((w - FD_GAP) / 2); sl.value = fdCard();
+  $("#results").style.setProperty("--card", `${fdCard()}px`);
+  clearTimeout(fd.sharp); fd.sharp = setTimeout(() => {
+    const px = fdPx();
+    document.querySelectorAll("#results img[data-px]").forEach((im) => {
+      if (+im.dataset.px >= px) return;
+      const u = (im.dataset.lsrc || im.getAttribute("src") || "").replace(/&size=\d+/, ""); im.dataset.px = px; im.dataset.lsrc = `${u}&size=${px}`;
+    });
+  }, 250);
+}
+$("#fd-size")?.addEventListener("input", (e) => {
+  const sc = $("#content"), top = sc.getBoundingClientRect().top, first = [...document.querySelectorAll("#results .tile")].find((t) => t.getBoundingClientRect().bottom > top + 80), y = first?.getBoundingClientRect().top;
+  lsSet("peaks.fdCard", +e.target.value); fdSize();
+  if (first && y < top + 80) sc.scrollTop += first.getBoundingClientRect().top - y;
+});
+new ResizeObserver(() => { if (curView === "explore") fdSize(); }).observe($("#explore"));
 
 // --- scene viewer (in-app player + score heatmap + save-a-moment) ----------
 function sceneStreamUrl(u) {
@@ -1892,12 +2079,8 @@ function prevViewer() { if (lastHits.length) openViewerAt((viewerIndex - 1 + las
 async function similarFromViewer() {
   if (!currentHit) return;
   const v = $("#viewer-v"); const t = v.currentTime || +currentHit.time;
-  currentContext = { kind: "frame", key: currentHit.key, t };
-  try {
-    const d = await api(`/api/search/similar?key=${currentHit.key}&t=${t.toFixed(2)}` + searchQuery());
-    if (!d.items.length) return toast("no similar moments found");
-    setActiveView("explore"); onSearchResults(d.items); openViewerAt(0); toast("More like this moment");
-  } catch (e) { toast(e.message, true); }
+  if (await similar(currentHit.key, +t.toFixed(2), currentHit)) { openViewerAt(0); toast("More like this moment"); }
+  else toast("No similar moments found");
 }
 function openViewer(hit) {
   if (!hit || !hit.stream) return;
@@ -1985,6 +2168,7 @@ function bigSetOk(n, verb) {
 $("#btn-board-search").addEventListener("click", () => {
   if (!lastHits.length) return;
   if (!bigSetOk(lastHits.length, "play")) return;
+  if (currentContext.slug) return void window.open(`/megaboard/?src=concept&key=${encodeURIComponent(currentContext.slug)}`, "_blank");
   // for a text search, let the board RE-FETCH the full set (no localStorage cap)
   if (currentContext.kind === "text" && currentContext.q) {
     const { min, per, neg } = searchParams();
@@ -2197,6 +2381,7 @@ function wirePerfHover(container) {
 async function performerBestOf(id, name, query = "") {
   query = (query || "").trim();
   setActiveView("explore");
+  const g = fdStart({ kind: "performer", name: `Best of ${name}` });
   currentContext = { kind: "performer", id, name, query };
   $("#results").innerHTML = `<p class="dim">Finding ${esc(name)}'s best moments…</p>`;
   const qs = new URLSearchParams({ per_scene: 6, count: 500 });
@@ -2205,6 +2390,8 @@ async function performerBestOf(id, name, query = "") {
   if (query) qs.set("query", query);
   try {
     const d = await api("/api/performer/best?" + qs.toString());
+    if (g !== fd.gen) return;
+    fd.trail[fd.at].items = searchResults = d.items; fdSize(); $("#results-bar").hidden = false; $("#rb-peak-wrap").hidden = true; $("#match-min").value = $("#match-min").min = 0; $("#match-min-val").textContent = "0%";
     renderHits(d.items, null, PREVIEW_MAX);
     $("#search-count").textContent = `${(d.items || []).length.toLocaleString()} best moments for ${d.performer || name}` +
       (query ? ` · focus: ${query}` : "") + " — Save playlist to keep them";
@@ -3289,7 +3476,7 @@ function renderHero(h) {
         <button class="btn" data-hero="save">★ Save</button></div></div>`;
   el.onclick = (e) => {
     const a = e.target.closest("[data-hero]")?.dataset.hero;
-    if (a === "similar") similar(h.key, h.time);
+    if (a === "similar") similar(h.key, h.time, h);
     else if (a === "save") saveMoment(h.scene_id, h.time);
     else openViewerAt(0);
   };
@@ -4085,7 +4272,7 @@ async function critLoad(sid) {
   document.querySelectorAll(`.crit[data-crit-sid="${CSS.escape(sid)}"]`).forEach((el) => { el.innerHTML = critHTML(sid, c); });
 }
 document.addEventListener("click", async (e) => {
-  if (e.target.closest("[data-crit-word]")) { e.preventDefault(); go("lab"); setTimeout(() => document.querySelector('#labx-tabs [data-tab="concepts"]')?.click(), 300); return; }
+  if (e.target.closest("[data-crit-word]")) { e.preventDefault(); go("concepts"); return; }
   const b = e.target.closest("[data-crit]"); if (!b) return;
   e.preventDefault(); e.stopPropagation();
   const sid = b.dataset.crit, a = b.dataset.a, v = +b.dataset.v;
@@ -4146,7 +4333,7 @@ async function openArbiter(again = 0) {
   const calib = barChart(s.calibration, { label: (b) => `says ${Math.round(b.lo * 100)}–${Math.round(b.hi * 100)}% (${b.n})`, value: (b) => b.right, fmtV: (v) => `right ${pc(v)}` });
   const drivers = s.drivers && s.drivers.groups ? barChart(s.drivers.groups, { label: (g) => g.label, value: (g) => g.share, fmtV: pc }) : '<p class="faint small">Needs both Légendaire and Exceptionnelle graded.</p>';
   const words = s.words.length ? `<p class="small">${s.words.map((w) => `<span class="q ${w.kind === "concept" ? "cx" : ""}" title="${w.kind === "concept" ? "your concept · " : ""}effect size ${w.d}">${w.kind === "concept" ? "◇ " : ""}${esc(w.term)} → ${esc(w.favours)}</span>`).join(" ")}</p>`
-    : '<p class="faint small">None of your concepts reliably separate your tiers, so none are shown. Teach some in Taste → Concepts.</p>';
+    : '<p class="faint small">None of your concepts reliably separate your tiers, so none are shown. Teach some in Concepts.</p>';
   box.innerHTML = `
     <div class="hgrid"><div class="card pad hcard"><span class="tq-l">Peaks agrees with you</span><span class="tq-v">${pc(s.agree)}</span>
       <span class="faint small">on ${s.n.toLocaleString()} graded scenes, each judged without its grade${s.trained_at ? ` · trained ${esc(s.trained_at)}` : ""}</span></div>${per}</div>
@@ -4253,19 +4440,19 @@ document.addEventListener("click", async (e) => {
 });
 
 // --- the Lab page: everything experimental in one place ---------------------------------------
-let labCur = "concepts";
+let labCur = "sound";
 function openLabPage() { labShow(labCur); }
 function labShow(t) {
   labCur = t;
   if (t === "sound" || t === "motion") sxOpen(t);
   else { sxStop(); }
-  if (t === "concepts") { cxSetSide(cxVr); loadConcepts(true); cgLoad(); }
   if (t === "moments") openMoments();
   if (t === "models") openLab();
   if (t === "settle") loadSettleCard();
 }
 wireTabs("#labx-tabs", labShow);
 function labTab(t) {
+  if (t === "concepts") return go("concepts");            // they have their own section now
   go("lab");
   document.querySelector(`#labx-tabs [data-tab="${t}"]`)?.click();
 }
@@ -5020,7 +5207,7 @@ async function cxmPost(body) {
   const v = cxM.v, st = cxlW.get(v), el = cxM.el; cxM.busy = true;
   try {
     const o = await api(`/api/scene/${encodeURIComponent(st.sid)}/concept-mark`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    await loadConcepts($("#lab").classList.contains("active"));
+    await loadConcepts($("#concepts").classList.contains("active"));
     if (cxlShow(v) && cxlW.get(v) === st) cxlGet(v, true).catch(() => {});       // it learned something: the strips may change
     return o;
   } catch (e) { toast(e.message, true); return null; } finally { if (cxM.el === el) cxM.busy = false; }
@@ -5801,11 +5988,11 @@ const CF_TYPES = [
   ["minO", "O-count", "At least this many Os"],
   ["organized", "Organised", "Marked organised in Stash — or not"],
   ["pic", "Picture", "Picture quality: below your line, upscaled, not measured yet, or a minimum score"],
-  ["concept", "Concept", "Scenes that show one of your own concepts (Taste → Concepts)"],
+  ["concept", "Concept", "Scenes that show one of your own concepts (Concepts)"],
 ];
 const CF_LISTS = new Set(["performer_ids", "pnames", "studios", "tags", "tags_not"]);
 const cfArr = (x) => (x == null || x === "" ? [] : Array.isArray(x) ? x : [x]);
-// --- concepts: your own words, learned from a few marks (Taste → Concepts) ------------------------
+// --- concepts: your own words, learned from a few marks (Concepts) ------------------------
 let cxList = [];
 const cxTrained = () => cxList.filter((c) => c.trained);
 const cxFull = (c) => c.name + (c.vr ? " (VR)" : "");
@@ -5825,6 +6012,7 @@ async function loadConcepts(render = false) {
     for (const c of cxList) if (c.trained && !c.vr && (c.kind || "visual") === "visual") ps.insertAdjacentHTML("beforeend", `<option data-cx value="cx:${esc(c.slug)}">Most “${esc(c.name)}”</option>`);
     if ([...ps.options].some((o) => o.value === cur)) ps.value = cur; }
   if (render) renderConcepts();
+  fdTop(); fdBar();
 }
 loadConcepts();
 const CX_ICON = { sound: "🔊 ", motion: "〰 " };
@@ -5859,7 +6047,7 @@ function cxSetSide(vr, load = true) {
   if (vr !== cxVr) {
     cxVr = vr; try { localStorage.setItem("peaks.cxSide", vr ? "vr" : "flat"); } catch { /* private window */ }
     $("#cx-rand").hidden = true; cxR.name = ""; cg.d = null; cg.wall = cg.back = null; cg.round = null; cg.no.clear(); cg.name = "";
-    if (load) { renderConcepts(); cgLoad(); }
+    if (load) { renderConcepts(); if (cgOpen()) cgLoad(); }
   }
   document.querySelectorAll("#cx-side [data-side]").forEach((x) => { const on = (x.dataset.side === "vr") === cxVr; x.classList.toggle("on", on); x.setAttribute("aria-pressed", on); });
 }
@@ -5893,19 +6081,20 @@ function renderConcepts() {
   const fix = all.filter((c) => c.fix).length; $("#cx-check").innerHTML = `Check-up${fix ? ` <span class="n">${fix}</span>` : ""}`;
   document.querySelectorAll("#cx-order [data-o]").forEach((x) => x.classList.toggle("on", x.dataset.o === cxOrder));
   box.innerHTML = vis.length ? vis.map((c) => `<div class="cx-card" data-cx="${esc(c.slug)}">
-      <button class="cx-yes" data-cx-teach aria-label="Teach ${esc(c.name)}">${cxStrip(c)}<i>No yes frames yet</i></button>
-      <div class="cx-body"><b>${esc(c.name)}${cxTag(c)}</b>
+      <button class="cx-yes" ${c.trained ? "data-cx-find" : "data-cx-teach"} aria-label="${c.trained ? "Open" : "Teach"} ${esc(c.name)}">${cxStrip(c)}<i>No yes frames yet</i></button>
+      <div class="cx-body"><b ${c.trained ? "data-cx-find" : "data-cx-teach"}>${esc(c.name)}${cxTag(c)}</b>
         <div class="small">${cxRel(c.reliability)} <span class="faint">· ${cxYesBtn(c)} · ${c.no} no</span></div>
         <div class="cx-meter">${cxMeter(c)}</div><div class="small">${cxNextUp(c)}</div>${cxEyes(c)}${cxStrictRow(c)}
           ${c.new ? `<button class="btn sm ghost cx-fix" data-new="concept" data-id="${esc(c.slug)}" title="Added in the last two weeks, not graded yet">Play ${plural(c.new, "new scene")}</button>` : ""}${c.fix ? `<button class="btn sm ghost cx-fix" data-cx-check>${plural(c.fix, "thing")} to look over</button>` : ""}
         <div class="cx-acts"><button class="btn sm pri" data-cx-teach>Teach</button>
-          ${c.trained ? `<button class="btn sm ghost" data-cx-find>Find</button><button class="btn sm ghost" data-cx-cat>In Catalogue</button>
+          ${c.trained ? `<button class="btn sm ghost" data-cx-find title="The moments that show it">Results</button><button class="btn sm ghost" data-cx-cat title="The Catalogue, most of this first">Catalogue</button>
           <a class="btn sm ghost" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank" title="A megaboard of its strongest moments">Megaboard</a>` : ""}
           <span class="grow"></span><button class="btn sm ghost" data-cx-ren title="Give it another name">Rename</button><button class="btn sm ghost" data-cx-del title="Forget this concept and your marks for it" aria-label="Forget ${esc(c.name)}">✕</button></div></div></div>`).join("")
-    : `<p class="faint small">${all.length ? "No concept by that name." : cxVr ? "No VR concepts yet. Teach one here, or name a pattern above." : "No concepts yet."}</p>`;
+    : `<p class="faint small">${all.length ? "No concept by that name." : cxVr ? "No VR concepts yet. Teach one here, or name a pattern in Discover." : "No concepts yet."}</p>`;
 }
 document.addEventListener("error", (e) => {              // a yes frame whose scene has gone: the next one takes its place
   if (e.target.tagName === "IMG" && e.target.closest(".cx-yes, .cx-strip")) e.target.remove();
+  if (e.target.tagName === "IMG" && e.target.closest("#fd-got")) e.target.style.visibility = "hidden";
 }, true);
 $("#cx-find")?.addEventListener("input", renderConcepts);
 $("#cx-order")?.addEventListener("click", (e) => {
@@ -5918,7 +6107,7 @@ $("#cx-order")?.addEventListener("click", (e) => {
 const cxShort = (c) => { const r = c.reliability, w = r[0].toUpperCase() + r.slice(1);
   return `<span class="cxp-st ${r === "taught well" ? "ok" : r === "getting there" || r === "checking" ? "mid" : ""}">${esc(w)}${c.accuracy != null ? `, ${cxPc(c.accuracy)}%` : r === "checking" ? `, ${c.checks || 0} of ${c.checks_need || 12}` : ""}</span>`; };
 const cxSlug = (s) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);      // as the server names them
-const cxpSide = (id) => (id === "cxm-name" ? cxmSide() : id === "rcp-add" ? rcpRest() : cxVisual());      // in the player it's the scene that says Flat or VR
+const cxpSide = (id) => (id === "cxm-name" ? cxmSide() : id === "rcp-add" ? rcpRest() : id === "fd-name" ? fdSide() : cxVisual());      // in the player it's the scene that says Flat or VR
 const cxNamed = (name, id) => { const s = cxSlug(name); return s ? cxpSide(id).find((c) => cxSlug(c.name) === s) : null; };
 const cxpIs = (name, id) => { const c = cxNamed(name, id); return c ? cxShort(c) : cxSlug(name) ? '<span class="cxp-new">New concept</span>' : ""; };
 const cxpBox = (id, name, hint) => `<span class="cxp-w"><input id="${id}" class="cxp-in" value="${esc(name)}" maxlength="60" placeholder="${hint}" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cxp" aria-describedby="${id}-is" /><span class="cxp-is" id="${id}-is">${cxpIs(name, id)}</span></span>`;
@@ -6006,13 +6195,15 @@ window.addEventListener("keydown", (e) => {              // before the page's ow
 // --- teaching one concept: it takes the top of the page until you're done --------------------------
 const cxT = { slug: null, items: [], ans: [], at: 0, cols: 1, from: null, shown: new Set(), queue: [], back: 0, gen: 0, saves: Promise.resolve(), timer: 0, soon: 0, ready: 0, cut: new Set() };
 const cxOn = () => !!cxT.slug;
-const cxScroller = () => { let e = $("#lab"); while (e && !/auto|scroll/.test(getComputedStyle(e).overflowY)) e = e.parentElement; return e || document.scrollingElement; };
-async function cxTeach(slug) {
+const cxScroller = () => { let e = $("#concepts"); while (e && !/auto|scroll/.test(getComputedStyle(e).overflowY)) e = e.parentElement; return e || document.scrollingElement; };
+async function cxTeach(slug, home = "") {                  // `home`: where Done goes (a concept's page in Find), else the list
+  if (!cxOn()) cxT.home = home;
+  if (curView !== "concepts") showView("concepts");
   const box = $("#cx-teach"), sc = cxScroller(), it = cxList.find((c) => c.slug === slug);
   if (it) cxSetSide(!!it.vr);                             // opened from elsewhere: the page follows
   if (!cxOn()) { cxT.back = sc.scrollTop; cxT.queue = cxSorted().map((c) => c.slug); }      // "Next concept" follows the list as you saw it
   if (cxT.slug !== slug) { cxT.shown.clear(); cxT.soon = 0; const c0 = cxList.find((c) => c.slug === slug) || {}; cxT.from = c0.accuracy == null ? null : [c0.accuracy, c0.scenes]; }
-  cxT.slug = slug; $("#lab").classList.add("teaching"); box.hidden = false;
+  cxT.slug = slug; $("#concepts").classList.add("teaching"); box.hidden = false;
   box.style.setProperty("--cx-pad", getComputedStyle(sc).paddingTop);      // the heading sticks right under the top bar
   sc.scrollTop = 0; document.activeElement?.blur?.();
   await cxMore();
@@ -6113,15 +6304,17 @@ async function cxNext() {
   const g = ++cxT.gen; clearTimeout(cxT.timer);
   if (n) { await cxT.saves; await loadConcepts(); if (cxOn() && g === cxT.gen) cxTeach(n); }      // unless you pressed Done meanwhile
 }
-async function cxDone() {
+async function cxDone(stay = false) {
+  const slug = cxT.slug, home = !stay && cxT.home; cxT.home = "";
   clearTimeout(cxT.timer); cxT.gen++; cxT.slug = null; cxT.shown.clear();
-  $("#lab").classList.remove("teaching"); $("#cx-teach").hidden = true; $("#cx-teach").innerHTML = "";
+  $("#concepts").classList.remove("teaching"); $("#cx-teach").hidden = true; $("#cx-teach").innerHTML = "";
   if (!cg.round || cg.d) cgRender();                      // it may have changed size while it was out of the way
   cxScroller().scrollTop = cxT.back;
+  if (home && cxList.find((c) => c.slug === slug)?.trained) { showView("explore"); await cxT.saves; await loadConcepts(true); return findConcept(slug); }
   await cxT.saves; loadConcepts(true);
 }
 document.addEventListener("keydown", (e) => {            // (capture: before anything else closes on Esc)
-  if (!cxOn() || !$("#lab").classList.contains("active") || labCur !== "concepts" || !$("#viewer").hidden || !$("#cmdk").hidden || document.querySelector("dialog[open]")) return;
+  if (!cxOn() || curView !== "concepts" || !$("#viewer").hidden || !$("#cmdk").hidden || document.querySelector("dialog[open]")) return;
   if (e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.("input, select, textarea")) return;
   const k = e.key.toLowerCase(), step = { arrowright: 1, arrowleft: -1, arrowdown: cxT.cols, arrowup: -cxT.cols }[k];
   if (step) { e.preventDefault(); cxMove(cxT.at + step); }
@@ -6142,7 +6335,7 @@ document.addEventListener("click", async (e) => {
   }
   const row = e.target.closest("[data-cx]");
   if (row && e.target.closest("[data-cx-teach]")) return cxTeach(row.dataset.cx);
-  if (row && e.target.closest("[data-cx-find]")) { go("explore"); $("#q").value = (cxList.find((c) => c.slug === row.dataset.cx) || {}).name || ""; $("#btn-text").click(); return; }
+  if (row && e.target.closest("[data-cx-find]")) return findConcept(row.dataset.cx);
   if (row && e.target.closest("[data-cx-cat]")) {
     cat.view = ""; cat.tier = ""; cat.sortTouched = true; go("catalogue");
     await loadConcepts(); $("#cat-sort").value = "concept:" + row.dataset.cx; openCatalogue(); return;
@@ -6409,7 +6602,7 @@ function cxRfit() {
   cxLay(grid, cxFit(...room, { n: cxR.items.length }));
 }
 new ResizeObserver(() => { clearTimeout(cxT.rs); cxT.rs = setTimeout(() => {      // the window changed: the same frames, refitted
-  if (!$("#lab").classList.contains("active") || labCur !== "concepts") return;
+  if (!$("#concepts").classList.contains("active")) return;
   if (cxOn()) cxRefit(); else { cgFit(); if (!$("#cx-rand").hidden) cxRfit(); }
 }, 80); }).observe(cxScroller());
 function cxRender() {
@@ -6475,7 +6668,7 @@ function cgNth() {                                       // a frame you pointed 
   s.textContent = n < all ? `${g.past + 1} to ${g.past + n} of the ${plural(all, "scene")} closest to the frame you picked` : `The ${plural(all, "scene")} closest to the frame you picked`;
 }
 const cgSaveText = () => `Save ${cg.d.group.items.length - cg.no.size} as yes${cg.no.size ? `, ${cg.no.size} as no` : ""}`;
-const cgOpen = () => $("#lab")?.classList.contains("active") && labCur === "concepts";
+const cgOpen = () => curView === "discover";
 const cgPost = (act, body = {}) => api(`/api/concept-groups/${act}`, { method: "POST",
   headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, bank: cgBank() }) });
 const CG_FROM = [["acts", "Positions"], ["wear", "Outfits"], ["body", "Body attributes"], ["all", "All patterns"], ["love", "What I love"], ["moments", "My moments"]];
@@ -6491,9 +6684,9 @@ async function cgLike(src, sid, t, vr, { name = "", slug = "", pic = "" } = {}) 
   cgSrc = src; try { localStorage.setItem("peaks.cgFrom", src); } catch { /* private window */ }
   cg.d = null; cg.wall = null; cg.round = null; cg.no.clear(); cg.name = "";
   if (!$("#viewer").hidden) closeViewer();
-  if (cxOn()) cxDone();
+  if (cxOn()) cxDone(true);
   $("#cx-rand").hidden = true; cxR.sel.clear(); cxR.name = "";
-  cxSetSide(vr, false); cg.want = { bank: cgBank(), name, pic }; labCur = "concepts"; go("lab"); cgLoad(); cgTop();
+  cxSetSide(vr, false); cg.want = { bank: cgBank(), name, pic }; go("discover"); cgTop();
   return true;
 }
 // --- ⋯ on a picture: more like it, by position, outfit or build ----------------------------------
@@ -7263,7 +7456,7 @@ function cfEdit(k, anchor) {
       `<div class="row">or a score of at least <input data-a type="number" min="0" max="100" step="5" class="num-sm" value="${esc(f.picMin)}" /> <button class="btn sm pri" data-apply>Apply</button></div>`;
   else if (k === "minO") body = `<div class="row">at least <input data-a type="number" min="0" step="1" class="num-sm" value="${esc(f.minO)}" /> Os <button class="btn sm pri" data-apply>Apply</button></div>`;
   else if (k === "concept") body = cxTrained().length ? opts(cxTrained().map((c) => [c.slug, cxFull(c)]), f.concept)
-    : `<p class="faint small">No concepts taught yet — Taste → Concepts.</p>`;
+    : `<p class="faint small">No concepts taught yet — Concepts.</p>`;
   pop.innerHTML = `<div class="fpop-h">${esc(label)}</div>${body}`;
   pop.hidden = false;
   const bar = $("#cat-fbar").getBoundingClientRect(), r = anchor.getBoundingClientRect();
@@ -8714,7 +8907,7 @@ setInterval(() => { if (!live.ok) pollJobTray(); }, 4000);
 // --- ⌘K command palette: jump anywhere, run anything, or search ---------------------
 const CMDS = [
   ["For You", "page", () => go("foryou")], ["Megaboard", "page", () => go("board")],
-  ["Search moments", "page", () => go("explore")], ["Performers", "page", () => go("performers")],
+  ["Find moments", "page", () => go("explore")], ["My concepts", "page", () => go("concepts")], ["Discover patterns", "page", () => go("discover")], ["Performers", "page", () => go("performers")],
   ["Catalogue", "page", () => go("catalogue")], ["Review queue", "page", () => { rv.fromNav = true; go("review"); }],
   ["Duplicates", "page", () => go("dupes")], ["Insights", "page", () => go("statistics")], ["Lab", "page", () => go("lab")],
   ["Taste — teach", "page", () => go("taste")], ["Activity", "page", () => go("activity")],
@@ -10531,8 +10724,8 @@ function drawWarm(w) {
     clearInterval(warmTimer); warmTimer = null;
     if (warmWasLoading) {                       // it just finished: fill the open page
       warmWasLoading = false;
-      const v = document.querySelector(".view.active")?.id;
-      if (v && ["foryou", "board", "explore", "performers", "statistics", "lab", "taste"].includes(v)) go(v);
+      const v = curView;
+      if (v && ["foryou", "board", "explore", "performers", "statistics", "lab", "taste", "concepts", "discover"].includes(v)) go(v);
     }
   }
 }

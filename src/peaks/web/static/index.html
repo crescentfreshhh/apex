@@ -18,12 +18,13 @@
 <div class="app">
   <!-- the scene behind the page (Watch): a still, never the live video -->
   <div id="amb" class="amb" aria-hidden="true" hidden><canvas id="amb-soft" width="96" height="54"></canvas><img id="amb-still" alt="" /><canvas id="amb-glow" width="96" height="54"></canvas></div>
-  <!-- RAIL: five areas; each area's pages are the tabs in the top bar -->
+  <!-- RAIL: six areas; each area's pages are the tabs in the top bar -->
   <aside class="side" id="side">
     <div class="brand" title="Peaks"><i><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M8 50 21 29 29 40 42 14 56 50" fill="none" stroke="#ff6f96" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/></svg></i><span>Peaks</span></div>
     <nav class="areas" id="areas">
       <button class="area" data-area="watch" title="Watch — For You, Highlights &amp; Radio, Megaboard"><span class="ic">▶</span><span class="lb">Watch</span><span class="ab" hidden></span></button>
-      <button class="area" data-area="library" title="Library — Search, Catalogue, Performers, Studios"><span class="ic">📚</span><span class="lb">Library</span><span class="ab" hidden></span></button>
+      <button class="area" data-area="concepts" title="Concepts — My concepts, Discover, Find"><span class="ic">◎</span><span class="lb">Concepts</span><span class="ab" hidden></span></button>
+      <button class="area" data-area="library" title="Library — Catalogue, Performers, Studios"><span class="ic">📚</span><span class="lb">Library</span><span class="ab" hidden></span></button>
       <button class="area" data-area="curate" title="Curate — Review queue, Performer review, Duplicates, Upgrades"><span class="ic">☑</span><span class="lb">Curate</span><span class="ab" hidden></span></button>
       <button class="area" data-area="understand" title="Understand — Insights, Taste, Lab"><span class="ic">✦</span><span class="lb">Understand</span><span class="ab" hidden></span></button>
       <button class="area" data-area="system" title="System — Activity, Range, Seedbox, Settings"><span class="ic">⚙</span><span class="lb">System</span><span class="ab" hidden></span></button>
@@ -39,7 +40,9 @@
         <button class="nav tab active" data-area="watch" data-view="foryou"><span class="ic">◉</span>For You</button>
         <button class="nav tab" data-area="watch" data-view="highlights"><span class="ic">★</span>Highlights &amp; Radio</button>
         <button class="nav tab" data-area="watch" data-view="board"><span class="ic">▦</span>Megaboard</button>
-        <button class="nav tab" data-area="library" data-view="explore"><span class="ic">⌕</span>Search</button>
+        <button class="nav tab" data-area="concepts" data-view="concepts"><span class="ic">◎</span>My concepts</button>
+        <button class="nav tab" data-area="concepts" data-view="discover"><span class="ic">✧</span>Discover</button>
+        <button class="nav tab" data-area="concepts" data-view="explore"><span class="ic">⌕</span>Find</button>
         <button class="nav tab" data-area="library" data-view="catalogue"><span class="ic">☰</span>Catalogue<span class="ct" id="nav-ct-cat"></span></button>
         <button class="nav tab" data-area="library" data-view="performers"><span class="ic">♛</span>Performers</button>
         <button class="nav tab" data-area="library" data-view="studios"><span class="ic">🏢</span>Studios</button>
@@ -124,7 +127,7 @@
       </div>
     </div>
     <div class="card pad tq" id="taste-quality"></div>
-    <p class="faint small moved">Concepts moved to the <a href="#/lab" data-lab-tab="concepts">Lab →</a></p>
+    <p class="faint small moved">Concepts have their own section now: <a href="#/concepts" data-lab-tab="concepts">My concepts →</a></p>
     <div class="seg tabs" id="taste-tabs">
       <span class="on" data-tab="teach">Teach</span><span data-tab="picker">Picker</span><span data-tab="why" id="fnd-tab">What makes a Légendaire</span>
       <span data-tab="labels">Labels</span><span data-tab="picture">Picture</span><span data-tab="manage">Undo &amp; reset</span>
@@ -203,9 +206,9 @@
     </div>
   </section>
 
-  <!-- SEARCH (was Explore) -->
+  <!-- CONCEPTS → FIND: a concept's results, a search in words, or what looks like a frame -->
   <section id="explore" class="view">
-    <div class="head"><h1>Search</h1><span class="sub2">Describe a moment · <code>-word</code> excludes</span></div>
+    <div class="head"><h1>Find</h1><span class="sub2">Describe a moment, or open one of your concepts · <code>-word</code> excludes</span></div>
     <div class="search-bar">
       <input id="q" placeholder="Describe a moment… (e.g. beach -crowd, or sound: moaning)" />
       <button id="btn-text" class="primary">Search</button>
@@ -226,6 +229,9 @@
       </label>
       <span id="search-adv-hint" class="dim">the % on each tile is how closely that frame matches your search</span>
     </div>
+    <nav id="fd-trail" aria-label="How you got here" hidden></nav>
+    <div id="fd-top" hidden></div>
+    <div id="fd-bar" hidden></div>
     <div id="results-bar" hidden>
       <span id="search-count" class="dim"></span>
       <label class="rb-slide">min match
@@ -235,7 +241,9 @@
       <label class="check" id="rb-peak-wrap" hidden
         title="Compare: match this moment by its whole peak (averaged frames) vs the single midpoint frame. Re-runs instantly.">
         <input type="checkbox" id="rb-peak" /> whole peak</label>
-      <span id="cxf-bar" hidden><span></span> <button class="btn sm" id="cxf-again" type="button" hidden title="Search again with what it learned from them">Find again</button></span>
+      <span class="grow"></span>
+      <label class="rb-slide" id="fd-size-w" title="How big the cards are">Size
+        <input type="range" id="fd-size" min="200" max="900" step="10" value="260" aria-label="Card size" /></label>
     </div>
     <div id="results" class="grid"></div>
   </section>
@@ -478,18 +486,15 @@
     </div>
   </section>
 
-  <!-- LAB: everything experimental — explore sound & motion, concepts, moments, models, settling -->
-  <section id="lab" class="view">
-    <div class="head"><h1>Lab</h1><span class="sub2">Teach Peaks what you look for, and what you like the sound and movement of.</span></div>
-    <div class="seg tabs" id="labx-tabs"><span class="on" data-tab="concepts">Concepts</span><span data-tab="sound">Sound</span><span data-tab="motion">Motion</span><span data-tab="moments">Moments</span><span data-tab="models">Models &amp; senses</span><span data-tab="settle">Settle</span></div>
-    <div id="cx-side" class="seg" data-pane="concepts" role="group" aria-label="Which scenes"><span data-side="flat" class="on" role="button" tabindex="0" title="Concepts for your flat scenes">Flat</span><span data-side="vr" role="button" tabindex="0" title="Concepts for your VR scenes">VR</span></div>
-    <button id="cx-check" class="btn sm ghost" data-pane="concepts" title="Marks that don't fit the rest, and concepts that show the same thing">Check-up</button>
-    <div id="sx-sound" class="sx" data-pane="sound" hidden><p class="dim">Loading…</p></div>
-    <div id="sx-motion" class="sx" data-pane="motion" hidden><p class="dim">Loading…</p></div>
-    <div data-pane="concepts"><div id="cx-teach" class="panel cx-teach" hidden></div></div>   <!-- teaching takes the top; Discover steps aside -->
-    <div class="panel" id="cg" data-pane="concepts"></div>
-    <div class="panel" id="cx-panel" data-pane="concepts">
-      <h3>Your concepts</h3>
+  <!-- CONCEPTS → MY CONCEPTS and DISCOVER: one section, Flat or VR for both -->
+  <section id="concepts" class="view">
+    <div class="head"><h1><span class="cx-mine">My concepts</span><span class="cx-disc">Discover</span></h1>
+      <div id="cx-side" class="seg" role="group" aria-label="Which scenes"><span data-side="flat" class="on" role="button" tabindex="0" title="Concepts for your flat scenes">Flat</span><span data-side="vr" role="button" tabindex="0" title="Concepts for your VR scenes">VR</span></div>
+      <button id="cx-check" class="btn sm ghost" title="Marks that don't fit the rest, and concepts that show the same thing">Check-up</button>
+    </div>
+    <div id="cx-teach" class="panel cx-teach" hidden></div>   <!-- teaching takes the whole page -->
+    <div class="panel" id="cg"></div>
+    <div class="panel" id="cx-panel">
       <p class="cap">Name something you look for, in your own words — “close framing”, “slow build”, “flat lighting” — then mark a few frames
         yes or no. Peaks learns it, uses it in search and Catalogue filters, and argues in it when it explains a grade (only when it
         really separates your tiers).</p>
@@ -501,6 +506,14 @@
         <div class="seg" id="cx-order"><span data-o="last">Last taught</span><span data-o="need">Needs teaching</span><span data-o="az">A–Z</span></div></div>
       <div id="cx-list" class="cx-list"></div>
     </div>
+  </section>
+
+  <!-- LAB: everything experimental — explore sound & motion, moments, models, settling -->
+  <section id="lab" class="view">
+    <div class="head"><h1>Lab</h1><span class="sub2">Teach Peaks what you like the sound and movement of.</span></div>
+    <div class="seg tabs" id="labx-tabs"><span class="on" data-tab="sound">Sound</span><span data-tab="motion">Motion</span><span data-tab="moments">Moments</span><span data-tab="models">Models &amp; senses</span><span data-tab="settle">Settle</span></div>
+    <div id="sx-sound" class="sx" data-pane="sound"><p class="dim">Loading…</p></div>
+    <div id="sx-motion" class="sx" data-pane="motion" hidden><p class="dim">Loading…</p></div>
     <div id="moments-body" data-pane="moments" hidden><p class="dim">Checking Peaks' picks…</p></div>
     <div id="lab-body" data-pane="models" hidden><p class="dim">Opening the Lab…</p></div>
     <div data-pane="settle" hidden><div id="settle-card"><p class="dim">Counting…</p></div></div>
@@ -961,7 +974,7 @@
     <button class="tab-b" data-tab-view="foryou"><span class="ic">◉</span>For You</button>
     <a class="tab-b" href="/megaboard/"><span class="ic">▦</span>Board</a>
     <button class="tab-b" data-tab-view="review"><span class="ic">▶</span>Review<span class="ct" id="tab-ct-review"></span></button>
-    <button class="tab-b" data-tab-view="catalogue"><span class="ic">⌕</span>Find</button>
+    <button class="tab-b" data-tab-view="catalogue"><span class="ic">☰</span>Library</button>
     <button class="tab-b" id="tab-more"><span class="ic">☰</span>More</button>
   </nav>
 </div>
