@@ -556,17 +556,6 @@ def test_performer_board_plays_her_embedded_scenes(tmp_path, monkeypatch):
     assert sids and sids <= {"1", "2", "3"} and "99" not in sids
 
 
-def test_default_vocab_is_rich_and_unique():
-    from peaks.vocab import DEFAULT_VOCAB
-
-    assert len(DEFAULT_VOCAB) > 250
-    assert all(isinstance(t, str) and t.strip() for t in DEFAULT_VOCAB)
-    assert len(set(DEFAULT_VOCAB)) == len(DEFAULT_VOCAB)  # no duplicates
-    joined = " ".join(DEFAULT_VOCAB).lower()
-    for term in ("breasts", "butt", "doggy", "lingerie", "blonde", "thick", "bbw", "stockings"):
-        assert term in joined
-
-
 def test_recommend_reranks_with_trained_model(tmp_path, monkeypatch):
     svc, cfg = _service(tmp_path)
     cfg.modeling.labels_path = str(tmp_path / "labels.json")
@@ -798,25 +787,6 @@ def test_sample_frames_distinct_and_bounded(tmp_path):
 def test_sample_frames_empty_without_cache(tmp_path):
     svc, _ = _service(tmp_path)  # nothing seeded
     assert svc.sample_frames(count=10) == []
-
-
-def test_taste_words_from_centroid(tmp_path, monkeypatch):
-    from peaks.cache import EmbeddingCache
-
-    svc, cfg = _service(tmp_path)
-    cfg.modeling.labels_path = str(tmp_path / "labels.json")
-    # CLIP-space frames for the same scenes (so the centroid lives in clip space)
-    cache = EmbeddingCache(cfg.embedding.cache_dir)
-    cache.save("A", "clip", np.array([0.0], dtype="float32"),
-               np.array([[1, 0, 0]], dtype="float32"), meta={"scene_id": "1"})
-    monkeypatch.setattr(svc, "client", lambda: _MarkerTagClient())
-    monkeypatch.setattr(svc, "_vocab", lambda: ["beach", "office"])
-    vmap = {"beach": np.array([1, 0, 0], dtype="float32"), "office": np.array([0, 1, 0], dtype="float32")}
-    monkeypatch.setattr(svc, "_clip_text_vector", lambda t: vmap[t])
-    monkeypatch.setattr(svc, "_clip_text_batch", lambda labels: np.stack([vmap[t] for t in labels]))
-
-    out = svc.taste_words(top_k=2)
-    assert out["sources"] == 1 and out["labels"][0][0] == "beach"
 
 
 def test_collections_save_list_load(tmp_path, monkeypatch):

@@ -229,14 +229,6 @@ query AllPerformers($filter: FindFilterType) {
   }
 }
 """
-# what Stash knows of their looks, for Discover's Body attributes
-_PERFORMER_LOOKS_QUERY = """
-query PerformerLooks($filter: FindFilterType) {
-  findPerformers(filter: $filter) {
-    performers { id gender height_cm weight measurements fake_tits hair_color ethnicity tattoos piercings }
-  }
-}
-"""
 _ALL_PERFORMERS_QUERY_OLD = """
 query AllPerformers($filter: FindFilterType) {
   findPerformers(filter: $filter) {
@@ -761,17 +753,6 @@ class StashClient:
         data = self.execute(_PERFORMER_CREATE, {"input": {"name": name}})
         p = data["performerCreate"]
         return {"id": str(p["id"]), "name": p.get("name", name)}
-
-    def performer_looks(self, page_size: int = 500) -> list[dict]:
-        """What Stash has written down about every performer's looks, as Stash words it."""
-        out, page = [], 1
-        while True:
-            got = self.execute(_PERFORMER_LOOKS_QUERY, {"filter": {
-                "per_page": page_size, "page": page, "sort": "name", "direction": "ASC"}})["findPerformers"]["performers"]
-            out += got
-            if len(got) < page_size:
-                return out
-            page += 1
 
     def iter_performers(self, page_size: int = 500) -> Iterator[dict]:
         """Every performer in Stash as {id, name, aliases, image, has_image,

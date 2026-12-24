@@ -14,8 +14,7 @@ from fakestash import FakeStash  # noqa: E402
 from test_highlights import EXC, LEG, _sc  # noqa: E402
 
 N, F, D = 480, 24, 512
-POS, WORN, BUILDS = 5, ["wearing latex", "wearing a hat", "wearing jeans", "wearing fishnet stockings",
-               "wearing gloves", "a red dress"], ["a slim woman", "a curvy woman", "a muscular woman"]
+POS, WORN, BUILDS = 5, list(range(6)), list(range(3))
 
 
 def _unit(m):
@@ -27,7 +26,6 @@ def lib(request, tmp_path, monkeypatch):
     """480 scenes, each in a room of its own that's far stronger than the position, the
     outfit or the build in it. Two scenes of the other side must never turn up."""
     import peaks.web.service as svc_mod
-    from peaks import vocab
     from peaks.config import Config
     from peaks.search import SearchIndex
 
@@ -50,11 +48,6 @@ def lib(request, tmp_path, monkeypatch):
     shape = _unit(np.random.default_rng(8).standard_normal((3, D)))
     cloth = _unit(np.random.default_rng(7).standard_normal((len(WORN), D)))
     main = np.concatenate([2.5 * rooms[s.room[i]] + g() + 0.5 * cloth[s.worn[i]] * (np.arange(F) < 16)[:, None] + 0.7 * shape[s.build[i]] + 0.7 * pos[s.pos[i]] + 0.4 * g(F) for i in range(len(sc))])
-    words = {w: v for w, v in zip([*vocab.WEAR, *vocab.BODY, *vocab.AROUND], g(len(vocab.WEAR) + len(vocab.BODY) + len(vocab.AROUND)))}
-    more = [w for w in vocab.TRAITS if w not in words]
-    words.update(zip(more, _unit(np.random.default_rng(9).standard_normal((len(more), D)))))
-    seen = np.concatenate([1.5 * rooms[s.room[i]] + g() + 0.7 * words[WORN[s.worn[i]]] * (np.arange(F) < 16)[:, None] + 0.7 * words[BUILDS[s.build[i]]] + 0.4 * g(F) for i in range(len(sc))])
-
     def index(name, m, late):
         idx = SearchIndex(None, name)
         idx.matrix = _unit(m).astype(np.float32)
@@ -64,12 +57,11 @@ def lib(request, tmp_path, monkeypatch):
         idx.key_meta = {f"k{x}": {"scene_id": x} for x in sc}
         return idx
 
-    a, b = index("m", main, 0.0), index("c", seen, 1.0)
-    s._index = {s._model_name(): a, "c": b}
-    monkeypatch.setattr(svc_mod.Service, "index", lambda self, model=None: b if model == "c" else a)
+    a = index("m", main, 0.0)
+    s._index = {s._model_name(): a}                    # no text-search model: none of these lists needs it
+    monkeypatch.setattr(svc_mod.Service, "index", lambda self, model=None: a)
     monkeypatch.setattr(svc_mod.Service, "_clip_name", lambda self: "c")
     monkeypatch.setattr(svc_mod.Service, "has_clip_index", lambda self: False)
-    monkeypatch.setattr(svc_mod.Service, "_clip_text_batch", lambda self, ls: np.stack([words[x] for x in ls]))
     s.side = side
     return s
 
@@ -115,10 +107,6 @@ def test_named_and_blacklisted_stay_gone_here_and_undo_brings_them_back(lib, src
     assert lib.concept_groups(bank=bank)["group"]["id"] == b["id"]
     lib.concept_group_blacklist(b["id"], bank=bank)
     lib.run_concept_groups(bank=bank)
-    if src == "body":                                  # that trait is gone; others the same people have aren't
-        left = {n for g in lib._cg_state(bank)["groups"] for n in g["names"]}
-        assert left and not left & {*a["names"], *b["names"]}
-        return
     gone, after = {of(lib, a["items"][3]), of(lib, b["items"][3])}, clear(lib, bank, of)
     assert before and not gone & set(after)
 
@@ -211,17 +199,6 @@ def test_look_again_learns_from_other_frames(lib, monkeypatch):
         assert a != b != c != a
 
 
-def test_without_the_text_search_model_it_says_so(lib, monkeypatch):
-    lib._index.pop("c")
-    monkeypatch.setattr(type(lib), "_cx_load_clip", lambda self, clip: False)
-    with pytest.raises(RuntimeError, match="text-search model"):
-        lib.run_concept_groups(bank="body" + lib.side)
-    lib.run_concept_groups(bank="acts" + lib.side)                    # these don't need it
-    lib.run_concept_groups(bank="wear" + lib.side)
-    of, many = TRUTH["wear"]
-    assert set(clear(lib, "wear" + lib.side, of)) - {many} == set(range(many))
-
-
 def test_the_page_starts_it_and_reading_changes_nothing(lib, monkeypatch):
     import time
 
@@ -275,98 +252,6 @@ def test_it_says_how_many_moments_it_read(lib, src):
     assert lib.concept_groups(bank=bank)["read"] is None
     lib.run_concept_groups(bank=bank)
     assert lib.concept_groups(bank=bank)["read"] == {"frames": N * F, "scenes": N}            # this side only
-
-
-def test_each_attribute_is_a_batch_with_its_name_and_a_scene_can_be_in_several(lib):
-    bank = "body" + lib.side
-    lib.run_concept_groups(bank=bank)
-    groups = lib._cg_state(bank)["groups"]
-    by = {n: g for g in groups for n in g["names"]}
-    for j, w in enumerate(("slim woman", "curvy woman", "muscular woman")):
-        assert np.mean([lib.build[int(x[2])] == j for x in by[w]["items"][:24]]) >= 0.9
-        assert np.mean([lib.build[int(x[2])] == j for x in by[w]["far"]]) == 0, (w, by[w]["names"], [int(lib.build[int(x[2])]) for x in by[w]["far"]])
-        whose = [int(x[2]) for x in by[w]["items"]]
-        assert max(np.bincount([100 * (i % 3) + i // 3 % 41 for i in whose])) <= 2       # two scenes of hers at most
-    assert len(groups) > 30
-    assert len({x[2] for g in groups for x in g["items"]}) < sum(len(g["items"]) for g in groups)
-
-
-def test_what_stash_says_counts_for_more_than_the_pictures(lib, monkeypatch):
-    bank = "body" + lib.side
-    tall = [f"p{100 * (i % 3) + i // 3}" for i in range(0, 100, 3)]
-    looks = [{"id": f"p{100 * b + k}", "height_cm": 180 if f"p{100 * b + k}" in tall else 160} for b in range(3) for k in range(41)]
-    stash = lib._meta_client()
-    monkeypatch.setattr(type(stash), "performer_looks", lambda self: looks, raising=False)
-    lib.run_concept_groups(bank=bank)
-    g = next(g for g in lib._cg_state(bank)["groups"] if "tall woman" in g["names"])
-    shown = [f"p{100 * (int(x[2]) % 3) + int(x[2]) // 3 % 41}" for x in g["items"][:24]]
-    assert set(shown) <= set(tall)
-
-    def away(self):
-        raise RuntimeError("Stash is away")
-    monkeypatch.setattr(type(stash), "performer_looks", away, raising=False)
-    lib.run_concept_groups(bank=bank)                  # the pictures alone, then
-    assert len(lib._cg_state(bank)["groups"]) > 30
-
-
-def test_reading_stashs_facts():
-    from peaks import vocab
-    from peaks.web.cxtraits import plain, said
-
-    x = said({"height_cm": 175, "weight": 55, "measurements": "34DD-24-36", "fake_tits": "Augmented", "hair_color": "Multicolored",
-              "tattoos": "None", "piercings": "Navel", "ethnicity": "Caucasian"})
-    assert x["a tall woman"] and x["large breasts"] and x["enhanced fake breasts"] and x["a white woman"] and x["a belly button piercing"]
-    assert not any(x[w] for w in ("small breasts", "natural breasts", "an asian woman", "a person with tattoos", "a fat woman"))
-    assert "a woman with red hair" not in x and "pierced nipples" not in x                   # nothing said: nothing known
-    assert said({}) == {} and said({"measurements": "?", "height_cm": None, "fake_tits": "", "tattoos": ""}) == {}
-    assert said({"hair_color": "Red"})["a woman with red hair"] and said({"fake_tits": "Natural"})["natural breasts"]
-    assert {w for k in (x, said({"hair_color": "blond brunette brown black pink auburn"})) for w in k} <= set(vocab.TRAITS)
-    assert plain("a person with tattoos") == "tattoos" and plain("a blonde woman") == "blonde woman"
-
-
-def test_attributes_come_from_every_scene_even_those_without_words(lib):
-    bank = "body" + lib.side
-    words = lib._index["c"]
-    without = {str(i) for i in range(N) if i // 3 % 4 == 0}        # the text-search model never looked at these
-    for s in without:
-        del words._key_rows[f"k{s}"]
-    lib.run_concept_groups(bank=bank)
-    assert lib.concept_groups(bank=bank)["read"]["scenes"] == N
-    by = {n: g for g in lib._cg_state(bank)["groups"] for n in g["names"]}
-    for j, w in enumerate(("slim woman", "curvy woman", "muscular woman")):
-        items = by[w]["items"]
-        assert np.mean([lib.build[int(x[2])] == j for x in items]) >= 0.9
-        assert sum(x[2] in without for x in items) >= 0.1 * len(items)
-        assert all(0 <= x[1] <= 2 * F for x in items)
-
-
-def test_outfits_come_from_every_scene_even_those_without_words(lib):
-    without = {str(i) for i in range(N) if i // 3 % 4 == 0}
-    for s in without:
-        del lib._index["c"]._key_rows[f"k{s}"]
-    bank, (of, many) = "wear" + lib.side, TRUTH["wear"]
-    lib.run_concept_groups(bank=bank)
-    assert lib.concept_groups(bank=bank)["read"]["scenes"] == N
-    assert set(clear(lib, bank, of)) - {many} == set(range(many))
-    got = {x[2] for g in lib._cg_state(bank)["groups"] for x in g["items"]}
-    assert len(got & without) > 0.15 * len(got)
-
-
-def test_an_outfit_named_when_they_went_by_words_stays_gone(lib, monkeypatch):
-    from peaks import vocab
-
-    bank, (of, many) = "wear" + lib.side, TRUTH["wear"]
-    st = lib._cg_state(bank)
-    mark = lambda j: {"id": f"old-{j}", "slug": "x", "at": 1.0, "centre": [float(w == WORN[j]) for w in vocab.WEAR]}  # noqa: E731
-    st["seen"] = [mark(1)]
-    lib.run_concept_groups(bank=bank)
-    assert set(clear(lib, bank, of)) - {many} == set(range(many)) - {1}
-    size = len(st["seen"][0]["centre"])
-    lib._index.pop("c")                                               # still so without the words
-    monkeypatch.setattr(type(lib), "_cx_load_clip", lambda self, clip: False)
-    lib.run_concept_groups(bank=bank)
-    assert set(clear(lib, bank, of)) - {many} == set(range(many)) - {1}
-    assert len(st["seen"][0]["centre"]) == size and st["seen"][0]["slug"] == "x"
 
 
 def test_a_position_that_fills_a_scene_isnt_taken_for_its_room():
@@ -457,21 +342,6 @@ def test_every_button_in_all_patterns_acts_on_the_batchs_own_list(lib):
         lib.concept_group_later("gone", bank=bank)
 
 
-def test_all_patterns_without_the_text_search_model_and_when_one_list_is_done(lib, monkeypatch):
-    bank = "all" + lib.side
-    lib._index.pop("c")
-    monkeypatch.setattr(type(lib), "_cx_load_clip", lambda self, clip: False)
-    lib.run_concept_groups(bank=bank)
-    assert not lib._cg_state("body" + lib.side)["groups"]
-    lib._cg_state("wear" + lib.side)["groups"].clear()
-    kinds = []
-    for _ in range(4):
-        g = lib.concept_groups(bank=bank)["group"]
-        kinds.append(g["kind"])
-        lib.concept_group_later(g["id"], bank=bank)
-    assert kinds == ["acts", "look"] * 2
-
-
 def test_looking_at_all_patterns_writes_nothing(lib):
     bank = "all" + lib.side
     lib.run_concept_groups(bank=bank)
@@ -521,3 +391,105 @@ def test_the_wall_is_varied_one_a_scene_and_has_what_no_batch_shows(lib, monkeyp
     r = np.random.default_rng(1)
     any24 = [alike(m.matrix[r.choice(N, 24, replace=False) * F + r.integers(F, size=24)]) for _ in range(20)]
     assert np.mean([alike(at(lib.concept_wall(24, vr=vr))) for _ in range(10)]) < np.mean(any24)
+
+
+def test_what_one_of_them_has_is_a_batch_from_pictures_alone(lib):
+    bank = "body" + lib.side
+    lib.run_concept_groups(bank=bank)
+    for g in lib._cg_state(bank)["groups"]:
+        whose = [int(x[2]) for x in g["items"]]
+        assert max(np.bincount([100 * (i % 3) + i // 3 % 41 for i in whose])) <= 2       # two scenes of hers at most
+        assert g["names"] == []                                                         # nothing is suggested but what you named
+
+
+def test_attributes_need_performers_named_in_stash_and_the_other_lists_dont(lib, monkeypatch):
+    monkeypatch.setattr(type(lib), "_cg_who", lambda self, s, pool: (f"scene {s}",))
+    with pytest.raises(RuntimeError, match="named in Stash"):
+        lib.run_concept_groups(bank="body" + lib.side)
+    bank = "all" + lib.side
+    lib.run_concept_groups(bank=bank)
+    lib._cg_state("wear" + lib.side)["groups"].clear()
+    kinds = []
+    for _ in range(4):
+        g = lib.concept_groups(bank=bank)["group"]
+        kinds.append(g["kind"])
+        lib.concept_group_later(g["id"], bank=bank)
+    assert kinds == ["acts", "look"] * 2
+
+
+@pytest.mark.parametrize("src", ["wear", "body"])
+def test_what_you_named_when_a_list_went_by_words_stays_gone(lib, src):
+    from peaks.labels import LabelStore
+
+    bank, (of, many) = src + lib.side, TRUTH[src]
+    slug = lib.concept_create("mine", bool(lib.side))["slug"]
+    with LabelStore.editing(lib._cx_labels_path()) as s:
+        for i in [i for i in range(N) if of(lib, {"scene_id": str(i), "t": 4.0}) == 1][:20]:
+            s.add(f"k{i}", 4.0, 1, slug, scene_id=str(i))
+    st = lib._cg_state(bank)
+    st["seen"] = [{"id": "old-1", "slug": slug, "at": 1.0, "centre": [0.0, 1.0, 0.0]}]
+    lib.run_concept_groups(bank=bank)
+    assert set(clear(lib, bank, of)) - {many} == set(range(many)) - {1}
+    assert st["seen"][0]["slug"] == slug
+
+
+def test_batches_and_names_made_from_words_are_gone_before_you_look_again(lib):
+    import json
+
+    bank = "body" + lib.side
+    old = {"id": "a-1", "scenes": 20, "why": None, "names": ["blonde woman"], "items": [["k1", 2.0, "1"]], "edge": [], "far": [], "centre": [1.0, 0.0]}
+    for b in (bank, "acts" + lib.side):
+        p = lib._cg_path(b)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"at": 5.0, "groups": [old], "seen": [{"id": "x", "slug": "mine", "centre": [1.0]}, {"id": "y", "black": True, "centre": [1.0]}]}))
+    was = lib._cg_path(bank).read_bytes()
+    d = lib.concept_groups(bank=bank)
+    assert d["group"] is None and d["at"] is None and lib._cg_path(bank).read_bytes() == was
+    assert [s["id"] for s in lib._cg_state(bank)["seen"]] == ["x"]
+    g = lib.concept_groups(bank="acts" + lib.side)["group"]
+    assert g["id"] == "a-1" and g["names"] == []                   # the batch is fine; the name wasn't yours
+    lib.concept_create("Blonde woman", bool(lib.side))
+    assert lib.concept_groups(bank="acts" + lib.side)["group"]["names"] == ["blonde woman"]
+
+
+# --- your own words, to look at -----------------------------------------------------------------------
+
+def test_typing_shows_frames_and_saves_nothing(lib, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import peaks.web.app as app_mod
+
+    clip, asked = lib.index(), []
+    monkeypatch.setattr(app_mod, "Service", lambda cfg=None: lib)
+    monkeypatch.setattr(type(lib), "_cx_load_clip", lambda self, c: False)
+    c = TestClient(app_mod.create_app(lib.cfg))
+    at = {"vr": str(bool(lib.side)).lower()}
+    d = c.get("/api/concepts-try", params={"q": "red heels", **at}).json()
+    assert d["items"] == [] and "CLIP" in d["why"]                                 # it says what's missing
+    lib._index["c"] = clip
+    want = _unit(clip.matrix.reshape(-1, F, D)[:N][lib.pos[:N] == 2].mean(axis=0) - clip.matrix[:N * F].mean(axis=0))
+
+    def words(self, text, neg_weight=0.5, template=False):
+        asked.append(text)
+        return want
+    monkeypatch.setattr(type(lib), "_clip_query_vector", words)
+    before = sorted(p.name for p in lib._cg_path("").parent.glob("concept*"))
+    d = c.get("/api/concepts-try", params={"q": " red  heels -blue ", "n": 24, **at}).json()
+    more = c.get("/api/concepts-try", params={"q": "red heels", "n": 24, "skip": 24, **at}).json()
+    sids = [x["scene_id"] for x in d["items"] + more["items"]]
+    assert asked[0] == "red heels -blue" and d["more"] and d["of"] == [N, N]
+    assert len(set(sids)) == 48 and max(map(int, sids)) < N                         # one a scene, this side only
+    assert np.mean([position(lib, x) == 2 for x in d["items"]]) >= 0.9 and all(x["thumb"] for x in d["items"])
+    assert lib.concepts() == [] and sorted(p.name for p in lib._cg_path("").parent.glob("concept*")) == before
+    assert c.get("/api/concepts-try", params={"q": "  "}).status_code == 400
+
+
+def test_no_list_of_words_is_left():
+    import pathlib
+
+    import peaks
+
+    src = pathlib.Path(peaks.__file__).parent
+    assert not (src / "vocab.py").exists()
+    for p in src.rglob("*.py"):
+        assert "DEFAULT_VOCAB" not in p.read_text() and "vocab.txt" not in p.read_text(), p

@@ -1542,10 +1542,6 @@ def create_app(cfg=None):
             })
         return {"items": items}
 
-    @app.get("/api/foryou/words")
-    def foryou_words(recent: int = 0, top_k: int = Query(8, ge=1, le=100)):
-        return service.taste_words(top_k=top_k, recent=recent)
-
     @app.get("/api/taste/scale")
     def taste_scale():
         """Your library's taste cutoffs for the plain-words scale (null until the
@@ -3009,6 +3005,11 @@ def create_app(cfg=None):
         if body.get("undo"):
             return _rcp(service.concept_unmerge, str(body["undo"]))
         return _rcp(service.concept_merge, str(body.get("keep") or ""), str(body.get("gone") or ""))
+
+    @app.get("/api/concepts-try")
+    async def concepts_try(q: str, n: int = 48, vr: bool = False, skip: int = Query(0, ge=0, le=2000)):
+        """Frames for words you type, just to look at. Saves nothing."""
+        return await _side("hl", 4, _rcp, service.concept_try, q, max(1, min(n, 96)), vr, skip)
 
     @app.get("/api/concepts-random")
     def concepts_random(n: int = 24, vr: bool = False):

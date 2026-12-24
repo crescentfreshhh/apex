@@ -21,8 +21,8 @@ common there than in the rest of the same scenes come first.
 Those three go by a frame's whole look, and the room is most of that. Three more
 play it down. "Positions" takes out what stays the same through a scene, so what
 changes in it is left. "Outfits" goes by what comes off as a scene goes on
-(peaks.web.cxworn). "Bodies" has one batch for each attribute (peaks.web.cxtraits),
-so a scene can be in several.
+(peaks.web.cxworn). "Bodies" goes by the performers, whatever the room or the outfit
+(peaks.web.cxtraits); a scene can be in several of its batches. No list of words is behind any of them.
 Those three and "All patterns" go by every scene you have, graded or not: the groups
 are learned from a sample that always has your liked and saved moments in it, and then
 every frame of every scene is read to fill them. Each of the three remembers what you
@@ -59,7 +59,7 @@ COMMON = 0.3               # …unless that performer or studio is this much of 
 IDENTICAL = 0.97           # frames this alike across scenes are blanks and title cards, not a pattern
 OWN = {"acts": (100, 1000), "wear": (100, 250), "body": (0, 0)}        # lists with a view of their own, and at most this many groups in each: in a small library, in a big one
 SCENES_PER_MORE = {"acts": 10, "wear": 25}      # …one for every this many scenes in between (measured: beyond these it's mostly repeats and muddle)
-OWN_SAME = {"acts": 0.75, "wear": 0.72, "body": 0.6}     # two groups this alike there are the same pattern: they sit closer than whole looks do
+OWN_SAME = {"acts": 0.75, "wear": 0.72, "body": 0.55}     # two groups this alike there are the same pattern: they sit closer than whole looks do
 BANKS = ("", "vr", "love", "lovevr", "moments", "momentsvr", *(b + v for b in OWN for v in ("", "vr")), "all", "allvr")     # patterns in flat scenes and in VR ones; the same, from your Légendaires; from your moments; four lists taking turns
 MIX = {"acts": "positions", "wear": "outfits", "": "whole looks", "body": "body attributes"}       # … these
 LOVE_MIN = 40              # "What I love" needs this many Légendaires, and as many others to compare with
@@ -139,6 +139,8 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                 d = {}
             for k, v in (("groups", []), ("seen", []), ("later", []), ("mean", None), ("at", None), ("last", None)):
                 d.setdefault(k, v)
+            if bank in ("body", "bodyvr") and d.get("sees") != 2:      # those went by a list of words: only what you named stays
+                d.update(groups=[], later=[], at=None, last=None, read=None, sees=2, seen=[s for s in d["seen"] if s.get("slug")])
             kept[bank] = d
         return d
 
@@ -221,7 +223,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             raw, which = raw[uniq], np.concatenate([which, extra[:, 1]])[uniq]
         mean = raw.mean(axis=0)
         everyone = np.array([i for i, s in enumerate(sids) if s in pool], np.int64)      # every scene, not just the sampled ones
-        q, words = None, None                          # own lists: the frame you pointed at; the words they go by
+        q = None                                       # own lists: the frame you pointed at
         whom = None                                    # Bodies: whose scene each is, two a performer at most
         view = None                                    # (index, how its frames are seen here)
         if own == "acts":
@@ -230,17 +232,22 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             raw, at, which = raw[keep], at[keep], which[keep]
             self._cg_acts_before(state, _unit(raw - plain[which]), X, which)
             mean = np.zeros_like(mean)
-        elif own == "body" and like is None:
-            stage("reading what the text-search model sees")
-            X, at, which, whom, words, traits = self._cg_traits(idx, everyone, spans, pool, sids, stopped, stage)
-            raw = np.concatenate([_unit(idx.take(at[i:i + 8192]) @ sk.proj) for i in range(0, len(at), 8192)]) if len(at) else raw[:0]
+        elif own == "body":
+            got = self._cg_people(idx, everyone, spans, pool, sids, stopped, stage)
+            if got is None:
+                return {"groups": 0}
+            X, at, which, whom, traits = got
+            self._cg_by_marks(state, X, which, spans)
+            if like is not None:
+                q = _unit(X[int(np.flatnonzero(which == next(i for i, s in enumerate(spans) if s[2] == idx.sid_key[str(like[0])]))[0])])
+            raw = np.concatenate([_unit(idx.take(at[i:i + 8192]) @ sk.proj) for i in range(0, len(at), 8192)])
             mean = np.zeros(X.shape[1], np.float32)
         elif own == "wear":
             got = self._cg_worn(idx, sk, everyone, spans, stopped, stage)
             if got is None:
                 return {"groups": 0}
             if like is None:
-                self._cg_worn_before(state, got[0], got[2], idx, at, which, everyone, spans, pool, sids, stopped, stage)
+                self._cg_by_marks(state, got[0], got[2], spans)
             X, at, which = got
             if like is not None:
                 its = np.flatnonzero(which == next(i for i, s in enumerate(spans) if s[2] == idx.sid_key[str(like[0])]))
@@ -249,11 +256,6 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                 q = X[its[0]]
             raw = np.concatenate([_unit(idx.take(at[i:i + 8192]) @ sk.proj) for i in range(0, len(at), 8192)]) if len(at) else raw[:0]
             mean = np.zeros(X.shape[1], np.float32)
-        elif own:
-            stage("reading what the text-search model sees")
-            X, at, which, q, words, view, whom = self._cg_worded(idx, at, which, everyone, spans, own, like, pool, sids, stopped, stage)
-            raw = np.concatenate([_unit(idx.take(at[i:i + 8192]) @ sk.proj) for i in range(0, len(at), 8192)]) if len(at) else raw[:0]
-            mean = X.mean(axis=0) if len(X) else mean
         else:
             X = _unit(raw - mean)                      # what sets a frame apart, not what every frame shares
             if every:
@@ -306,7 +308,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                 return {"groups": 0}
             rows2, w2, g2, n2 = got
             X = np.concatenate([X, *(view[1](view[0].take(rows2[i:i + 8192]), w2[i:i + 8192]) for i in range(0, len(rows2), 8192))])
-            main = rows2 if view[0] is idx else self._cg_same_time(view[0], idx, rows2, w2, spans)
+            main = rows2
             raw = np.concatenate([raw, *(_unit(idx.take(main[i:i + 8192]) @ sk.proj) for i in range(0, len(main), 8192))])
             old = len(at)
             at, which = np.concatenate([at, main]), np.concatenate([which, w2])
@@ -350,11 +352,10 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         few = MOMENT_SCENES if moments else MIN_SCENES
         stamp, found = format(time.time_ns() // 1000, "x"), []
         tally["stamp"] = stamp
-        kins: dict = {}                                # what a batch looks like, where its centre doesn't say
         for g, (mem, more) in enumerate(groups):
             more = dict(more)
             many = more.pop("n", None)
-            c, kin = more.pop("c", None), more.pop("kin", None)
+            c = more.pop("c", None)
             if stopped():
                 return {"groups": 0}
             if len(mem) < few:
@@ -387,19 +388,11 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                           "centre": [round(float(x), 5) for x in (raw[mem].mean(axis=0) if not own else centre)],
                           "why": why if like is None else None,
                           "tight": float(sim[show].mean()), "names": [], **more})
-            if kin is not None:
-                kins[found[-1]["id"]] = kin
             if job is not None and g % 20 == 0:
                 job.progress = {"stage": "grouping look-alikes", "done": g, "total": len(groups)}
         stage("checking them against your concepts")
-        if words is not None:                          # what fits this group more than the rest
-            for f in [f for f in found if not f["names"]]:
-                f["names"] = [words[int(j)].removeprefix("wearing ").removeprefix("a ").removeprefix("an ")
-                              for j in np.argsort(mean - np.asarray(f["centre"], np.float32))[:3]]
         if like is None:
             self._cg_covered(found, vr)
-        if words is None:
-            self._cg_names(found, own)
         if like is not None:
             if not found:
                 raise RuntimeError("Peaks found too few scenes like that frame" + (" that you haven't marked yet" if skip else ""))
@@ -423,7 +416,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         if own:                                        # each as unlike the ones before it as can be: the variety comes early
             n = next((i for i, f in enumerate(found) if f["again"] or f["why"]), len(found))
             if n > 2:
-                C = np.stack([kins[f["id"]] for f in found[:n]]) if kins else _unit(np.asarray([f["centre"] for f in found[:n]], np.float32) - mean)
+                C = _unit(np.asarray([f["centre"] for f in found[:n]], np.float32) - mean)
                 near, left, line = np.zeros(n), list(range(n)), []
                 while left:
                     i = max(left, key=lambda j: 1 - j / n - near[j])
@@ -505,18 +498,6 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         return rows[o], w[o], g[o], n
 
     @staticmethod
-    def _cg_same_time(x, y, rows, w, spans):
-        """`x`'s rows as the rows of `y` nearest in time, in the same scene."""
-        out = np.empty(len(rows), np.int64)
-        for s in np.unique(w):
-            at = np.flatnonzero(w == s)
-            a, b = y._key_rows[spans[s][2]]
-            tt, t = y.times[a:b], x.times[rows[at]]
-            j = np.clip(np.searchsorted(tt, t), 1, max(1, b - a - 1))
-            out[at] = a + np.minimum(np.where(np.abs(tt[np.minimum(j, b - a - 1)] - t) < np.abs(tt[j - 1] - t), j, j - 1), b - a - 1)
-        return out
-
-    @staticmethod
     def _cg_apart(idx, sk, raw, which, scenes, spans, like):
         """Frames without what their scene looks like throughout: (them, which of the sample
         they are, the frame you pointed at seen the same way, how to see any other frame so,
@@ -565,119 +546,16 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                 s["centre"] = [round(float(x), 5) for x in _unit(X[first].mean(axis=0))]
             state["sees"] = 2
 
-    def _cg_clip(self):
-        """The text-search model's name and its frames, loaded if there's room."""
-        name = self._cx_clip_name()
-        if name and self._cx_clip(load=False) is None:
-            self._cx_load_clip(name)
-        clip = self._cx_clip(load=False) if name else None
-        if clip is None:
-            raise RuntimeError("this list needs the text-search model's frames in memory, and they aren't there, or there's no room for them. Try again in a few minutes")
-        return name, clip
-
-    def _cg_words(self, clip: str, own: str):
-        """(this list's words; where each points, without what rooms, light, camera and the
-        other list's words have in common; those shared directions)"""
-        from .. import vocab
-
-        kept = self.__dict__.setdefault("_cg_word_dirs", {})
-        if (clip, own) not in kept:
-            mine, other = {"wear": (vocab.WEAR, vocab.BODY), "body": (vocab.BODY, vocab.WEAR), "traits": (vocab.TRAITS, vocab.WEAR)}[own]
-            T = _unit(np.asarray(self._clip_text_batch([*mine, *vocab.AROUND, *other]), np.float32))
-            A, O = T[:len(mine)] - T[:len(mine)].mean(axis=0), T[len(mine):]
-            _, s, V = np.linalg.svd(O - O.mean(axis=0), full_matrices=False)
-            V = V[np.r_[0.0, np.cumsum(s ** 2)[:-1]] / max(float((s ** 2).sum()), 1e-9) < 0.8]
-            kept[(clip, own)] = (mine, _unit(A - A @ V.T @ V).astype(np.float32), V.astype(np.float32))
-        return kept[(clip, own)]
-
-    def _cg_worded(self, idx, at, which, scenes, spans, own: str, like, pool, sids, stopped, stage):
-        """Frames by the words for clothes, or for builds, that fit them better than they fit
-        the others: (them, their rows, whose they are, the frame you pointed at, the words,
-        how to see any other frame so, whose scene each is). For builds, one a scene, from all of its frames."""
-        from .concepts import CLOSE
-
-        name, clip = self._cg_clip()
-        labels, L, V = self._cg_words(name, own)
-        if like is not None and idx.sid_key[str(like[0])] not in clip._key_rows:
-            raise RuntimeError("the text-search model hasn't looked at that scene yet")
-        ok = np.fromiter((spans[w][2] in clip._key_rows for w in which), bool, count=len(which))
-        at, which = at[ok], which[ok]
-        there = self._cg_same_time(idx, clip, at, which, spans)
-        ok = np.abs(clip.times[there] - idx.times[at]) <= CLOSE
-        at, which, there = at[ok], which[ok], there[ok]
-        if not len(at):
-            raise RuntimeError("the text-search model hasn't looked at these scenes yet")
-        mid = _unit(np.asarray(clip.take(there[:: max(1, len(there) // 8192)]), np.float32)).mean(axis=0)
-
-        def scores(M):                                 # without what rooms, light and camera have in it
-            m = _unit(M) - mid
-            return _unit(m - m @ V.T @ V) @ L.T
-
-        def fits(s):                                   # only what fits better than usual counts
-            return _unit(np.maximum((s - m0) / sd, 0) + 1e-6).astype(np.float32)
-
-        if own == "body":                              # a scene has one build: its average, and the frame that shows it best
-            avg, best, whose = [], [], []
-            for rows, M, w, done in self._cg_walk(clip, scenes, spans, stopped):
-                S = scores(M)
-                cut = np.flatnonzero(np.r_[True, np.diff(w) != 0])
-                size = np.diff(np.r_[cut, len(w)])
-                A = np.add.reduceat(S, cut, axis=0) / size[:, None]
-                fit = (_unit(S) * np.repeat(_unit(A), size, axis=0)).sum(axis=1)
-                avg.append(A)
-                best += [rows[a + int(np.argmax(fit[a:a + n]))] for a, n in zip(cut, size)]
-                whose.append(w[cut])
-                stage(f"reading every frame, {100 * done // len(scenes)}%")
-            if not avg:
-                return np.zeros((0, len(labels)), np.float32), at[:0], which[:0], None, labels, None, None
-            S, which = np.concatenate(avg), np.concatenate(whose)
-            at = self._cg_same_time(clip, idx, np.array(best), which, spans)
-        else:
-            low = np.zeros((len(spans), len(labels)), np.float32)
-            for _, M, w, done in self._cg_walk(clip, scenes, spans, stopped):
-                S = scores(M)
-                cut = np.flatnonzero(np.r_[True, np.diff(w) != 0])
-                for a, b in zip(cut, np.r_[cut[1:], len(w)]):
-                    k = max(1, (b - a) // 4)
-                    low[w[a]] = 0.5 * np.partition(S[a:b], k - 1, axis=0)[:k].mean(axis=0)
-                stage(f"seeing what each scene's room adds, {100 * done // len(scenes)}%")
-            S = np.concatenate([scores(clip.take(there[i:i + 8192])) - low[which[i:i + 8192]] for i in range(0, len(there), 8192)])
-        m0, sd = S.mean(axis=0), S.std(axis=0) + 1e-6
-        its = None if like is None else next(i for i, s in enumerate(spans) if s[2] == idx.sid_key[str(like[0])])
-        if own == "body":
-            S, whom = self._cg_steady((S - m0) / sd, [sids[w] for w in which], pool)
-            m0, sd = S.mean(axis=0), S.std(axis=0) + 1e-6
-            X = fits(S)
-            if like is not None and its not in which:
-                raise RuntimeError("Peaks can't compare that scene here")
-            return X, at, which, None if like is None else X[int(np.flatnonzero(which == its)[0])], labels, None, whom
-        q = None
-        if like is not None:
-            a, b = clip._key_rows[idx.sid_key[str(like[0])]]
-            j = a + int(np.argmin(np.abs(clip.times[a:b] - float(like[1]))))
-            q = fits(scores(clip.take(np.array([j])))[0] - low[its])
-        return fits(S), at, which, q, labels, (clip, lambda M, w: fits(scores(M) - low[w])), None
-
-    def _cg_who(self, s, pool) -> tuple:
-        """Whose scene it is: its performers, the men aside; a scene with nobody named is its own."""
-        men = {str(p.get("id")) for p in (self._meta.get(s) or {}).get("performers_detail") or [] if p.get("gender") == "MALE"}
-        return tuple(sorted({str(p) for p in pool[s].get("performer_ids") or []} - men)) or (f"scene {s}",)
-
-    def _cg_steady(self, S, sids, pool):
-        """Scenes' word scores with what varies between one performer's scenes (rooms, clothes)
-        played down, leaning on that performer's average; and a number for whose scene each is."""
-        ids: dict = {}
-        p = np.array([ids.setdefault(self._cg_who(s, pool), len(ids)) for s in sids])
-        n = np.bincount(p)
-        more = n[p] >= 2
-        if more.sum() >= 50:
-            mu = np.stack([np.bincount(p, S[:, j]) for j in range(S.shape[1])], axis=1) / n[:, None]
-            R = (S - mu[p])[more]
-            C = R.T @ R / max(1, int(more.sum() - (n >= 2).sum()))
-            e, U = np.linalg.eigh(C + 0.5 * np.trace(C) / len(C) * np.eye(len(C)))
-            S = S @ (U * e ** -0.5) @ U.T
-        total = np.stack([np.bincount(p, S[:, j]) for j in range(S.shape[1])], axis=1)
-        return (total[p] + S) / (n[p] + 1)[:, None], p
+    def _cg_by_marks(self, state, X, which, spans) -> None:
+        """Outfits and attributes you named when those lists went by words, as they're seen now, so
+        they stay gone: what the scenes you said yes to for that concept share."""
+        old = [s for s in state["seen"] if s.get("slug") and len(s["centre"]) != X.shape[1]]
+        for s in old:
+            keys = {x.key for x in self._cx_store().for_profile(s["slug"]) if x.label}
+            its = X[[i for i, w in enumerate(which) if spans[w][2] in keys]]
+            if len(its):
+                with self._cg_lock():
+                    s["centre"] = [round(float(x), 5) for x in _unit(its.mean(axis=0))]
 
     @staticmethod
     def _cg_apart_groups(X, which, k: int, seed: int, alike: float) -> list:
@@ -955,34 +833,6 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                     f["names"] = [nm]
                     break
 
-    def _cg_names(self, found: list[dict], own=None) -> None:
-        """A few names to start from, when the text-search model is already loaded."""
-        try:
-            clip = self._hl_loaded(self._clip_name())
-            if clip is None or (self.__dict__.get("_vocab_cache") is None and getattr(self, "_clip", None) is None):
-                return
-            labels, mat = self._vocab_matrix()
-            if own == "wear":                              # only words for clothes
-                some = [i for i, w in enumerate(labels) if w in vocab.WEAR]
-                labels, mat = [labels[i] for i in some], mat[some]
-            got, V = [], []
-            for f in found:
-                vs = [v for k, t, _ in f["items"][:8] if (v := clip.vector_at(k, t)) is not None]
-                if vs:
-                    got.append(f)
-                    V.append(_unit(np.mean(vs, axis=0)))
-            if len(got) < 3:
-                return
-            S = np.stack(V) @ mat.T
-            S = (S - S.mean(axis=0)) / (S.std(axis=0) + 1e-6)       # what fits this group more than the others
-            for f, s in zip(got, S):
-                for j in np.argsort(-s)[:4]:
-                    nm = labels[int(j)].removeprefix("wearing ").removeprefix("a ").removeprefix("an ")
-                    if nm not in f["names"]:
-                        f["names"].append(nm)
-        except Exception:  # noqa: BLE001 — names are only a hint
-            pass
-
     # --- one group at a time -------------------------------------------------------------------
 
     @staticmethod
@@ -1019,11 +869,38 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                                 "blacklisted": t["blacklisted"] + sum(bool(s.get("black")) for s in now)}
             if st["groups"]:
                 g = st["groups"][0]
-                out["group"] = {"id": g["id"], "scenes": g["scenes"], "why": g["why"], "names": g["names"][:5],
+                out["group"] = {"id": g["id"], "scenes": g["scenes"], "why": g["why"], "names": [n for n in g["names"] if self._cx_find(n, bank.endswith("vr"))][:5],        # yours, no others
+                               
                                 "again": bool(g.get("again")), "like": g.get("like"), "share": g.get("share"),
                                 "count": g.get("count"), "of": g.get("of"), "clear": bool(g.get("clear")),
                                 "items": self._cg_frames(self._cg_own(g["items"], bank)[:n])}
             return out
+
+    # --- your own words, to look at -------------------------------------------------------------------
+
+    def concept_try(self, words: str, n: int = 48, vr: bool = False, skip: int = 0) -> dict:
+        """The best frame of each scene for what you typed ("-word" steers away), one a scene, rejects left
+        out, from the `skip`th on. Read-only: no concept, no mark. `why` when it can't yet."""
+        words = " ".join(str(words or "").split())[:200]
+        if not words:
+            raise ValueError("type what you want to see")
+        name = self._cx_clip_name()
+        clip = self._cx_clip() if name else None           # (starts loading if it isn't there)
+        if clip is None:
+            return {"items": [], "more": False, "of": None, "why": "Typed searches need scenes with CLIP embeds, and those aren't loaded. "
+                    "Try again in a few minutes. If it still says this, there are none, or there's no memory left for them."}
+        side = self._cg_side(clip, vr)
+        pool = [s for s, x in side.items() if x.get("tier") != "rejected"]
+        q, top = self._clip_query_vector(words, template=True), min(skip + n + 1, 2000)
+        sk = self._hl_sketch(name)
+        if sk is not None:
+            got = [(s, t) for s, _, t in sk.best_per_scene(clip, q, pool, top=top, candidates=max(200, 2 * top))]
+        else:
+            got = [(h.scene_id, h.time) for h in self._ranked_moments_for_scenes(pool, q, per_scene=1, model=name)[:top]]
+        rows = [(clip.sid_key[str(s)], round(float(t), 2), str(s)) for s, t in got[skip:skip + n]]
+        main = self._hl_loaded(self._model_name())
+        return {"items": self._cg_frames(rows), "more": len(got) > skip + n, "why": None,
+                "of": [len(pool), len(pool) if main is None else sum(x.get("tier") != "rejected" for x in self._cg_side(main, vr).values())]}
 
     # --- the wall ---------------------------------------------------------------------------------
 
@@ -1102,7 +979,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                 break
             try:
                 got = self.run_concept_groups(None if job is None else Part(what), wait_on, b)
-            except RuntimeError as exc:                # (attributes need the text-search model; the others don't)
+            except RuntimeError as exc:                # (attributes need enough performers named in Stash; the others don't)
                 why.append(exc)
                 continue
             out = {"groups": out["groups"] + got["groups"], **{k: max(out[k], got.get(k, 0)) for k in ("frames", "scenes")}}

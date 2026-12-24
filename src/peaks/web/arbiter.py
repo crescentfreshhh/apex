@@ -200,33 +200,7 @@ class ArbiterMixin:
             return got
         return {a: pick(np.argsort(-push)), b: pick(np.argsort(push))}
 
-    # --- words, only when they mean something ---------------------------------------------
-
-    def _arb_word_table(self, rows):
-        """(terms, scene_id → row index, z-scored scene × term matrix) from CLIP, or None."""
-        try:
-            if not self.has_clip_index():
-                return None
-            idx = self.index(self._clip_name())
-        except Exception:  # noqa: BLE001
-            return None
-        cached = self.__dict__.get("_arb_words_cache")
-        if cached and cached[0] == getattr(idx, 'gen', id(idx)):
-            return cached[1]
-        labels, mat = self._vocab_matrix()
-        sids, vecs = [], []
-        for key, (s, e) in idx._key_rows.items():
-            sid = str((idx.key_meta.get(key) or {}).get("scene_id") or "")
-            if sid and e > s:
-                sids.append(sid)
-                vecs.append(self._unit(idx.rows(s, e).mean(axis=0)))
-        if not vecs:
-            return None
-        S = np.stack(vecs) @ mat.T
-        Z = (S - S.mean(axis=0)) / np.maximum(S.std(axis=0), 1e-6)
-        out = (labels, {s: i for i, s in enumerate(sids)}, Z.astype(np.float32))
-        self._arb_words_cache = (getattr(idx, 'gen', id(idx)), out)
-        return out
+    # --- your concepts, only when they mean something ---------------------------------------------
 
     def _arb_concept_table(self, rows, vr: bool = False):
         """Your own concepts (flat scenes', or VR's) as a (names, scene_id → row, z-scored scene × concept) table, or None."""
@@ -244,13 +218,10 @@ class ArbiterMixin:
         Z = (S - S.mean(axis=0)) / np.maximum(S.std(axis=0), 1e-6)
         return ([name for _, name in trained], {sid: i for i, sid in enumerate(sids)}, Z)
 
-    def _arb_separating(self, a: str, b: str, rows, table=None):
+    def _arb_separating(self, a: str, b: str, rows, table):
         """[(term, effect size d, col)] terms that separate tier a from tier b, |d| ≥ gate
-        (CLIP vocabulary by default; `table` = another, e.g. your concepts)."""
-        t = table if table is not None else self._arb_word_table(rows)
-        if t is None:
-            return [], None
-        labels, pos, Z = t
+        (`table`: your concepts)."""
+        labels, pos, Z = t = table
         ia = [pos[r["scene_id"]] for r in rows if r["tier"] == _tier(a) and r["scene_id"] in pos]
         ib = [pos[r["scene_id"]] for r in rows if r["tier"] == _tier(b) and r["scene_id"] in pos]
         if len(ia) < WORD_MIN_N or len(ib) < WORD_MIN_N:
@@ -262,21 +233,19 @@ class ArbiterMixin:
         return keep, t
 
     def _arb_words(self, sid: str, a: str, b: str, rows, k: int = 3) -> dict:
-        """What the scene leans toward, in words that really separate the two tiers:
-        your own concepts first, then the CLIP vocabulary."""
+        """What the scene leans toward: your own concepts that really separate the two tiers."""
         out = {a: [], b: []}
-        for kind, table in (("concept", self._arb_concept_table(rows, vr=sid in self._cx_vr_scenes())), ("word", None)):
-            if kind == "concept" and table is None:
-                continue
-            sep, t = self._arb_separating(a, b, rows, table=table)
-            if not sep or t is None or sid not in t[1]:
-                continue
-            z = t[2][t[1][sid]]
-            for side, sign in ((a, 1), (b, -1)):
-                xs = [(w, d, float(z[j])) for w, d, j in sep if d * sign > 0 and z[j] > 0.5]
-                for w, d, zz in sorted(xs, key=lambda x: -abs(x[1]) * x[2]):
-                    if len(out[side]) < k:
-                        out[side].append({"term": w, "d": round(abs(d), 2), "z": round(zz, 2), "kind": kind})
+        table = self._arb_concept_table(rows, vr=sid in self._cx_vr_scenes())
+        if table is None:
+            return {}
+        sep, t = self._arb_separating(a, b, rows, table)
+        if not sep or sid not in t[1]:
+            return {}
+        z = t[2][t[1][sid]]
+        for side, sign in ((a, 1), (b, -1)):
+            xs = [(w, d, float(z[j])) for w, d, j in sep if d * sign > 0 and z[j] > 0.5]
+            for w, d, zz in sorted(xs, key=lambda x: -abs(x[1]) * x[2])[:k]:
+                out[side].append({"term": w, "d": round(abs(d), 2), "z": round(zz, 2), "kind": "concept"})
         return out if out[a] or out[b] else {}
 
     # --- the library-wide picture --------------------------------------------------------
@@ -395,15 +364,11 @@ class ArbiterMixin:
         a, b = "legendaire", "exceptionnelle"
         if a not in classes or b not in classes:
             return []
-        out = []
-        ct = self._arb_concept_table(rows)
-        for kind, table in (("concept", ct), ("word", None)):
-            if kind == "concept" and table is None:
-                continue
-            sep, _ = self._arb_separating(a, b, rows, table=table)
-            out += [{"term": w, "d": round(d, 2), "kind": kind,
-                     "favours": names.get(a if d > 0 else b, a if d > 0 else b)} for w, d, _ in sep[:10]]
-        return out[:12]
+        table = self._arb_concept_table(rows)
+        if table is None:
+            return []
+        return [{"term": w, "d": round(d, 2), "kind": "concept", "favours": names.get(a if d > 0 else b, a if d > 0 else b)}
+                for w, d, _ in self._arb_separating(a, b, rows, table)[0][:12]]
 
     # --- the grid's drill-down ----------------------------------------------------------
 

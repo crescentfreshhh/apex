@@ -3,15 +3,12 @@
 A picture shows the room and the person more than the clothes. But they're the same all
 through a scene and the clothes usually aren't: what the dressed part of a scene looks like,
 less what the rest of it looks like, is mostly the outfit. That needs only the main model,
-which has seen every scene. What never comes off doesn't show up that way. (Batches from
-the text-search model's words were tried on top: next to none of them were any good.)
+which has seen every scene. What never comes off doesn't show up that way.
 """
 
 from __future__ import annotations
 
 import numpy as np
-
-from .. import vocab
 
 SPOTS = 48                 # a scene is looked at in at most this many steps to find where the clothes are on
 SHORTEST = 0.08            # they're on for at least this share of it
@@ -97,23 +94,3 @@ class WornMixin:
             F = _unit(idx.rows(s, t) @ sk.proj) - rest[i] - usual
             at[i] = s + int((_unit(F @ even) @ X[i]).argmax())        # the frame that shows it best
         return X, at, scenes[[g[0] for g in got]]
-
-    def _cg_worn_before(self, state, X, whose, idx, at, which, scenes, spans, pool, sids, stopped, stage):
-        """Outfits you named or blacklisted when they went by the text-search model's words,
-        as the pictures see them, so they stay gone: what the scenes that fit each best share."""
-        old = [s for k in ("seen", "later") for s in state[k] if len(s["centre"]) == len(vocab.WEAR) != X.shape[1]]
-        if not old:
-            return
-        try:
-            *_, view, _ = self._cg_worded(idx, at, which, scenes, spans, "wear", None, pool, sids, stopped, stage)
-        except RuntimeError:                               # not without that model: another time
-            return
-        got = self._cg_every_frame(view, _unit(np.asarray([s["centre"] for s in old], np.float32)), scenes, spans, stopped, stage)
-        if got is None:
-            return
-        _, w, g, _ = got
-        with self._cg_lock():
-            for j, s in enumerate(old):
-                its = X[np.isin(whose, w[g == j][:24])]
-                if len(its):
-                    s["centre"] = [round(float(x), 5) for x in _unit(its.mean(axis=0))]

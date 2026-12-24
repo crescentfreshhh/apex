@@ -64,11 +64,10 @@ def test_a_soft_purge_keeps_what_pages_read(tmp_path, monkeypatch):
     svc._meta = {"1": {"title": "x"}}
     svc._board_universe_cache[("dinov2", 4)] = []
     svc._snapshots = {"lab": (1, {})}
-    svc._vocab_cache = "v"
     svc._index["dinov2"], svc._index["clip"] = object(), object()
     r = svc.shed_memory(drop_indexes=True, keep_hot=True)
     assert svc._meta and svc._board_universe_cache and svc._snapshots       # the page path stays warm
-    assert svc._vocab_cache is None and r["dropped_indexes"] == ["clip"]
+    assert r["dropped_indexes"] == ["clip"]
     svc.shed_memory(drop_indexes=True)                                     # the hard limit: everything
     assert not svc._meta and not svc._board_universe_cache and "_snapshots" not in svc.__dict__
 

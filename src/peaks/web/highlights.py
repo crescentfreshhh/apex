@@ -1,5 +1,5 @@
 """Highlights: watch only your top-graded flat scenes, big, and pivot from what's
-on screen — her, look-alikes, the studio, a similar look or body, the moment
+on screen — her, look-alikes, the studio, a similar look, the moment
 you're watching, your concepts, a tag.
 
 Everything here is read-only: it lists and ranks scenes you already graded; it
@@ -7,7 +7,7 @@ never grades, and it never builds the index inside a request — a pivot whose
 data isn't in memory yet simply isn't offered.
 
 Fast and slow: the quick pivots (her, look-alikes, studio, tags, this moment,
-similar look) come at once; the slow ones (your concepts, her body words) are
+similar look) come at once; the slow ones (your concepts) are
 worked out in the background (`highlights_warm`) and kept on disk with the
 index they were made from, so a restart or a first visit doesn't redo them.
 Each scene's finished pivot list is kept too, until the pool or the index
@@ -33,12 +33,7 @@ STRIP_FIRST = 60           # the page fetches the rest in batches as you get nea
 ITEMS_BATCH = 200
 TAG_SHARE_MAX = 0.4        # a tag on most of the pool says nothing about this scene
 CONCEPT_PCT = 80           # this scene must be in the concept's top fifth of the pool
-BODY_TERMS = 4
 HER_BEST = 60              # "her best moments": this many of her top moments across her scenes
-# the body / build part of the vocabulary (peaks/vocab.py), for "her body" words
-_BODY_WORDS = ("slim", "skinny", "petite", "small woman", "athletic", "toned", "curvy", "hourglass",
-               "voluptuous", "thick", "chubby", "bbw", "big beautiful", "wide hips", "small waist",
-               "flat stomach", "tall", "muscular", "breasts", "butt", "milf", "mature")
 
 
 class HighlightsMixin:
@@ -151,7 +146,7 @@ class HighlightsMixin:
                 d = json.loads(self._hl_cache_path().read_text())
             except (OSError, ValueError):
                 d = {}
-            d.setdefault("concepts", {}); d.setdefault("body", {}); d.setdefault("facets", {})
+            d.setdefault("concepts", {}); d.pop("body", None); d.setdefault("facets", {})
             self._hl_disk_d = d
         return d
 
@@ -236,32 +231,16 @@ class HighlightsMixin:
         except Exception:  # noqa: BLE001
             return []
 
-    def _hl_body_terms(self, pid: str, compute: bool = False) -> list[str] | None:
-        disk = self._hl_disk()["body"]
-        if pid in disk:
-            return disk[pid]
-        if not compute:
-            return None
-        clip = self._clip_name()
-        if self._hl_loaded(clip) is None:
-            return None
-        try:
-            terms = self.performer_fingerprint(self._scenes_of_performer(pid), top_k=40)
-        except Exception:  # noqa: BLE001
-            return None
-        disk[pid] = [t for t, _ in terms if any(w in t.lower() for w in _BODY_WORDS)][:BODY_TERMS]
-        return disk[pid]
-
     def highlights_warm(self, wait: bool = False) -> dict:
-        """Work out the slow pivots behind the scenes — every concept's scene scores,
-        then the pool's performers' body words — saving as it goes. Only from what's
+        """Work out the slow pivots behind the scenes — every concept's scene
+        scores — saving as it goes. Only from what's
         already in memory: it never loads an index. One at a time."""
         lk = self.__dict__.setdefault("_hl_warm_lk", threading.Lock())
         if not lk.acquire(blocking=False):
             return {"started": False}
 
         def run():
-            done = {"concepts": 0, "body": 0}
+            done = {"concepts": 0}
             try:
                 if self._hl_loaded(self._model_name()) is not None:
                     self.concepts_split()                # VR marks to their own side, then
@@ -282,24 +261,6 @@ class HighlightsMixin:
                         done["concepts"] += 1
                         self._hl_save()
                 self._hl_unscorable = skip
-                try:
-                    clip_ready = self._hl_loaded(self._clip_name()) is not None
-                except Exception:  # noqa: BLE001
-                    clip_ready = False
-                if clip_ready:
-                    pids: dict[str, int] = {}
-                    for r in self._hl_pool_rows(None):
-                        for p in r.get("performer_ids") or []:
-                            pids[str(p)] = pids.get(str(p), 0) + 1
-                    for k, pid in enumerate(sorted(pids, key=lambda x: -pids[x])):
-                        if pid in self._hl_disk()["body"]:
-                            continue
-                        if self._hl_body_terms(pid, compute=True) is not None:
-                            done["body"] += 1
-                        if done["body"] and done["body"] % 50 == 0:
-                            self._hl_save()
-                    if done["body"]:
-                        self._hl_save()
                 self.highlights_flush()
                 self.checkups_run()                      # marks to look over, and concepts that are the same thing
                 self.arrivals_run()                      # new scenes that match your concepts and recipes
@@ -452,13 +413,6 @@ class HighlightsMixin:
                 raise LookupError("this moment isn't ready yet — the scene needs embedding first")
             ids, starts = self._hl_rank(model, v, [s for s in by if s != sid], RANK_TOP)
             rows = [by[s] for s in ids if s in by]
-        elif kind == "body":
-            clip = self._clip_name()
-            if self._hl_loaded(clip) is None:
-                raise LookupError("body words need the text-search model loaded")
-            q = self._clip_query_vector(value or "")
-            ids, starts = self._hl_rank(clip, q, list(by), RANK_TOP)
-            rows = [by[s] for s in ids if s in by]
         else:
             raise ValueError(f"no pivot called {kind!r}")
         rows = [r for r in rows if r["scene_id"] != sid]              # somewhere new — not the one on screen
@@ -607,22 +561,11 @@ class HighlightsMixin:
         return chips
 
     def _hl_slow_chips(self, me: dict, pool: list[dict]) -> tuple[list[dict], bool]:
-        """Concepts and body words from what's kept — `pending` when some aren't worked out yet."""
+        """Concepts from what's kept — `pending` when some aren't worked out yet."""
         sid = me["scene_id"]
         others = [r for r in pool if r["scene_id"] != sid]
         chips: list[dict] = []
         pending = False
-        pids = [str(p) for p in me.get("performer_ids") or []]
-        if pids:
-            terms = self._hl_body_terms(pids[0])
-            if terms is None:
-                try:
-                    pending = pending or self._hl_loaded(self._clip_name()) is not None
-                except Exception:  # noqa: BLE001
-                    pass
-            for term in terms or []:
-                chips.append({"kind": "body", "value": term, "n": None, "side": "right",
-                              "label": term.removeprefix("a ").removeprefix("an ")})
         for slug, name in self._hl_concepts():
             sc = self._hl_concept_scores(slug)
             if sc is None:          # not worked out yet — unless the warm found it can't be scored now

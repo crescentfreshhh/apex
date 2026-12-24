@@ -109,7 +109,6 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         # retrain reads the criteria models, which may fit them.
         self._train_lock = threading.RLock()
         self._train_gate = threading.Lock()   # guards claiming the tier retrain
-        self._vocab_cache = None  # (labels, CLIP-text matrix) for classification
         self._pool = None  # cached scene pool for the shuffle board
         self._settings_cache = None  # GUI-saved active models (lazily read)
         self._taste_src_cache = {}  # model -> (stacked loved-moment vecs, sources)
@@ -2447,7 +2446,6 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 self._meta = {}
             self._pool = None
             self.__dict__.pop("_snapshots", None)
-        self._vocab_cache = None
         if not keep_hot:
             self._perf_stats_cache = None            # the Performers page's table
         self._perf_centroids = {}
@@ -4801,36 +4799,11 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         out.sort(key=lambda r: r["score"], reverse=True)
         return out[:k]
 
-    def performer_fingerprint(self, scene_ids, top_k: int = 10) -> list[list]:
-        """'What she's known for': her CLIP frames averaged and matched against
-        the vocabulary → top attribute terms. [] when CLIP isn't embedded."""
-        if not self.has_clip_index():
-            return []
-        clip = self._clip_name()
-        idx = self.index(clip)
-        sid_key = idx.sid_key
-        vsum, n = None, 0
-        for sid in scene_ids:
-            key = sid_key.get(str(sid))
-            rows_span = idx._key_rows.get(key) if key else None
-            if not rows_span:
-                continue
-            start, end = rows_span
-            block = idx.rows(start, end)          # float32 (index may be float16)
-            vsum = block.sum(axis=0) if vsum is None else vsum + block.sum(axis=0)
-            n += end - start
-        if not n:
-            return []
-        labels, mat = self._vocab_matrix()
-        scores = mat @ self._unit(vsum / n)
-        order = np.argsort(-scores)[:top_k]
-        return [[labels[i], round(float(scores[i]), 3)] for i in order]
-
     def performer_detail(
         self, name=None, performer_id=None, count: int = 300, per_scene: int = 6,
     ) -> dict:
         """Everything the detail page needs: her best moments (hero + strip), her
-        leaderboard stats, taste distribution, known-for fingerprint, similar."""
+        leaderboard stats, taste distribution, similar."""
         pid, pname, scenes = self._resolve_performer(name, performer_id, None)
         self.performer_stats()  # ensure the leaderboard rows/names are available
         row = getattr(self, "_perf_rows_by_id", {}).get(str(pid))
@@ -4838,7 +4811,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             pname = row["name"]
         if not scenes:
             return {"performer": pname, "id": pid, "hits": [], "stats": row,
-                    "distribution": None, "fingerprint": [], "similar": []}
+                    "distribution": None, "similar": []}
         model = self._model_name()
         c, _, _ = self._taste_centroid(model)
         hits = self.performer_best(performer_id=pid, name=pname, count=count, per_scene=per_scene)["hits"]
@@ -4869,7 +4842,6 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             "hits": hits,
             "stats": row,
             "distribution": distribution,
-            "fingerprint": self.performer_fingerprint(scenes),
             "similar": self.similar_performers(pid),
         }
 
@@ -5072,23 +5044,6 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         pos, neg = store.counts(profile)
         return {"removed": bool(removed), "positive": pos, "negative": neg}
 
-    def taste_words(self, top_k: int = 8, recent: int = 0) -> dict:
-        """Your taste centroid described in vocabulary terms (CLIP space) — the
-        'what you're into' readout. `recent` limits to your latest N loved
-        moments so you can compare lately-vs-all-time (taste drift)."""
-        if not self.has_clip_index():
-            return {"labels": [], "sources": 0}
-        c, n, _ = self._taste_centroid(self._clip_name(), recent=recent)
-        if c is None:
-            return {"labels": [], "sources": 0}
-        labels, mat = self._vocab_matrix()
-        scores = mat @ self._unit(c)
-        order = np.argsort(-scores)[:top_k]
-        return {
-            "labels": [[labels[i], round(float(scores[i]), 3)] for i in order],
-            "sources": n,
-        }
-
     def taste_scale(self) -> dict | None:
         """Your library's taste cutoffs, for the plain-words scale (peaks.words):
         percentiles of every moment's score (tiles, For You, megaboard) and of
@@ -5259,41 +5214,6 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             q = self._unit(q - neg_weight * self._clip_phrase_vector(" ".join(neg), template))
         return q
 
-    # --- taste/performer vocabulary (CLIP text terms) ------------------------
-
-    def _vocab(self) -> list[str]:
-        """CLIP text terms for the taste-words and performer 'known for'
-        readouts: a user-supplied /config/vocab.txt (one per line) if present,
-        else the built-in default list."""
-        import os
-        from pathlib import Path
-
-        from ..vocab import DEFAULT_VOCAB
-
-        path = Path(os.environ.get("PEAKS_VOCAB", "/config/vocab.txt"))
-        if path.is_file():
-            lines = [ln.strip() for ln in path.read_text().splitlines()]
-            terms = [ln for ln in lines if ln and not ln.startswith("#")]
-            if terms:
-                return terms
-        return DEFAULT_VOCAB
-
-    def _vocab_matrix(self):
-        """(labels, matrix) for the vocabulary, CLIP-text-embedded once and
-        cached (unit rows, so scoring a frame is one matmul)."""
-        with self._clip_lock:
-            cached = getattr(self, "_vocab_cache", None)
-        if cached is not None:
-            return cached
-        labels = self._vocab()
-        # one batched CLIP-text forward pass for the whole list (was one call
-        # per term) so a few-hundred-term vocabulary builds quickly.
-        vecs = self._clip_text_batch(labels)
-        mat = np.stack([self._unit(v) for v in vecs])
-        with self._clip_lock:
-            self._vocab_cache = (labels, mat)
-        return labels, mat
-
     def _key_for_scene(self, scene_id: str, model: str) -> str | None:
         """Reverse-lookup a scene's cache key (the megaboard knows scene_id, not
         the fingerprint key)."""
@@ -5352,7 +5272,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
 
     def _clip_text_batch(self, labels: list[str]) -> np.ndarray:
         self._text_models_used()
-        """CLIP-embed many prompts in one forward pass (the vocab-matrix seam)."""
+        """CLIP-embed many prompts in one forward pass."""
         return np.asarray(self._ensure_clip().embed_text(list(labels)), dtype=np.float32)
 
     # --- scene metadata (titles, performers, studio, tags) -------------------

@@ -2293,7 +2293,6 @@ function renderPerfDetail(d, prof = {}) {
   const name = d.performer || prof.name || me.name || "performer";
   const stream = items[0] && items[0].stream;
   const dist = d.distribution ? sparkHTML(d.distribution.counts) : "";
-  const fp = (d.fingerprint || []).map(([w]) => `<span class="fy-chip">${esc(w)}</span>`).join("");
   const sim = (d.similar || []).map((p) => {
     const pp = perfDir.find((x) => x.id === String(p.id)) || { id: p.id, name: p.name, lib: 1 };
     return `<button class="pd-sim" data-id="${esc(p.id)}">${perfPicHTML(pp, { clip: false })}<span>${esc(p.name)}</span></button>`;
@@ -2327,7 +2326,6 @@ function renderPerfDetail(d, prof = {}) {
           ${s.affinity != null ? `<span class="pd-stat">taste <b>${perfTasteHTML(s.affinity, { cls: "" })}</b></span>` : ""}
         </div>
         ${dist ? `<div class="dim" style="margin-top:6px">how on-taste her moments are</div>${dist}` : ""}
-        ${fp ? `<div class="dim" style="margin:8px 0 4px">known for</div><div class="fy-words">${fp}</div>` : ""}
         <div class="pf-focus"><input id="pd-focus" class="search" placeholder="Her best, focused on… (e.g. lingerie) — optional" />
           <button id="pd-bestof" class="btn pri">⭐ Best of</button></div>
         <div class="perf-actions" style="margin-top:10px">
@@ -2712,14 +2710,12 @@ async function renderCompare() {
     const [a, b] = await Promise.all(compareList.map((c) => api("/api/performer/detail?id=" + encodeURIComponent(c.id))));
     const col = (d) => {
       const s = d.stats || {};
-      const fp = (d.fingerprint || []).slice(0, 8).map(([w]) => `<span class="fy-chip">${esc(w)}</span>`).join("");
       const thumb = `/api/performer/${encodeURIComponent(d.id)}/photo?v=${(perfDir.find((p) => p.id === String(d.id)) || {}).photo || 0}`;
       return `<div class="cmp-col">
         <img src="${thumb}" onerror="this.style.opacity=.15"/>
         <h3>${esc(d.performer)}</h3>
         <div class="dim">${(s.moments || 0).toLocaleString()} moments · ${s.scenes || 0} scenes</div>
         <div class="dim">${s.affinity != null ? perfTasteHTML(s.affinity, { cls: "" }) : "★ —"} · ${tierTally(s.tiers, { compact: true }) || "no tiered scenes"} · ✩ ${s.rating ?? "—"}</div>
-        <div class="fy-words" style="margin-top:8px">${fp}</div>
       </div>`;
     };
     box.innerHTML = `<div class="row"><button id="pd-back" class="ghost">← Performers</button></div>
@@ -3828,7 +3824,7 @@ function argueHTML(e, i) {
   const moms = (c) => ((e.moments || {})[c] || []).map((m) =>
     `<img class="arg-m" data-lsrc="${m.thumb}" data-sid="${esc(e.scene_id)}" data-t="${m.t}" title="${fmt(m.t)} — pulls toward ${esc(e.names[c] || c)}" />`).join("");
   const words = e.words && Object.keys(e.words).length
-    ? `<div class="arg-words"><span class="faint small" title="CLIP description terms, shown only when they genuinely separate these two tiers in your library">hint ·</span> ${[a, b].map((c) =>
+    ? `<div class="arg-words"><span class="faint small" title="Your concepts, shown only when they genuinely separate these two tiers in your library">hint ·</span> ${[a, b].map((c) =>
       (e.words[c] || []).length ? `leans ${(e.words[c] || []).map((w) => w.kind === "concept"
         ? `<b class="arg-cx" title="Your concept — learned from your marks">◇ ${esc(w.term)}</b>` : `<i>${esc(w.term)}</i>`).join(", ")} <span class="faint">(like your ${nm(c)})</span>` : "").filter(Boolean).join(" · ")}</div>` : "";
   const ruling = e.yours && e.agree !== "agree" && i != null ? `<div class="arg-rule">
@@ -4115,7 +4111,7 @@ async function openArbiter(again = 0) {
   const calib = barChart(s.calibration, { label: (b) => `says ${Math.round(b.lo * 100)}–${Math.round(b.hi * 100)}% (${b.n})`, value: (b) => b.right, fmtV: (v) => `right ${pc(v)}` });
   const drivers = s.drivers && s.drivers.groups ? barChart(s.drivers.groups, { label: (g) => g.label, value: (g) => g.share, fmtV: pc }) : '<p class="faint small">Needs both Légendaire and Exceptionnelle graded.</p>';
   const words = s.words.length ? `<p class="small">${s.words.map((w) => `<span class="q ${w.kind === "concept" ? "cx" : ""}" title="${w.kind === "concept" ? "your concept · " : ""}effect size ${w.d}">${w.kind === "concept" ? "◇ " : ""}${esc(w.term)} → ${esc(w.favours)}</span>`).join(" ")}</p>`
-    : '<p class="faint small">No description words — or concepts of yours — reliably separate your tiers, so none are shown. Teach some in Taste → Concepts.</p>';
+    : '<p class="faint small">None of your concepts reliably separate your tiers, so none are shown. Teach some in Taste → Concepts.</p>';
   box.innerHTML = `
     <div class="hgrid"><div class="card pad hcard"><span class="tq-l">Peaks agrees with you</span><span class="tq-v">${pc(s.agree)}</span>
       <span class="faint small">on ${s.n.toLocaleString()} graded scenes, each judged without its grade${s.trained_at ? ` · trained ${esc(s.trained_at)}` : ""}</span></div>${per}</div>
@@ -6352,7 +6348,7 @@ const CG_FROM = [["acts", "Positions"], ["wear", "Outfits"], ["body", "Body attr
 const CG_OWN = {                                         // these three play the room down: [what they go by, one frame of it]
   acts: ["Peaks takes out what stays the same through each scene, like the room, and groups what changes: position, angle, how close the camera is", "position"],
   wear: ["Peaks groups by the clothes that come off, not by the room", "outfit"],
-  body: ["One batch for each attribute, like hair, build, breasts, skin or tattoos, going by all of a performer's scenes and by what Stash says about her", "body type"] };
+  body: ["Peaks goes by the performers, across all of their scenes, and groups those who have something in common, like hair, build or skin", "body type"] };
 async function cgLike(src, sid, t, vr, { name = "", slug = "", pic = "" } = {}) {      // a frame you point at: a batch of what's like it, in Discover
   try {
     if (cxOn()) await cxT.saves;                         // your answers so far count: those scenes are left out
@@ -6427,8 +6423,23 @@ async function cgLoad() {
     if (w.bank === bank || d.job?.bank !== w.bank) cg.want = null;
   }
   if (ran && !on && d.job?.status === "error") toast(String(d.job.error || "").replace(/^\w+Error: /, ""), true);
-  if (!cg.round && !cg.wall) cgRender();
+  if (!cg.round && !cg.wall && !cgSame()) cgRender();
+  clearTimeout(cg.timer);                                // one at a time, however many asked
   if (on) cg.timer = setTimeout(cgPoll, 1500);
+}
+// what's on screen: the same as at the last look? Then only the top line changes, and the pictures stay put
+const cgWaits = () => cg.d?.job?.status === "running" && (cg.d.job.bank || "") === cgBank() && cg.want?.bank === cgBank();
+const cgKey = () => cgWaits() ? `waiting ${cg.want.pic}` : cg.d?.group ? `${cgBank()} ${cg.d.group.id} ${cg.d.group.again}` : "";
+function cgTop1(html) {                                  // the top line without what may change under your hands, and what it says
+  const x = document.createElement("div"); x.innerHTML = html;
+  const s = x.querySelector(".cg-stat"), said = s.textContent; s.textContent = ""; x.querySelector("#cg-try").removeAttribute("value");
+  return [x.innerHTML, said];
+}
+function cgSame() {
+  const box = $("#cg"), key = cgKey(), old = box.querySelector(".cx-teach-h"); if (!key || cg.shown !== key || !old) return false;
+  const [now, said] = cgTop1(cgHead()), stat = old.querySelector(".cg-stat"); if (cg.head !== now) return false;
+  if (stat.textContent !== said) stat.textContent = said;
+  return true;
 }
 function cgPoll() {                                    // only while you're looking at it
   if (!cgOpen()) return;
@@ -6445,18 +6456,36 @@ function cgNone(t) {                                   // an empty list says why
 }
 const cgCell = (x, i, cls) => `<div class="cg-w"><button type="button" class="cx-cell cg-cell ${cls}" data-cg="${i}"><img data-lsrc="${cxPic(x, 900)}" alt="Frame ${i + 1}" /></button>${likeDot(i)}</div>`;
 // --- the wall: very different pictures; the one you click starts a batch -----------------------------
+const cgWallN = () => innerWidth > 800 ? 48 : 12;
+async function cgTry(q, skip = 0) {                      // your own words: pictures to look at, nothing saved
+  q = q.trim(); if (!q) return $("#cg-try")?.focus();
+  const bank = cgBank(), box = $("#cg"), was = cg.wall, mine = {}; cg.q = q; cg.round = null; cg.wall = { items: [], mine };
+  box.innerHTML = `<p class="dim">Looking for “${esc(q)}”…</p>`;
+  let d = { items: [] }, err = "";
+  try { d = await api(`/api/concepts-try?q=${encodeURIComponent(q)}&n=${cgWallN()}&vr=${cxVr}&skip=${skip}`); } catch (e) { err = e.message; }
+  if (cg.wall?.mine !== mine || bank !== cgBank()) return;
+  if (!d.items.length) {
+    toast(err || d.why || (skip ? "That's all of them." : "Nothing found."), !!(err || d.why));
+    cg.wall = was?.items.length ? was : null; return cg.wall ? cgRender() : cgLoad();
+  }
+  cg.wall = { items: d.items, q, skip, more: d.more, of: d.of }; cgRender(); cgTop();
+}
+const cgMoreTry = () => cg.wall?.more && cgTry(cg.wall.q, cg.wall.skip + cg.wall.items.length);
+const cgTryBox = () => `<form class="cg-try" title="Look at pictures of anything you can describe. Nothing is saved. Put - before a word to steer away from it."><input id="cg-try" value="${esc(cg.q || "")}" placeholder="Type anything to see it" maxlength="200" autocomplete="off" aria-label="Type anything to see pictures of it" /><button class="btn sm">Show me</button></form>`;
 async function cgWall() {
   const bank = cgBank(), box = $("#cg"); cg.round = null;
   cg.wall = { items: [] }; box.innerHTML = '<p class="dim">Picking very different pictures…</p>';
   let items = [], err = "";
-  try { items = await api(`/api/concepts-wall?n=${innerWidth > 800 ? 48 : 12}&vr=${cxVr}`); } catch (e) { err = e.message; }
+  try { items = await api(`/api/concepts-wall?n=${cgWallN()}&vr=${cxVr}`); } catch (e) { err = e.message; }
   if (!cg.wall || bank !== cgBank()) return;
   if (!items.length) { cg.wall = null; toast(err || "Peaks is still loading your library's frames. Try again in a minute.", true); return cgLoad(); }
   cg.wall = { items }; cgRender(); cgTop();
 }
 function cgWallDraw(box) {
-  box.innerHTML = `<div class="cx-teach-h"><h3>Wall</h3><span class="faint small">Click what catches your eye. Peaks finds more of it, and you name it.</span><span class="grow"></span>
-      <button class="btn sm" data-cg-wall title="A fresh set of pictures (N)">New wall</button><button class="btn sm ghost" data-cg-wall-x>Back to batches</button></div>
+  const w = cg.wall;
+  box.innerHTML = `<div class="cx-teach-h"><h3>${w.q ? `“${esc(w.q)}”` : "Wall"}</h3>${cgTryBox()}<span class="faint small">${w.q ? `Nothing is saved. Click a picture to find more like it.${w.of && w.of[0] < w.of[1] ? ` Searched ${w.of[0].toLocaleString()} of ${plural(w.of[1], "scene")}: the ones with CLIP embeds.` : ""}`
+      : "Click what catches your eye. Peaks finds more of it, and you name it."}</span><span class="grow"></span>
+      ${w.q ? `<button class="btn sm" data-cg-try-more ${w.more ? "" : "disabled"} title="The next best matches (N)">Show more</button>` : ""}<button class="btn sm ${w.q ? "ghost" : ""}" data-cg-wall title="A fresh set of very different pictures${w.q ? "" : " (N)"}">${w.q ? "Wall" : "New wall"}</button><button class="btn sm ghost" data-cg-wall-x>Back to batches</button></div>
     <div class="cx-grid two cg-wall">${cg.wall.items.map((x, i) => `<button type="button" class="cx-cell cg-cell" data-like="${i}" aria-haspopup="menu" aria-label="Find more like picture ${i + 1}"><img data-lsrc="${cxPic(x, 640)}" alt="" /></button>`).join("")}</div>`;
   cgWallFit();
 }
@@ -6469,12 +6498,22 @@ function cgWallFit() {
   }
   cxLay(grid, cxFit(...room, { n: w.items.length, wide }));
 }
+function cgHead() {
+  const d = cg.d;
+  const any = d.job?.status === "running", run = any && (d.job.bank || "") === cgBank();
+  const find = `<button class="btn sm ${d.at || any ? "ghost" : "pri"}" data-cg-find ${any ? "disabled" : ""}>${run ? "Working…" : any ? "Busy with another list…" : d.at ? "Look again" : "Find patterns"}</button>`;
+  const undo = d.undo ? `<button class="btn sm ghost" data-cg-undo>Undo ${esc(d.undo)}</button>` : "";
+  return `<div class="cx-teach-h"><h3>Discover</h3>
+      <span class="seg cg-from" title="Where the patterns come from">${CG_FROM.map(([k, nm]) => `<button data-cg-from="${k}" class="${k === cgSrc ? "on" : ""}" aria-pressed="${k === cgSrc}">${nm}</button>`).join("")}</span>
+      <span class="faint small cg-stat">${run ? esc(d.job.stage || "starting") + "…" : d.at ? `${plural(d.left, "pattern")} to look at${d.read ? `, from all ${d.read.frames.toLocaleString()} ${cxVr ? "VR" : "flat"} moments` : ""}` : ""}</span>
+      <span class="grow"></span>${undo}${cgTryBox()}<button class="btn sm ghost" data-cg-wall title="Very different pictures from all over your library: click one to find more like it">Wall</button>${d.skipped && !run ? `<button class="btn sm ghost" data-cg-unskip title="The old Skip button hid these for good">Bring back ${d.skipped} skipped</button>` : ""}${find}</div>`;
+}
 function cgRender() {
   const box = $("#cg"), d = cg.d, g = d?.group; if (!box || !d) return;
   if (cg.wall) return cgWallDraw(box);
-  const any = d.job?.status === "running", run = any && (d.job.bank || "") === cgBank(), typing = document.activeElement?.id === "cg-name" && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
-  const find = `<button class="btn sm ${d.at || any ? "ghost" : "pri"}" data-cg-find ${any ? "disabled" : ""}>${run ? "Working…" : any ? "Busy with another list…" : d.at ? "Look again" : "Find patterns"}</button>`;
+  const run = d.job?.status === "running" && (d.job.bank || "") === cgBank(), typing = ["cg-name", "cg-try"].includes(document.activeElement?.id) && [document.activeElement.id, document.activeElement.selectionStart, document.activeElement.selectionEnd];
   const undo = d.undo ? `<button class="btn sm ghost" data-cg-undo>Undo ${esc(d.undo)}</button>` : "";
+  cg.shown = "";
   if (cg.round) {
     const r = cg.round;
     box.innerHTML = `<div class="cx-teach-h"><h3>Which of these are also “${esc(r.name)}”?</h3>
@@ -6486,11 +6525,10 @@ function cgRender() {
     return;
   }
   const why = !run && d.job?.status === "error" && (d.job.bank || "") === cgBank() ? String(d.job.error || "").replace(/^\w+Error: /, "") : "";
-  const head = `<div class="cx-teach-h"><h3>Discover</h3>
-      <span class="seg cg-from" title="Where the patterns come from">${CG_FROM.map(([k, nm]) => `<button data-cg-from="${k}" class="${k === cgSrc ? "on" : ""}" aria-pressed="${k === cgSrc}">${nm}</button>`).join("")}</span>
-      <span class="faint small">${run ? esc(d.job.stage || "starting") + "…" : d.at ? `${plural(d.left, "pattern")} to look at${d.read ? `, from all ${d.read.frames.toLocaleString()} ${cxVr ? "VR" : "flat"} moments` : ""}` : ""}</span>
-      <span class="grow"></span>${undo}<button class="btn sm ghost" data-cg-wall title="Very different pictures from all over your library: click one to find more like it">Wall</button>${d.skipped && !run ? `<button class="btn sm ghost" data-cg-unskip title="The old Skip button hid these for good">Bring back ${d.skipped} skipped</button>` : ""}${find}</div>`;
-  if (run && cg.want?.bank === cgBank()) {               // not the batch that happened to be next
+  const head = cgHead();
+  cg.head = cgTop1(head)[0];
+  cg.shown = cgKey();
+  if (cgWaits()) {               // not the batch that happened to be next
     box.innerHTML = head + `<div class="cg-want">${cg.want.pic ? `<img data-lsrc="${esc(cg.want.pic)}&size=640" alt="The frame you picked" />` : ""}<p>Looking through every scene for the same ${CG_OWN[cgSrc][1]}${cg.want.name ? `, for “${esc(cg.want.name)}”` : ""}…</p></div>`;
     return;
   }
@@ -6498,7 +6536,7 @@ function cgRender() {
     box.innerHTML = head + `<p class="cap">${why ? esc(why) + "." : cgSrc === "moments" ? (d.at ? cgNone(d.tally)
       : `Peaks looks for what keeps coming back in the ${cxVr ? "VR " : ""}moments you saved or gave a 👍, and you say what it is.`)
       : cgSrc === "love" ? (d.at ? cgNone(d.tally)
-      : `Peaks looks for what shows up more in your ${cxVr ? "VR " : ""}Légendaires than in the rest of your graded scenes, and you say what it is.`) : d.at ? "That's all of them. Look again: Peaks reads other frames each time, so different ones can turn up."
+      : `Peaks looks for what shows up more in your ${cxVr ? "VR " : ""}Légendaires than in the rest of your graded scenes, and you say what it is.`) : d.at && cgSrc === "body" ? "That's all of them. New ones can turn up as your library grows." : d.at ? "That's all of them. Look again: Peaks reads other frames each time, so different ones can turn up."
       : CG_OWN[cgSrc] ? `${CG_OWN[cgSrc][0]}. It reads every frame of every ${cxVr ? "VR " : "flat "}scene, with your liked and saved moments always in, and you say what each batch is.`
       : `Positions, outfits, body attributes and whole looks, taking turns. It reads every frame of every ${cxVr ? "VR " : "flat "}scene, and you say what each batch is.`}</p>`;
     return;
@@ -6512,7 +6550,7 @@ function cgRender() {
       <button class="btn danger" data-cg-black title="Never show me this pattern again (B)">Blacklist this batch</button>
       ${g.names.length ? `<span class="cg-sug"><span class="faint small">Maybe</span>${g.names.map((n) => `<button class="btn sm ghost" data-cg-sug="${esc(n)}">${esc(n)}</button>`).join("")}</span>` : ""}</div>`;
   cgFit();
-  if (typing) { const i = $("#cg-name"); i.focus({ preventScroll: true }); i.setSelectionRange(...typing); }
+  if (typing) { const i = document.getElementById(typing[0]); if (i) { i.focus({ preventScroll: true }); i.setSelectionRange(typing[1], typing[2]); } }
   if (cxP.id === "cg-name") cxpDraw();                   // the list was open: still is
 }
 async function cgDo(fn) {
@@ -6557,10 +6595,12 @@ $("#cg")?.addEventListener("click", (e) => {
   if (cell) {
     const i = +cell.dataset.cg, set = cg.round ? cg.round.yes : cg.no;
     set.has(i) ? set.delete(i) : set.add(i);
-    cgRender();
-    $(`#cg [data-cg="${i}"]`)?.focus({ preventScroll: true });
+    cell.classList.toggle(cg.round ? "yes" : "no", set.has(i));      // (only this one: the pictures stay put)
+    const b = $(cg.round ? "#cg [data-cg-round]" : "#cg [data-cg-save]");
+    if (b) b.textContent = cg.round ? `Save: ${cg.round.yes.size} yes, ${cg.round.items.length - cg.round.yes.size} no` : cgSaveText();
     return;
   }
+  if (on("[data-cg-try-more]")) return cgMoreTry();
   if (on("[data-cg-wall]")) return cgWall();
   if (on("[data-cg-wall-x]")) { cg.wall = null; return cgLoad(); }
   if (on("[data-cg-sug]")) { cg.name = on("[data-cg-sug]").dataset.cgSug; cgRender(); $("#cg-name").focus(); return; }
@@ -6574,12 +6614,14 @@ $("#cg")?.addEventListener("click", (e) => {
   if (on("[data-cg-find]")) return cgDo(async () => { await cgPost("find"); await cgLoad(); });
   if (on("[data-cg-undo]")) return cgDo(async () => { await cgPost("undo"); cg.round = null; await Promise.all([cgLoad(), loadConcepts(true)]); });
 });
+$("#cg")?.addEventListener("submit", (e) => { e.preventDefault(); cgTry($("#cg-try").value); });
+$("#cg")?.addEventListener("input", (e) => { if (e.target.id === "cg-try") cg.q = e.target.value; });
 document.addEventListener("keydown", (e) => {            // Enter saves · N new batch · B blacklists
   if (!cgOpen() || cxOn() || !$("#viewer").hidden || !$("#cmdk").hidden || document.querySelector("dialog[open]") || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   if (e.target.id === "cg-name") { if (e.key === "Enter") { e.preventDefault(); cgSave(); } return; }
   if (e.target.closest("input, select, textarea") || !(cg.round || cg.wall || cg.d?.group) || cg.want && !$("#cg .cg-grid")) return;
   const k = e.key.toLowerCase();
-  if (cg.wall) { if (k === "n") { e.preventDefault(); cgWall(); } return; }
+  if (cg.wall) { if (k === "n") { e.preventDefault(); cg.wall.q ? cgMoreTry() : cgWall(); } return; }
   if (k === "enter" && !e.target.closest("button, a, summary")) { e.preventDefault(); cg.round ? cgRound() : cgSave(); }
   else if (k === "n") { e.preventDefault(); if (cg.round) { cg.round = null; cgRender(); } else cgLater(); }
   else if (k === "b" && !cg.round) { e.preventDefault(); cgBlack(); }
@@ -9151,10 +9193,10 @@ const hlTierParam = () => hl.tiers === "both" ? "legendaire,exceptionnelle" : hl
 const hlShowing = () => !!$("#review")?.classList.contains("hl");
 // the sections, and where they sit unless you've moved them
 const HL_SECS = { people: "In this scene", lookalike: "Looks like her", studio: "Studio", grade: "Grade",
-  more: "More like this", body: "Her body", concept: "Your concepts", tag: "Tags", next: "Up next" };
+  more: "More like this", concept: "Your concepts", tag: "Tags", next: "Up next" };
 const HL_KIND_SEC = { performer: "people", her_best: "people", lookalike: "lookalike", studio: "studio",
-  moment: "more", look: "more", body: "body", concept: "concept", tag: "tag" };
-const HL_LAYOUT0 = { left: ["people", "lookalike", "studio"], right: ["grade", "more", "body", "concept", "tag", "next"] };
+  moment: "more", look: "more", concept: "concept", tag: "tag" };
+const HL_LAYOUT0 = { left: ["people", "lookalike", "studio"], right: ["grade", "more", "concept", "tag", "next"] };
 function hlLayout() {
   const l = lsGet("peaks.hl.layout", null);
   const ok = l && Array.isArray(l.left) && Array.isArray(l.right);
@@ -9512,10 +9554,10 @@ function picRetry(im, fallback) {
 }
 function hlTile(c, k) {
   const pic = c.thumb ? `<img src="${esc(c.thumb)}" alt="" loading="lazy" onerror="picRetry(this${c.fallback ? `, '${esc(c.fallback)}'` : ""})" />` : "";
-  const shape = c.kind === "performer" || c.kind === "lookalike" ? "face" : c.kind === "body" ? "word" : "wide";
+  const shape = c.kind === "performer" || c.kind === "lookalike" ? "face" : "wide";
   const tip = `${c.label}${c.n != null ? ` — ${c.n} more` : ""} · shift-click: narrow the list you're on`;
   return `<button class="hl-tile ${shape} k-${c.kind}" data-k="${k}" title="${esc(tip)}"${c.preview ? ` data-preview="${esc(c.preview)}"` : ""}>
-      ${shape === "word" ? "" : `<span class="hl-pic">${pic}</span>`}
+      <span class="hl-pic">${pic}</span>
       <span class="hl-cap"><span class="hl-nm">${esc(c.label)}</span>${c.n != null ? `<span class="hl-n">${c.n.toLocaleString()}</span>` : ""}</span></button>`;
 }
 function hlDropPics(el) {                               // pictures still on the way: cancel them before redrawing
@@ -9554,7 +9596,7 @@ function hlFacets(sid, part) {
   }
   return p;
 }
-const HL_QUICK = ["people", "lookalike", "studio", "more", "tag"], HL_SLOW = ["body", "concept"];
+const HL_QUICK = ["people", "lookalike", "studio", "more", "tag"], HL_SLOW = ["concept"];
 // a long list comes as ids: the details of the next scenes are fetched as you get near them
 const hlFetching = new WeakMap();                        // list → Set of ids in flight
 async function hlEnsure(from) {
