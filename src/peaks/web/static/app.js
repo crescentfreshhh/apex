@@ -6498,6 +6498,14 @@ function cgWallFit() {
   }
   cxLay(grid, cxFit(...room, { n: w.items.length, wide }));
 }
+const cgMin = (s) => s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.round(s % 3600 / 60)} min`;
+// how long the last look took, and on hover where that time went
+function cgTook(t) {
+  if (!t) return "";
+  const steps = (x) => Object.entries(x.steps).sort((a, b) => b[1] - a[1]).map(([k, s]) => `  ${k}: ${cgMin(s)}${k === "reading every frame" ? ` (${cxPc(x.read)}% of it getting the frames)` : ""}`).join("\n");
+  const tip = (t.lists || [t]).map((x) => `${x.what ? x.what[0].toUpperCase() + x.what.slice(1) + ", " : ""}${cgMin(x.s)}, on ${plural(x.cores, "core")}\n${steps(x)}`).join("\n");
+  return `, <span class="cg-took" title="${esc(tip)}">took ${cgMin(t.s)}</span>`;
+}
 function cgHead() {
   const d = cg.d;
   const any = d.job?.status === "running", run = any && (d.job.bank || "") === cgBank();
@@ -6505,7 +6513,7 @@ function cgHead() {
   const undo = d.undo ? `<button class="btn sm ghost" data-cg-undo>Undo ${esc(d.undo)}</button>` : "";
   return `<div class="cx-teach-h"><h3>Discover</h3>
       <span class="seg cg-from" title="Where the patterns come from">${CG_FROM.map(([k, nm]) => `<button data-cg-from="${k}" class="${k === cgSrc ? "on" : ""}" aria-pressed="${k === cgSrc}">${nm}</button>`).join("")}</span>
-      <span class="faint small cg-stat">${run ? esc(d.job.stage || "starting") + "…" : d.at ? `${plural(d.left, "pattern")} to look at${d.read ? `, from all ${d.read.frames.toLocaleString()} ${cxVr ? "VR" : "flat"} moments` : ""}` : ""}</span>
+      <span class="faint small cg-stat">${run ? esc(d.job.stage || "starting") + "…" + (d.job.started ? ` ${cgMin(Date.now() / 1000 - d.job.started)} so far` : "") : d.at ? `${plural(d.left, "pattern")} to look at${d.read ? `, from all ${d.read.frames.toLocaleString()} ${cxVr ? "VR" : "flat"} moments` : ""}${cgTook(d.took)}` : ""}</span>
       <span class="grow"></span>${undo}${cgTryBox()}<button class="btn sm ghost" data-cg-wall title="Very different pictures from all over your library: click one to find more like it">Wall</button>${d.skipped && !run ? `<button class="btn sm ghost" data-cg-unskip title="The old Skip button hid these for good">Bring back ${d.skipped} skipped</button>` : ""}${find}</div>`;
 }
 function cgRender() {

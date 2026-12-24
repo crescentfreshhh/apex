@@ -790,16 +790,14 @@ def test_library_health_adds_up(svc):
 
 
 def test_score_threads_follow_the_env(svc, monkeypatch):
-    import concurrent.futures as cf
+    from peaks import cores
 
-    seen = []
-    real = cf.ThreadPoolExecutor
+    seen, real = [], cores.each
 
-    class Spy(real):
-        def __init__(self, max_workers=None, **kw):
-            seen.append(max_workers)
-            super().__init__(max_workers=max_workers, **kw)
-    monkeypatch.setattr(cf, "ThreadPoolExecutor", Spy)
+    def spy(fn, items, most=0):
+        seen.append(most)
+        return real(fn, items, most)
+    monkeypatch.setattr(cores, "each", spy)
     monkeypatch.setenv("PEAKS_SCORE_THREADS", "7")
     monkeypatch.setattr(type(svc), "_SCORE_CHUNK", 16)     # the fixture is tiny: split it up
     _trained(svc)

@@ -8,6 +8,9 @@ which has seen every scene. What never comes off doesn't show up that way.
 
 from __future__ import annotations
 
+import functools
+import time
+
 import numpy as np
 
 SPOTS = 48                 # a scene is looked at in at most this many steps to find where the clothes are on
@@ -18,17 +21,24 @@ def _unit(m: np.ndarray) -> np.ndarray:
     return m / np.maximum(np.linalg.norm(m, axis=-1, keepdims=True), 1e-9)
 
 
+@functools.lru_cache(maxsize=256)
+def _stretches(n: int) -> tuple:
+    """Every stretch [a, b) of n steps that's long enough but not all of them, how long, and how much that length counts."""
+    a, b = np.triu_indices(n + 1, max(1, int(np.ceil(SHORTEST * n))))
+    m = b - a
+    ok = m < n
+    a, b, m = a[ok], b[ok], m[ok]
+    return a, b, m, np.sqrt(m * (n - m))
+
+
 def dressed(s: np.ndarray) -> tuple[int, int]:
     """The stretch [a, b) of a scene that stands out most from the rest of it, by how dressed
     each step looks. A teaser before it, or an end after it, isn't part of it."""
     n = len(s)
     c = np.r_[0.0, np.cumsum(s)]
-    a, b = np.triu_indices(n + 1, max(1, int(np.ceil(SHORTEST * n))))
-    m = b - a
-    ok = m < n
-    a, b, m = a[ok], b[ok], m[ok]
+    a, b, m, much = _stretches(n)
     inside = c[b] - c[a]
-    gain = (inside / m - (c[-1] - inside) / (n - m)) * np.sqrt(m * (n - m))
+    gain = (inside / m - (c[-1] - inside) / (n - m)) * much
     k = int(gain.argmax())
     return int(a[k]), int(b[k])
 
@@ -55,14 +65,10 @@ class WornMixin:
             cut = np.unique(np.linspace(0, len(M), min(SPOTS, len(M)) + 1).round().astype(int))
             return np.add.reduceat(M, cut[:-1], axis=0) / np.diff(cut)[:, None], rows[cut[:-1]], np.r_[rows[cut[1:-1]], spans[scenes[k]][1]]
 
-        got = []
-        for k in range(len(scenes)):
-            if k % 256 == 0:
-                if stopped():
-                    return None
-                stage(f"finding where the clothes come off, {40 * k // len(scenes)}%")
-            if (x := steps(k)) is not None:
-                got.append((k, *x))
+        got = self._cg_scenes(steps, len(scenes), stopped, lambda f: stage(f"finding where the clothes come off, {int(100 * f)}%"))
+        if got is None:
+            return None
+        got = [(k, *x) for k, x in enumerate(got) if x is not None]
         if not got:
             return np.zeros((0, sk.vecs.shape[1]), np.float32), np.zeros(0, int), np.zeros(0, int)
         # which way every scene goes as the clothes come off: from how they start and end, then from the stretches found
@@ -70,7 +76,9 @@ class WornMixin:
         tail = lambda M: M[-max(1, len(M) * 2 // 5):].mean(axis=0)     # noqa: E731
         axis = _unit(np.mean([head(M) - tail(M) for _, M, _, _ in got], axis=0))
         for _ in range(2):
-            on = [dressed((M - M.mean(axis=0)) @ axis) for _, M, _, _ in got]
+            on = self._cg_scenes(lambda i, axis=axis: dressed((got[i][1] - got[i][1].mean(axis=0)) @ axis), len(got), stopped)
+            if on is None:
+                return None
             rest = np.stack([(M.sum(axis=0) - M[a:b].sum(axis=0)) / (len(M) - (b - a)) for (_, M, _, _), (a, b) in zip(got, on)])
             worn = np.stack([M[a:b].mean(axis=0) for (_, M, _, _), (a, b) in zip(got, on)]) - rest
             axis = _unit(worn.mean(axis=0))
@@ -84,13 +92,17 @@ class WornMixin:
         even = ((U * (e / np.median(e) + 0.5) ** -0.5) @ U.T).astype(np.float32)
         usual = worn.mean(axis=0)
         X = _unit((worn - usual) @ even).astype(np.float32)
-        at = np.empty(len(got), np.int64)
-        for i, ((k, _, lo, hi), (a, b)) in enumerate(zip(got, on)):
-            if i % 64 == 0:
-                if stopped():
-                    return None
-                stage(f"reading every frame, {40 + 60 * i // len(got)}%")
+
+        def clearest(i):
+            (_, _, lo, hi), (a, b) = got[i], on[i]
             s, t = int(lo[a]), int(hi[b - 1])
-            F = _unit(idx.rows(s, t) @ sk.proj) - rest[i] - usual
-            at[i] = s + int((_unit(F @ even) @ X[i]).argmax())        # the frame that shows it best
-        return X, at, scenes[[g[0] for g in got]]
+            t0 = time.perf_counter()
+            M = idx.rows(s, t)
+            t1 = time.perf_counter()
+            out = s + int((_unit((_unit(M @ sk.proj) - rest[i] - usual) @ even) @ X[i]).argmax())        # the frame that shows it best
+            self.__dict__.setdefault("_cg_io", []).append((t1 - t0, time.perf_counter() - t0))
+            return out
+        at = self._cg_scenes(clearest, len(got), stopped, lambda f: stage(f"reading every frame, {int(100 * f)}%"))
+        if at is None:
+            return None
+        return X, np.array(at, np.int64), scenes[[g[0] for g in got]]

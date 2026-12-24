@@ -476,7 +476,7 @@ def test_looks_a_concept_covers_go_last_and_can_still_be_saved(moments, monkeypa
     svc = moments
     svc.mark([(str(i), svc.at_burst(str(i))) for i in range(60)] + _anywhere(svc, map(str, range(60, 120))), 1)
     monkeypatch.setattr(type(svc), "trained_concepts", lambda self, vr=None: [("burst", "Burst")])
-    monkeypatch.setattr(type(svc), "_cx_says", lambda self, slug, at: np.array([float(svc.look[k[1:]][int(t // 8)] == 4) for k, t in at]))
+    monkeypatch.setattr(type(svc), "_cx_says", lambda self, slug, at, seen=None: np.array([float(svc.look[k[1:]][int(t // 8)] == 4) for k, t in at]))
     groups = _suggested(svc)
     assert len(groups) >= 3 and _look(svc, groups[-1]) == 4 and groups[-1]["clear"]
     assert groups[-1]["why"] == "looks like “Burst”, which you already have" and groups[-1]["names"][0] == "Burst"

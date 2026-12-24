@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import cores
 from .cache import EmbeddingCache
 
 import itertools as _it
@@ -42,7 +43,7 @@ _GEN = _it.count(1)          # every index build gets its own number (id() can b
 #          (default 6144), then bfloat16.
 # All math goes through `dot` / `apply` / `rows` / `take` / `vector_at`, which
 # hand back float32 in bounded chunks — never touch `matrix` numerically.
-_CHUNK = 8192  # rows per float32 working chunk (32 MB at 1024-dim)
+_CHUNK = 4096  # rows per float32 working chunk (16 MB at 1024-dim), one for each worker (peaks.cores)
 _LITTLE = sys.byteorder == "little"
 
 
@@ -163,33 +164,21 @@ class SearchIndex:
 
     def apply(self, fn, chunk: int = _CHUNK) -> np.ndarray:
         """Apply row-wise `fn` to the whole matrix in bounded float32 chunks and
-        concatenate the results along axis 0. A float32 index is passed through
-        whole (no copy); a bf16 index is widened chunk by chunk into one reused
-        buffer, so no whole-matrix float32/float64 copy ever exists."""
+        concatenate the results along axis 0. A float32 index is passed
+        as it is (no copy); a bf16 index is widened chunk by chunk into a
+        buffer each, so no whole-matrix float32/float64 copy ever exists."""
         n = self.size
         if n == 0:
             return np.zeros((0,), dtype=np.float32)
-        if not self._bf16:
+        if n <= 2 * chunk and not self._bf16:
             return np.asarray(fn(self.matrix))
-        starts = list(range(0, n, chunk))
-        if len(starts) <= 2:
-            buf = np.zeros((min(chunk, n), self.dim), dtype=np.float32)
-            return np.concatenate([np.array(fn(_bf16_into_f32(self.matrix[s:s + chunk], buf))) for s in starts], axis=0)
-        # a library pass (2M rows): widened and scored on a few threads — numpy
-        # releases the GIL, so one query no longer pins a core for seconds
-        import os
-        from concurrent.futures import ThreadPoolExecutor
 
-        workers = max(1, min(4, (os.cpu_count() or 2) // 2))
-        parts: list = [None] * len(starts)
-
-        def one(i):
-            s = starts[i]
-            buf = np.zeros((min(chunk, n - s), self.dim), dtype=np.float32)
-            parts[i] = np.array(fn(_bf16_into_f32(self.matrix[s:s + chunk], buf)))
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            list(ex.map(one, range(len(starts))))
-        return np.concatenate(parts, axis=0)
+        def one(s: slice):
+            if not self._bf16:
+                return np.array(fn(self.matrix[s]))
+            return np.array(fn(_bf16_into_f32(self.matrix[s], np.zeros((s.stop - s.start, self.dim), dtype=np.float32))))
+        # numpy lets other threads run meanwhile, so one query doesn't pin a core for seconds
+        return np.concatenate(list(cores.each(one, cores.split(n, chunk), most=1 if n <= 2 * chunk else 0)), axis=0)
 
     def dot(self, q: np.ndarray) -> np.ndarray:
         """`matrix @ q` as float32 (q: (d,) → (n,), or (d,k) → (n,k))."""

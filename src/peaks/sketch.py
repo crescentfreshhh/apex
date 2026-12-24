@@ -19,11 +19,13 @@ from pathlib import Path
 
 import numpy as np
 
+from . import cores
+
 STRIDE = 4                 # one sketch row per this many frames
 DIM = 256                  # projected size
 CANDIDATES = 200           # scenes re-checked exactly
 WINDOW = 2 * STRIDE        # frames each side of the best sketch frame, re-checked exactly
-_CHUNK = 65536
+_CHUNK = 8192              # rows a worker takes at a time (peaks.cores)
 
 
 def _projection(d: int, dim: int = DIM, seed: int = 7) -> np.ndarray:
@@ -54,14 +56,15 @@ class Sketch:
         proj = _projection(idx.dim, dim)
         vecs = np.empty((len(rows), dim), dtype=np.int8)
         scale = np.empty((len(rows),), dtype=np.float16)
-        for s in range(0, len(rows), _CHUNK):
+
+        def one(s: slice) -> None:
+            p = idx.take(rows[s]) @ proj                              # float32 (n, dim)
+            m = np.maximum(np.abs(p).max(axis=1), 1e-6)
+            vecs[s] = np.clip(np.rint(p / m[:, None] * 127), -127, 127).astype(np.int8)
+            scale[s] = (m / 127).astype(np.float16)
+        for _ in cores.each(one, cores.split(len(rows), _CHUNK)):
             if stop is not None and stop():
                 return None
-            take = rows[s:s + _CHUNK]
-            p = idx.take(take) @ proj                                 # float32 (n, dim)
-            m = np.maximum(np.abs(p).max(axis=1), 1e-6)
-            vecs[s:s + len(take)] = np.clip(np.rint(p / m[:, None] * 127), -127, 127).astype(np.int8)
-            scale[s:s + len(take)] = (m / 127).astype(np.float16)
         return cls(rows, vecs, scale, proj, sig)
 
     # --- keeping it --------------------------------------------------------------------
@@ -109,11 +112,11 @@ class Sketch:
         lay = self._layout(idx)
         qp = q @ self.proj
         approx = np.empty((len(self.rows),), dtype=np.float32)
-        buf = np.empty((min(_CHUNK, len(self.rows)), self.vecs.shape[1]), dtype=np.float32)
-        for s in range(0, len(self.rows), _CHUNK):          # in chunks: no whole float copy per search
-            n = min(_CHUNK, len(self.rows) - s)
-            np.copyto(buf[:n], self.vecs[s:s + n], casting="unsafe")
-            approx[s:s + n] = buf[:n] @ qp
+
+        def one(s: slice) -> None:                          # in chunks: no whole float copy per search
+            approx[s] = self.vecs[s].astype(np.float32) @ qp
+        for _ in cores.each(one, cores.split(len(self.rows), _CHUNK)):
+            pass
         approx *= self.scale.astype(np.float32)
         which = lay["which"]
         ok = np.fromiter((sid in want for sid in lay["sids"]), bool, count=len(lay["sids"]))

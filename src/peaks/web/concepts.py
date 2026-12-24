@@ -990,25 +990,24 @@ class ConceptsMixin:
         for key, rows in todo.items():
             if idx is not None and key in idx._key_rows:
                 a, b = idx._key_rows[key]
-                times, get = idx.times[a:b], lambda j, a=a: idx.rows(a + j, a + j + 1)[0]
+                if a == b:
+                    continue
+                near = [a + int(np.argmin(np.abs(idx.times[a:b] - at[i][1]))) for i in rows]
+                times, vecs = idx.times[near], [idx.rows(j, j + 1)[0] for j in near]
             else:
                 try:
                     if cache is None:
                         from ..cache import EmbeddingCache
 
                         cache = EmbeddingCache(self.cfg.embedding.cache_dir)
-                    times, vecs, _ = cache.load(key, clip)
+                    times, vecs = cache.load_near(key, clip, [at[i][1] for i in rows])
                 except Exception:  # noqa: BLE001 — not looked at by that model
                     continue
-                get = lambda j, v=vecs: v[j]
-            if not len(times):
-                continue
-            for i in rows:
-                j = int(np.argmin(np.abs(times - at[i][1])))
-                if abs(float(times[j]) - at[i][1]) <= CLOSE:
+            for i, when, v in zip(rows, times, vecs):
+                if abs(float(when) - at[i][1]) <= CLOSE:
                     if len(keep) >= 4000:
                         keep.clear()
-                    out[i] = keep[(clip, key, at[i][1])] = np.array(get(j), dtype=np.float32)
+                    out[i] = keep[(clip, key, at[i][1])] = np.array(v, dtype=np.float32)
         return out
 
     def _cx_more(self, slug: str) -> dict | None:
@@ -1155,11 +1154,12 @@ class ConceptsMixin:
         cache[slug] = (gen, probs, None)
         return probs
 
-    def _cx_says(self, slug: str, items: list) -> np.ndarray:
-        """P(concept) for a few (key, time) frames, without reading the library."""
+    def _cx_says(self, slug: str, items: list, seen: dict | None = None) -> np.ndarray:
+        """P(concept) for a few (key, time) frames, without reading the library. `seen`: the
+        text-search model's view of each, when that's been looked up already."""
         idx, out = self.index(self._model_name()), []
         probe, more = self._cx_probe(slug), self._cx_more(slug)
-        D = self._cx_clip_vectors(self._cx_clip_name(), items) if more is not None else [None] * len(items)
+        D = [None] * len(items) if more is None else self._cx_clip_vectors(self._cx_clip_name(), items) if seen is None else [seen.get(tuple(x)) for x in items]
         for (key, t), d in zip(items, D):
             v = idx.vector_at(key, t)
             if v is not None and probe is not None:

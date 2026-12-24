@@ -35,12 +35,15 @@ you passed on for now (back of the line), and the last step for Undo.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import re
 import threading
 import time
 
 import numpy as np
 
+from .. import cores
 from .cxtraits import TraitsMixin
 from .cxworn import WornMixin
 
@@ -81,7 +84,8 @@ SCENES_PER_GROUP = 25      # Outfits, Bodies: they last, so scenes count there a
 SAMPLE_ALL = 160_000       # frames the groups are learned from when it's every scene; then every frame is read
 FITS = 0.8                 # a frame this much as like its group as the clearest ones are belongs in it; less, and it's just nearest
 CLEAREST, SHARPEN = 16, 3  # Positions, Outfits, Bodies: a group goes by what this many of its clearest scenes share, found again this many times
-AT_ONCE = 16_384           # frames read at a time
+AT_ONCE = 2048             # frames a worker reads at a time (whole scenes)
+SCENES_AT_ONCE = 32        # …or scenes, where it goes scene by scene
 WALL_FROM, WALL_TRIES = 600, 40    # the wall: one frame from each of this many scenes; each picture is the best of this many
 WAIT_FOR = ("ingest", "embed", "fix", "warmup", "sync", "backup", "restore")
 
@@ -168,9 +172,16 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         if bank.startswith("all"):
             return self._cg_run_mix(job, wait_on, bank)
 
+        took, now, self._cg_io = {}, ["", time.perf_counter()], []
+
         def stage(s):
             if job is not None:
                 job.progress = {"stage": s}
+            name = "waiting" if s.startswith("waiting for") else re.sub(r", \d+%$", "", s)
+            if name != now[0]:                         # how long each step takes: shown when it's done
+                t = time.perf_counter()
+                took[now[0]] = took.get(now[0], 0.0) + t - now[1]
+                now[:] = name, t
 
         def stopped():
             return job is not None and job.cancelled
@@ -291,14 +302,14 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         elif own:
             most = int(np.clip(len(everyone) // SCENES_PER_MORE[own], *OWN[own]))
             groups = [(m, {}) for m in self._cg_apart_groups(
-                X, which, min(most, len(X) // (FRAMES_PER_GROUP if own == "acts" else SCENES_PER_GROUP)), turn, OWN_SAME[own])]
+                X, which, min(most, len(X) // (FRAMES_PER_GROUP if own == "acts" else SCENES_PER_GROUP)), turn, OWN_SAME[own], self._train_lock)]
         elif love:
             groups = self._cg_love(X, which, sids, pool)
         elif moments:
             groups = self._cg_moments(X, which, kind)
         else:
             most = int(np.clip(len(everyone) // SCENES_PER_LOOK, *GROUPS))
-            groups = [(m, {}) for m in self._cg_apart_groups(X, which, min(most, len(X) // FRAMES_PER_GROUP), turn, LOOK_SAME)]
+            groups = [(m, {}) for m in self._cg_apart_groups(X, which, min(most, len(X) // FRAMES_PER_GROUP), turn, LOOK_SAME, self._train_lock)]
 
         if view is not None:
             groups = [(m, x) for m, x in groups if len(m)]
@@ -392,7 +403,9 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                 job.progress = {"stage": "grouping look-alikes", "done": g, "total": len(groups)}
         stage("checking them against your concepts")
         if like is None:
-            self._cg_covered(found, vr)
+            self._cg_covered(found, vr, stopped, stage)
+            if stopped():
+                return {"groups": 0}
         if like is not None:
             if not found:
                 raise RuntimeError("Peaks found too few scenes like that frame" + (" that you haven't marked yet" if skip else ""))
@@ -438,6 +451,10 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             mine = [g for g in state["groups"] if g.get("like") and not g.get("again")]      # batches you asked for stay first
             x = view[0] if view is not None else idx
             read = [x._key_rows.get(spans[w][2], (0, 0)) for w in everyone] if every else []
+            stage("")
+            io = np.array(self._cg_io or [(0.0, 1.0)]).sum(axis=0)
+            state["took"] = {"s": round(sum(took.values()), 1), "steps": {k: round(v, 1) for k, v in took.items() if k and v >= 0.1},
+                             "read": round(float(io[0] / max(io[1], 1e-9)), 2), "cores": cores.count()}      # read: this share of the reading steps was getting the frames
             state["read"] = {"frames": int(sum(b - a for a, b in read)), "scenes": sum(b > a for a, b in read)} if every else None
             state.update(groups=mine + fresh, turn=turn + 1, tally=tally if love or moments else None, mean=[round(float(x), 5) for x in mean], at=time.time(), last=None)
             self._cg_save(bank)
@@ -448,40 +465,64 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         return {str(x["scene_id"]): x for x in self._catalogue_all()
                 if bool(x.get("vr")) == vr and str(x["scene_id"]) in idx.sid_key}
 
+    def _cg_walk(self, x, scenes, spans, stopped, see):
+        """see(rows, frames, whose) over every frame `x` has of these scenes, whole scenes at a
+        time, spread over the cores and handed back in order: (what it gave, how many scenes so far)."""
+        def parts():
+            part, n = [], 0
+            for k, w in enumerate(scenes):
+                a, b = x._key_rows.get(spans[w][2], (0, 0))
+                if b > a:
+                    part.append((a, b, int(w)))
+                    n += b - a
+                if part and n >= AT_ONCE:
+                    yield part, k + 1
+                    part, n = [], 0
+            if part:
+                yield part, len(scenes)
+
+        def one(p):
+            part, done = p
+            t0 = time.perf_counter()
+            M = np.concatenate([x.rows(a, b) for a, b, _ in part])
+            t1 = time.perf_counter()
+            out = see(np.concatenate([np.arange(a, b) for a, b, _ in part]), M, np.concatenate([np.full(b - a, w) for a, b, w in part]))
+            self.__dict__.setdefault("_cg_io", []).append((t1 - t0, time.perf_counter() - t0))
+            return out, done
+        for got in cores.each(one, parts()):
+            if stopped():
+                return
+            yield got
+
     @staticmethod
-    def _cg_walk(x, scenes, spans, stopped):
-        """Every frame `x` has of these scenes, whole scenes at a time: (rows, frames, whose)."""
-        part, n = [], 0
-        for k, w in enumerate(scenes):
-            a, b = x._key_rows.get(spans[w][2], (0, 0))
-            if b > a:
-                part.append((a, b, int(w)))
-                n += b - a
-            if part and (n >= AT_ONCE or k == len(scenes) - 1):
-                if stopped():
-                    return
-                yield (np.concatenate([np.arange(a, b) for a, b, _ in part]),
-                       np.concatenate([x.rows(a, b) for a, b, _ in part]),
-                       np.concatenate([np.full(b - a, w) for a, b, w in part]), k + 1)
-                part, n = [], 0
-        if part:                                       # the last scenes had no frames
-            yield (np.concatenate([np.arange(a, b) for a, b, _ in part]), np.concatenate([x.rows(a, b) for a, b, _ in part]),
-                   np.concatenate([np.full(b - a, w) for a, b, w in part]), len(scenes))
+    def _cg_scenes(fn, n, stopped, stage=None):
+        """fn(k) for scene 0 to n - 1, spread over the cores: a list in order, or None if stopped."""
+        out = []
+        for part in cores.each(lambda s: [fn(k) for k in range(s.start, s.stop)], cores.split(n, SCENES_AT_ONCE)):
+            if stopped():
+                return None
+            out += part
+            if stage is not None:
+                stage(len(out) / n)
+        return out
 
     def _cg_every_frame(self, view, C, scenes, spans, stopped, stage, fit: float = 0.0):
         """Puts every frame with the group it's most like. For each group the best frame of
         each of its best scenes (their rows, whose, which group), and how many scenes have one.
         `fit`: only those at least this much as like it as its clearest dozen are."""
         x, see = view
-        kept, most = [], KEEP_FRAMES + ROUND_EDGE
-        for rows, M, w, done in self._cg_walk(x, scenes, spans, stopped):
-            sim = see(M, w) @ C.T
+        kept, most, T = [], KEEP_FRAMES + ROUND_EDGE, C.T
+
+        def best(rows, M, w):
+            sim = see(M, w) @ T
             g = sim.argmax(axis=1)
             s = sim[np.arange(len(g)), g]
             o = np.lexsort((-s, w, g))
             o = o[np.r_[True, (np.diff(g[o]) != 0) | (np.diff(w[o]) != 0)]]
             o = o[s[o] > 1e-6]                         # nothing of its own to go by
-            kept.append((rows[o], w[o], g[o], s[o]))
+            return rows[o], w[o], g[o], s[o]
+        for got, done in self._cg_walk(x, scenes, spans, stopped, best):
+            kept.append(got)
             stage(f"reading every frame, {100 * done // len(scenes)}%")
         if stopped():
             return None
@@ -508,10 +549,14 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         first, end = (np.searchsorted(lay["which"], scenes, side=s) for s in ("left", "right"))
         mean, undress = np.zeros((len(ok), sk.vecs.shape[1]), np.float32), np.zeros(sk.vecs.shape[1])
         plain = np.zeros_like(mean)
-        for w, a, b in zip(scenes, first, end):
+
+        def scene(k):
+            w, a, b = scenes[k], first[k], end[k]
             M = _unit(sk.vecs[a:b].astype(np.float32) if b > a else idx.rows(*spans[w][:2]) @ sk.proj)      # (else too short for the sketch)
-            mean[w], plain[w] = _room(M), M.mean(axis=0)
-            undress += M[:max(1, len(M) // 8)].mean(axis=0) - M[-max(1, len(M) * 2 // 5):].mean(axis=0)
+            return _room(M), M.mean(axis=0), M[:max(1, len(M) // 8)].mean(axis=0) - M[-max(1, len(M) * 2 // 5):].mean(axis=0)
+        for w, (room, avg, less) in zip(scenes, ConceptGroupsMixin._cg_scenes(scene, len(scenes), lambda: False)):
+            mean[w], plain[w] = room, avg
+            undress += less
         undress = _unit(undress.astype(np.float32))    # which way every scene goes as the clothes come off: not a position
 
         def off(R):
@@ -558,33 +603,38 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                     s["centre"] = [round(float(x), 5) for x in _unit(its.mean(axis=0))]
 
     @staticmethod
-    def _cg_apart_groups(X, which, k: int, seed: int, alike: float) -> list:
+    def _cg_apart_groups(X, which, k: int, seed: int, alike: float, alone=contextlib.nullcontext()) -> list:
         """Many small groups, each sharpened to what its clearest scenes share; ones that turn
-        out alike are one. Without that a high `k` mostly gives muddled groups."""
+        out alike are one. Without that a high `k` mostly gives muddled groups.
+        `alone`: held while a model is fitted, one at a time in all of Peaks."""
         from sklearn.cluster import MiniBatchKMeans
 
         k = max(3, k)
-        lab = MiniBatchKMeans(k, batch_size=4096, n_init=3, max_iter=60, random_state=seed).fit_predict(X)
+        with alone:
+            lab = MiniBatchKMeans(k, batch_size=4096, n_init=3, max_iter=60, random_state=seed).fit_predict(X)
         parts = sorted((m for g in range(k) if len(m := np.flatnonzero(lab == g))), key=len, reverse=True)
         C, mid = _unit(np.stack([X[m].mean(axis=0) for m in parts])), X.mean(axis=0)
         cut = np.flatnonzero(np.r_[True, np.diff(which) != 0])      # the frames are in scene order: where each scene starts
         end, n = np.r_[cut[1:], len(which)], min(CLEAREST, len(cut))
-        for _ in range(SHARPEN):
-            for i in range(0, len(C), 64):
-                sim = X @ C[i:i + 64].T
+
+        def sharper(C):
+            def some(part):
+                sim, out = X @ C[part].T, np.empty_like(C[part])
                 best = np.maximum.reduceat(sim, cut, axis=0)
                 for j in range(sim.shape[1]):
                     at = np.argpartition(-best[:, j], n - 1)[:n]    # the best frame of each of the n best scenes
-                    C[i + j] = _unit(X[[cut[a] + int(np.argmax(sim[cut[a]:end[a], j])) for a in at]].mean(axis=0))
+                    out[j] = _unit(X[[cut[a] + int(np.argmax(sim[cut[a]:end[a], j])) for a in at]].mean(axis=0))
+                return out
+            return some
+        for _ in range(SHARPEN):
+            C = np.concatenate(list(cores.each(sharper(C), cores.split(len(C), 16))))
         keep: list = []
         A = _unit(C - mid)
         for i in range(len(C)):
             if not keep or float((A[keep] @ A[i]).max()) < alike:
                 keep.append(i)
-        near, sure = np.empty(len(X), np.int64), np.empty(len(X), np.float32)
-        for i in range(0, len(X), AT_ONCE):
-            sim = X[i:i + AT_ONCE] @ C[keep].T
-            near[i:i + AT_ONCE], sure[i:i + AT_ONCE] = sim.argmax(axis=1), sim.max(axis=1)
+        K = C[keep].T
+        near, sure = (np.concatenate(z) for z in zip(*cores.each(lambda s: (lambda sim: (sim.argmax(axis=1), sim.max(axis=1)))(X[s] @ K), cores.split(len(X), AT_ONCE))))
         groups = [np.flatnonzero(near == g) for g in range(len(keep))]
         return [m[sure[m] >= np.median(sure[m])] for m in groups if len(m)]      # the clearer half stands for it
 
@@ -739,8 +789,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                 out.append((m, {"count": len(m), "of": len(fav), "clear": round(clear, 4), "disliked": disliked}))
         return out
 
-    @staticmethod
-    def _cg_love(X, which, sids, pool) -> list:
+    def _cg_love(self, X, which, sids, pool) -> list:
         """[(the frames of a pattern among your Légendaires, [its share of your Légendaires,
         its share of the rest])]: only patterns clearly more common in your Légendaires."""
         from sklearn.cluster import MiniBatchKMeans
@@ -760,7 +809,8 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             k = int(np.clip(len(mine) // FRAMES_PER_GROUP, 2, GROUPS[0] // 2))
             if len(mine) < k or not other.any():
                 continue
-            km = MiniBatchKMeans(k, batch_size=4096, n_init=3, max_iter=60, random_state=0).fit(X[mine])
+            with self._train_lock:
+                km = MiniBatchKMeans(k, batch_size=4096, n_init=3, max_iter=60, random_state=0).fit(X[mine])
             for g in range(k):
                 m = mine[km.labels_ == g]
                 if not len(m):
@@ -823,11 +873,26 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                     return f"mostly one {what}"
         return None
 
-    def _cg_covered(self, found: list[dict], vr: bool) -> None:
+    def _cg_covered(self, found: list[dict], vr: bool, stopped=lambda: False, stage=lambda s: None) -> None:
         taught = self.trained_concepts(vr=vr)
-        for f in found:
+        heads = [[(k, t) for k, t, _ in f["items"][:8]] for f in found]
+        seen: dict = {}
+        if any(self._cx_more(slug) is not None for slug, _ in taught):
+            # the text-search model's view of those pictures is in a file per scene, unless it's in memory:
+            # each file once, several at a time (one by one it's thousands of files, read again and again)
+            clip, by = self._cx_clip_name(), {}
+            for at in dict.fromkeys(x for h in heads for x in h):
+                by.setdefault(at[0], []).append(at)
+            for n, (at, got) in enumerate(cores.each(lambda at: (at, self._cx_clip_vectors(clip, at)), by.values())):
+                if stopped():
+                    return
+                seen.update(zip(at, got))
+                stage(f"checking them against your concepts, {100 * (n + 1) // len(by)}%")
+        for f, at in zip(found, heads):
+            if stopped():
+                return
             for slug, nm in taught:
-                p = self._cx_says(slug, [(k, t) for k, t, _ in f["items"][:8]])
+                p = self._cx_says(slug, at, seen)
                 if len(p) and float((p > 0.5).mean()) >= COVERED:
                     f["why"], f["covered"] = f"looks like “{nm}”, which you already have", True
                     f["names"] = [nm]
@@ -859,7 +924,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             return self._cg_mix(n, bank)
         with self._cg_lock():
             st = self._cg_state(bank)
-            out = {"at": st["at"], "left": len(st["groups"]), "group": None, "read": st.get("read"),
+            out = {"at": st["at"], "left": len(st["groups"]), "group": None, "read": st.get("read"), "took": st.get("took"),
                    "undo": (st["last"] or {}).get("label"),
                    "skipped": sum(self._cg_old_skip(s) for s in st["seen"]), "tally": None}
             if t := st.get("tally"):                   # with what you named or blacklisted since it looked
@@ -974,7 +1039,8 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                 setattr(job, k, {**v, "stage": f"{self.what}: {v['stage']}"} if k == "progress" else v)
 
         out, why = {"groups": 0, "frames": 0, "scenes": 0}, []
-        for b, what in zip(self._cg_mixed(bank), MIX.values()):
+        for k, (b, what) in enumerate(zip(self._cg_mixed(bank), MIX.values())):
+            what = f"{what} ({k + 1} of {len(MIX)})"
             if job is not None and job.cancelled:
                 break
             try:
@@ -1000,7 +1066,8 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                 out["group"]["kind"] = line[0].removesuffix("vr") or "look"
             last = all_[mix["was"]]["last"] if mix.get("was") in all_ else None
             read = max((st["read"] for st in all_.values() if st.get("read")), key=lambda r: r["frames"], default=None)
-            return {**out, "at": max((st["at"] for st in all_.values() if st["at"]), default=None), "read": read, "tally": None,
+            lists = [{"what": MIX[b.removesuffix("vr")], **st["took"]} for b, st in all_.items() if st.get("took")]
+            return {**out, "took": {"s": round(sum(x["s"] for x in lists), 1), "lists": lists} if lists else None, "at": max((st["at"] for st in all_.values() if st["at"]), default=None), "read": read, "tally": None,
                     "left": sum(len(st["groups"]) for st in all_.values()), "undo": (last or {}).get("label"),
                     "skipped": sum(self._cg_old_skip(s) for st in all_.values() for s in st["seen"])}
 

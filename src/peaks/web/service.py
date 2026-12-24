@@ -3147,11 +3147,10 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                          out: np.ndarray | None = None) -> np.ndarray:
         """Taste probability for every indexed row — or only the rows of `spans`
         (whole scenes: the new ones after an embed), written into `out` — in bounded
-        chunks spread over a few worker threads (numpy releases the GIL, so a library
-        pass isn't pinned to one core by single-threaded BLAS)."""
+        chunks spread over the cores (peaks.cores)."""
         import os
-        from concurrent.futures import ThreadPoolExecutor
 
+        from .. import cores
         from ..classifier import with_context
 
         w = int(getattr(clf, "context", 0) or 0)
@@ -3192,18 +3191,12 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 out[s:e] = p[o:o + (e - s)]
                 o += e - s
 
-        try:   # read-only scoring may use most cores (leave two for web requests)
+        try:   # (0: as many as the shared pool has)
             workers = int(os.environ.get("PEAKS_SCORE_THREADS", "0"))
         except ValueError:
             workers = 0
-        if workers <= 0:
-            workers = max(1, min(16, (os.cpu_count() or 1) - 2))
-        if workers == 1 or len(units) < 4:
-            for u in units:
-                score(u)
-        else:
-            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="peaks-score") as ex:
-                list(ex.map(score, units))
+        for _ in cores.each(score, units, most=1 if len(units) < 4 else max(0, workers)):
+            pass
         return out
 
     def _row_at(self, idx, key: str, t: float) -> int | None:

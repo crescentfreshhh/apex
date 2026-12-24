@@ -143,13 +143,13 @@ def test_every_frame_of_every_scene_and_every_moment_counts(lib, monkeypatch):
 
     def every(self, view, C, scenes, spans, *a, **k):
         x, see = view
-        seen["read"] = 0
+        seen["read"] = []
 
         def count(M, w):
-            seen["read"] += len(M)
+            seen["read"].append(len(M))                    # (from several threads)
             return see(M, w)
         out = kept(self, (x, count), C, scenes, spans, *a, **k)
-        seen["read_all"] = seen["read"]
+        seen["read_all"] = sum(seen["read"])
         return out
     monkeypatch.setattr(type(lib), "_cg_apart", staticmethod(look))
     monkeypatch.setattr(type(lib), "_cg_every_frame", every)
@@ -493,3 +493,21 @@ def test_no_list_of_words_is_left():
     assert not (src / "vocab.py").exists()
     for p in src.rglob("*.py"):
         assert "DEFAULT_VOCAB" not in p.read_text() and "vocab.txt" not in p.read_text(), p
+
+
+@pytest.mark.parametrize("src", ["acts", "wear", "", "body"])
+def test_the_same_batches_on_one_core_and_on_many_and_how_long_each_step_took(lib, monkeypatch, src):
+    bank, was = src + lib.side, None
+    for n in ("1", "4", "18"):
+        monkeypatch.setenv("PEAKS_CORES", n)
+        lib._cg_state(bank).update(groups=[], turn=0, later=[])
+        lib.run_concept_groups(bank=bank)
+        got = [{k: v for k, v in g.items() if k != "id"} for g in lib._cg_state(bank)["groups"]]
+        assert got and (was is None or got == was)
+        was = got
+    took = lib.concept_groups(bank=bank)["took"]
+    assert took["cores"] == 18 and 0 <= took["read"] <= 1 and took["steps"]
+    assert abs(sum(took["steps"].values()) - took["s"]) <= 0.1 * len(took["steps"]) + 0.5
+    if src == "acts":
+        both = lib.concept_groups(bank="all" + lib.side)["took"]
+        assert [x["what"] for x in both["lists"]] == ["positions"] and both["s"] == took["s"]

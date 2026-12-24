@@ -135,6 +135,34 @@ class EmbeddingCache:
             meta = json.loads(str(data["meta"]))
         return times, vecs, meta
 
+    def load_near(self, key: str, model_name: str, at) -> tuple[np.ndarray, np.ndarray]:
+        """(times, vectors) of the frame nearest each time in `at`, reading only those rows
+        of the file: a whole scene is a megabyte or so, one frame a couple of kilobytes."""
+        import zipfile
+
+        with open(self._file(key, model_name), "rb") as fh:
+            with zipfile.ZipFile(fh) as z:
+                with z.open("times.npy") as f:
+                    times = np.lib.format.read_array(f, allow_pickle=False)
+                part = z.getinfo("vecs.npy")
+            if not len(times):
+                return times, np.zeros((0, 0), np.float32)
+            rows = [int(np.argmin(np.abs(times - t))) for t in at]
+            if part.compress_type == zipfile.ZIP_STORED:
+                fh.seek(part.header_offset + 26)       # past the member's own header: its name and extra field
+                name, extra = (int.from_bytes(fh.read(2), "little") for _ in range(2))
+                fh.seek(name + extra, 1)
+                v = np.lib.format.read_magic(fh)
+                shape, fortran, dtype = (np.lib.format.read_array_header_1_0 if v == (1, 0) else np.lib.format.read_array_header_2_0)(fh)
+                if len(shape) == 2 and not fortran and not dtype.hasobject:
+                    start, width = fh.tell(), shape[1] * dtype.itemsize
+                    out = np.empty((len(rows), shape[1]), np.float32)
+                    for i, r in enumerate(rows):
+                        fh.seek(start + r * width)
+                        out[i] = np.frombuffer(fh.read(width), dtype)
+                    return times[rows], out
+        return times[rows], self.load(key, model_name)[1][rows]
+
     def peek_count(self, key: str, model_name: str) -> int:
         """Frame count for an entry without loading its (large) vectors — reads
         only the small `times` array. Lets the search index size its matrix up

@@ -35,9 +35,12 @@ class TraitsMixin:
         whose they are, whose scene each is, [(rows, {"c": centre})] a batch each), or None if stopped."""
         look, nth = np.zeros((len(scenes), idx.matrix.shape[1]), np.float32), np.full(len(spans), -1)
         nth[scenes] = np.arange(len(scenes))
-        for _, M, w, done in self._cg_walk(idx, scenes, spans, stopped):
+
+        def average(_, M, w):
             cut = np.flatnonzero(np.r_[True, np.diff(w) != 0])
-            look[nth[w[cut]]] = np.add.reduceat(_unit(M), cut, axis=0) / np.diff(np.r_[cut, len(w)])[:, None]
+            return w[cut], np.add.reduceat(_unit(M), cut, axis=0) / np.diff(np.r_[cut, len(w)])[:, None]
+        for (w, avg), done in self._cg_walk(idx, scenes, spans, stopped, average):
+            look[nth[w]] = avg
             stage(f"reading every frame, {80 * done // len(scenes)}%")
         if stopped():
             return None
@@ -54,22 +57,23 @@ class TraitsMixin:
         if len(some) < PEOPLE:
             raise RuntimeError(f"this needs at least {PEOPLE} performers with two scenes or more, named in Stash, and there are {len(some)}")
         R = (look - her[p])[n[p] >= 2]
-        e, U = np.linalg.eigh((R.T @ R / max(1, len(R) - len(some))).astype(np.float64))
+        with self._train_lock:
+            e, U = np.linalg.eigh((R.T @ R / max(1, len(R) - len(some))).astype(np.float64))
         even = ((U * (e + 0.05 * e.mean() + 1e-12) ** -0.5) @ U.T).astype(np.float32)
         her, sure = her @ even, (n / (n + 1.0)).astype(np.float32)       # one scene of hers says less about her than ten
         mid = her[some].mean(axis=0)
         X = _unit((her - mid)[p] + 0.25 * (look - look.mean(axis=0)) @ even / np.sqrt(n[p])[:, None]) * sure[p][:, None]
-        groups = self._cg_alike((her - mid)[some] * np.sqrt(sure[some])[:, None], X)
-        at = np.empty(len(scenes), np.int64)
-        for k, w in enumerate(scenes):
-            if k % 256 == 0:
-                if stopped():
-                    return None
-                stage(f"reading every frame, {80 + 20 * k // len(scenes)}%")
-            a, b, _ = spans[w]
+        with self._train_lock:
+            groups = self._cg_alike((her - mid)[some] * np.sqrt(sure[some])[:, None], X)
+
+        def clearest(k):
+            a, b, _ = spans[scenes[k]]
             r = np.unique(np.linspace(a, b - 1, min(SEEN, b - a)).round().astype(np.int64))
-            at[k] = r[int(((_unit(idx.take(r)) - usual) @ even @ X[k]).argmax())]
-        return X, at, scenes, p, groups
+            return r[int(((_unit(idx.take(r)) - usual) @ even @ X[k]).argmax())]
+        at = self._cg_scenes(clearest, len(scenes), stopped, lambda f: stage(f"reading every frame, {80 + int(20 * f)}%"))
+        if at is None:
+            return None
+        return X, np.array(at, np.int64), scenes, p, groups
 
     @staticmethod
     def _cg_alike(H, X) -> list:
