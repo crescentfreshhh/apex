@@ -8664,6 +8664,9 @@ function renderReview() {
   rvNavButtons();
   $("#rv-sub").textContent = [r.vr ? "VR · showing the left eye" : "", r.performers.slice(0, 3).join(", "), r.studio, r.date]
     .filter(Boolean).join(" · ");
+  const fq = r.quality || {};
+  $("#rv-title").title = r.title || "";
+  $("#rv-file").textContent = [fq.w ? `${fq.w}×${fq.h}` : fq.res, fq.mbps ? `${fq.mbps} Mbps` : "", r.size ? fmtBytes(+r.size) : ""].filter(Boolean).join(" · ");
   const rvBox = $(".rv-player"); if (rvBox) rvBox.dataset.vr = r.vr ? "1" : "0";   // one eye (vreye.js), no re-encode
   // a list's scenes: the ones here plus the ones the server still has past them
   const total = rv.source === "catalogue" ? rv.items.length + Math.max(0, (cat.total || 0) - catNextOffset()) : rv.items.length;
@@ -8758,7 +8761,20 @@ function renderReview() {
       <div class="pic"><img data-lsrc="/api/scene/${encodeURIComponent(x.scene_id)}/cover" onerror="this.style.opacity=.1" /></div>
       <div><b>${esc(x.title || "…")}</b><span class="muted">${esc((x.performers || []).slice(0, 2).join(", "))}${x.pred ? " · " + esc(W.confidence(x.pred.conf).toLowerCase()) + " " + esc(className(x.pred.tier)) : ""}</span></div></div>`).join("")
     || '<span class="faint">Last one in this list.</span>';
+  rvFit();
 }
+// the video takes the room that's left once everything down to the grade buttons is on screen
+function rvFit() {
+  const box = $("#rv"), pl = $("#rv .rv-player"), gr = $("#rv-grades"); if (!box || !pl || document.fullscreenElement) return;
+  if ($("#review").classList.contains("hl") || innerWidth <= 640) { box.style.removeProperty("--rvh"); return; }
+  if (!gr.offsetHeight) return;                          // not on screen: it's measured when it is
+  const sc = cxScroller(), v = sc.getBoundingClientRect(), p = pl.getBoundingClientRect();
+  const top = p.top - v.top + sc.scrollTop, below = gr.getBoundingClientRect().bottom - p.bottom;
+  const h = Math.max(200, Math.floor(sc.clientHeight - top - below - 14)) + "px";
+  if (box.style.getPropertyValue("--rvh") !== h) box.style.setProperty("--rvh", h);
+}
+if (window.ResizeObserver) { const ro = new ResizeObserver(() => requestAnimationFrame(rvFit)); for (const s of [".main", "#rv .head", "#rv-cxl", "#rv-settle", "#rv-grades"]) { const el = $(s); if (el) ro.observe(el); } }
+document.addEventListener("fullscreenchange", () => requestAnimationFrame(rvFit));
 // a suggestion to answer: the scene has one, or you're working an answerable list
 function rvKeepable(r) {
   return !!r && r.tier !== "unreviewed" && r.tier !== "anomaly"
@@ -9679,6 +9695,7 @@ function setTheater(on) {
   $("#review")?.classList.toggle("theater", on);
   $("#rv-theater")?.classList.toggle("on", on);
   try { localStorage.setItem("peaks_theater", on ? "1" : "0"); } catch { /* ignore */ }
+  rvFit();
 }
 function rvFullscreen() {
   if (hlFullscreen()) return;

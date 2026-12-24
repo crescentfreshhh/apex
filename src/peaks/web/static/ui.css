@@ -400,7 +400,8 @@ input[type=checkbox] { accent-color: var(--accent); }
 
 /* Review queue — theater mode: the biggest 16:9 player that fits, panels below */
 #review.view.theater { max-width: none; }
-.rv.theater { grid-template-columns: minmax(0, 1fr); --tw: min(100%, calc((100vh - 290px - var(--cxl, 0px)) * 16 / 9)); }
+.rv.theater { grid-template-columns: minmax(0, 1fr); --tw: min(100%, calc(var(--rvh, calc(100vh - 290px - var(--cxl, 0px))) * 16 / 9)); }
+@media (min-width: 641px) { #review:not(.hl) .rv:not(.theater) .rv-player:not(:fullscreen) { width: 100%; max-height: var(--rvh, none); } }
 .rv.theater .rv-main > * { width: var(--tw); margin-left: auto; margin-right: auto; }
 .rv.theater .rv-side { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.6fr);
   width: var(--tw); margin: 4px auto 0; align-items: start; }
@@ -2098,3 +2099,13 @@ body.cxl-on .cxl { display: block; position: relative; height: 90px; padding-top
   .cxm { width: 640px; padding: 20px; font-size: 18px; } .cxm-cap { font-size: 16px; } .cxm .btn, .cxm input { font-size: 17px; height: 42px; } .cxm-ans .btn { height: 54px; } .cxm-pic button { width: 56px; height: 72px; }
 }
 .cg-share { color: var(--fg); }
+
+/* Review's top line: the title, and under it the file and who's in it; Highlights keeps its own */
+.rv-ht, .rv-hs { display: contents; } #rv-file { color: var(--fg); font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; } #rv-file:empty, #review.hl #rv-file { display: none; }
+@media (min-width: 1101px) {
+  #review:not(.hl) .rv-main > .head { flex-wrap: nowrap; } #review:not(.hl) .rv-main > .head > :not(.rv-ht) { flex: none; white-space: nowrap; }
+  #review:not(.hl) .rv-ht { display: block; flex: 1 1 0; min-width: 0; } #review:not(.hl) .rv-hs { display: flex; gap: 14px; align-items: baseline; margin-top: 2px; }
+  #review:not(.hl) .rv-ht h1, #review:not(.hl) #rv-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #review:not(.hl) .rv-ht h1 { font-size: 22px; line-height: 1.25; }
+  .rv.theater .rv-main > .head, .rv.theater .rv-main > .rv-grades, .rv.theater .rv-main > .rv-settle { width: max(var(--tw), min(100%, 1240px)); }
+}
+@media (min-width: 2400px) { #review:not(.hl) .rv-ht h1 { font-size: 28px; } #review:not(.hl) #rv-file, #review:not(.hl) #rv-sub { font-size: 15px; } }
