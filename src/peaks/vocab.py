@@ -121,5 +121,8 @@ def _between(first: str, last: str) -> list[str]:
 # What Discover's Outfits and Bodies go by, and what neither of them should (peaks.web.cxgroups).
 WEAR = _between("wearing lingerie", "a black bikini") + ["wearing glasses", "wearing a hat", "wearing gloves", "a necklace", "large hoop earrings"]
 BODY = _between("a slim woman", "enhanced fake breasts") + _between("a small butt", "a bubble butt") + _between("fair pale skin", "dark skin")
+# Body attributes: one batch each
+TRAITS = (BODY + ["perky breasts", "saggy breasts", "puffy nipples", "pierced nipples"] + _between("ebony skin", "a white woman") + ["freckles"]
+          + _between("a blonde woman", "short hair") + ["curly hair", "straight hair"] + _between("a person with tattoos", "a trimmed bush") + ["a mature woman"])
 AROUND = (_between("a close-up shot", "a plain backdrop") + _between("standing", "stretching") + _between("the missionary position", "pinned against a wall")
           + _between("dim mood lighting", "black and white"))

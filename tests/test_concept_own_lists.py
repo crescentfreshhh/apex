@@ -47,8 +47,11 @@ def lib(request, tmp_path, monkeypatch):
     s.pos = np.stack([np.repeat(r.choice(POS, 4, replace=False), F // 4) for _ in sc])           # which position, when
     s.worn, s.build = np.arange(len(sc)) // 3 % len(WORN), np.arange(len(sc)) % 3
     s.room = r.integers(24, size=len(sc))
-    main = np.concatenate([2.5 * rooms[s.room[i]] + g() + 0.7 * pos[s.pos[i]] + 0.4 * g(F) for i in range(len(sc))])
+    shape = _unit(np.random.default_rng(8).standard_normal((3, D)))
+    main = np.concatenate([2.5 * rooms[s.room[i]] + g() + 0.7 * shape[s.build[i]] + 0.7 * pos[s.pos[i]] + 0.4 * g(F) for i in range(len(sc))])
     words = {w: v for w, v in zip([*vocab.WEAR, *vocab.BODY, *vocab.AROUND], g(len(vocab.WEAR) + len(vocab.BODY) + len(vocab.AROUND)))}
+    more = [w for w in vocab.TRAITS if w not in words]
+    words.update(zip(more, _unit(np.random.default_rng(9).standard_normal((len(more), D)))))
     seen = np.concatenate([1.5 * rooms[s.room[i]] + g() + 0.7 * words[WORN[s.worn[i]]] * (np.arange(F) < 16)[:, None] + 0.7 * words[BUILDS[s.build[i]]] + 0.4 * g(F) for i in range(len(sc))])
 
     def index(name, m, late):
@@ -111,10 +114,12 @@ def test_named_and_blacklisted_stay_gone_here_and_undo_brings_them_back(lib, src
     assert lib.concept_groups(bank=bank)["group"]["id"] == b["id"]
     lib.concept_group_blacklist(b["id"], bank=bank)
     lib.run_concept_groups(bank=bank)
+    if src == "body":                                  # that trait is gone; others the same people have aren't
+        left = {n for g in lib._cg_state(bank)["groups"] for n in g["names"]}
+        assert left and not left & {*a["names"], *b["names"]}
+        return
     gone, after = {of(lib, a["items"][3]), of(lib, b["items"][3])}, clear(lib, bank, of)
-    assert sum(x in gone for x in after) <= sum(x in gone for x in before) / 2          # a build has many shades: some may be left
-    if src != "body":
-        assert not gone & set(after)
+    assert before and not gone & set(after)
 
 
 @pytest.mark.parametrize("src", list(TRUTH))
@@ -249,7 +254,7 @@ def test_a_big_library_gets_more_than_a_hundred_positions_rare_ones_too():
     assert len(rare) >= 20
 
     def found(k):
-        groups = G.ConceptGroupsMixin._cg_apart_groups(X, which, k, 0, G.OWN_SAME["acts"], True)
+        groups = G.ConceptGroupsMixin._cg_apart_groups(X, which, k, 0, G.OWN_SAME["acts"])
         n = [np.bincount(what[m], minlength=many) for m in groups]
         return {int(b.argmax()) for b in n if b.max() >= 0.8 * b.sum()}, len(groups)
 
@@ -257,7 +262,7 @@ def test_a_big_library_gets_more_than_a_hundred_positions_rare_ones_too():
     lots, n = found(int(np.clip(10_000 // G.SCENES_PER_MORE["acts"], *G.OWN["acts"])))
     assert len(few) < 100 < 125 <= len(lots) and n <= 1.5 * many
     assert len(lots & set(rare)) >= 0.8 * len(rare)
-    assert {k: int(np.clip(500 // G.SCENES_PER_MORE[k], *G.OWN[k])) for k in G.OWN} == {"acts": 100, "wear": 100, "body": 30}
+    assert {k: int(np.clip(500 // G.SCENES_PER_MORE[k], *G.OWN[k])) for k in ("acts", "wear")} == {"acts": 100, "wear": 100}
 
 
 @pytest.mark.parametrize("src", list(TRUTH))
@@ -266,3 +271,66 @@ def test_it_says_how_many_moments_it_read(lib, src):
     assert lib.concept_groups(bank=bank)["read"] is None
     lib.run_concept_groups(bank=bank)
     assert lib.concept_groups(bank=bank)["read"] == {"frames": N * F, "scenes": N}            # this side only
+
+
+def test_each_attribute_is_a_batch_with_its_name_and_a_scene_can_be_in_several(lib):
+    bank = "body" + lib.side
+    lib.run_concept_groups(bank=bank)
+    groups = lib._cg_state(bank)["groups"]
+    by = {n: g for g in groups for n in g["names"]}
+    for j, w in enumerate(("slim woman", "curvy woman", "muscular woman")):
+        assert np.mean([lib.build[int(x[2])] == j for x in by[w]["items"][:24]]) >= 0.9
+        assert np.mean([lib.build[int(x[2])] == j for x in by[w]["far"]]) == 0, (w, by[w]["names"], [int(lib.build[int(x[2])]) for x in by[w]["far"]])
+        whose = [int(x[2]) for x in by[w]["items"]]
+        assert max(np.bincount([100 * (i % 3) + i // 3 % 41 for i in whose])) <= 2       # two scenes of hers at most
+    assert len(groups) > 30
+    assert len({x[2] for g in groups for x in g["items"]}) < sum(len(g["items"]) for g in groups)
+
+
+def test_what_stash_says_counts_for_more_than_the_pictures(lib, monkeypatch):
+    bank = "body" + lib.side
+    tall = [f"p{100 * (i % 3) + i // 3}" for i in range(0, 100, 3)]
+    looks = [{"id": f"p{100 * b + k}", "height_cm": 180 if f"p{100 * b + k}" in tall else 160} for b in range(3) for k in range(41)]
+    stash = lib._meta_client()
+    monkeypatch.setattr(type(stash), "performer_looks", lambda self: looks, raising=False)
+    lib.run_concept_groups(bank=bank)
+    g = next(g for g in lib._cg_state(bank)["groups"] if "tall woman" in g["names"])
+    shown = [f"p{100 * (int(x[2]) % 3) + int(x[2]) // 3 % 41}" for x in g["items"][:24]]
+    assert set(shown) <= set(tall)
+
+    def away(self):
+        raise RuntimeError("Stash is away")
+    monkeypatch.setattr(type(stash), "performer_looks", away, raising=False)
+    lib.run_concept_groups(bank=bank)                  # the pictures alone, then
+    assert len(lib._cg_state(bank)["groups"]) > 30
+
+
+def test_reading_stashs_facts():
+    from peaks import vocab
+    from peaks.web.cxtraits import plain, said
+
+    x = said({"height_cm": 175, "weight": 55, "measurements": "34DD-24-36", "fake_tits": "Augmented", "hair_color": "Multicolored",
+              "tattoos": "None", "piercings": "Navel", "ethnicity": "Caucasian"})
+    assert x["a tall woman"] and x["large breasts"] and x["enhanced fake breasts"] and x["a white woman"] and x["a belly button piercing"]
+    assert not any(x[w] for w in ("small breasts", "natural breasts", "an asian woman", "a person with tattoos", "a fat woman"))
+    assert "a woman with red hair" not in x and "pierced nipples" not in x                   # nothing said: nothing known
+    assert said({}) == {} and said({"measurements": "?", "height_cm": None, "fake_tits": "", "tattoos": ""}) == {}
+    assert said({"hair_color": "Red"})["a woman with red hair"] and said({"fake_tits": "Natural"})["natural breasts"]
+    assert {w for k in (x, said({"hair_color": "blond brunette brown black pink auburn"})) for w in k} <= set(vocab.TRAITS)
+    assert plain("a person with tattoos") == "tattoos" and plain("a blonde woman") == "blonde woman"
+
+
+def test_attributes_come_from_every_scene_even_those_without_words(lib):
+    bank = "body" + lib.side
+    words = lib._index["c"]
+    without = {str(i) for i in range(N) if i // 3 % 4 == 0}        # the text-search model never looked at these
+    for s in without:
+        del words._key_rows[f"k{s}"]
+    lib.run_concept_groups(bank=bank)
+    assert lib.concept_groups(bank=bank)["read"]["scenes"] == N
+    by = {n: g for g in lib._cg_state(bank)["groups"] for n in g["names"]}
+    for j, w in enumerate(("slim woman", "curvy woman", "muscular woman")):
+        items = by[w]["items"]
+        assert np.mean([lib.build[int(x[2])] == j for x in items]) >= 0.9
+        assert sum(x[2] in without for x in items) >= 0.1 * len(items)
+        assert all(0 <= x[1] <= 2 * F for x in items)
