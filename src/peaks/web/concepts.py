@@ -99,7 +99,7 @@ def whats_next(pos: int, neg: int, score: float | None, checks: int = 0) -> str:
         return " and ".join(more) + " and it can start learning"
     if score is None:
         k = max(1, SCORE_FROM - checks)
-        return f"{k} more check{'s' if k > 1 else ''} to get a score. Every set has a few"
+        return f"{k} more check{'s' if k > 1 else ''} to get a score, or sooner once you've answered most of its surest scenes"
     if score >= GOAL:
         return "taught well. More marks still help"
     return "keep going, some of its surest are still wrong"
@@ -362,7 +362,7 @@ class ConceptsMixin:
         trained = bool(rep.get("trained"))
         same = v.get("checks_model") == self._cx_eyes_model(rep)
         n = sum("rank" in c for c in v.get("checks") or []) if same else 0        # (older checks didn't say how sure it was)
-        got = v.get("score") if same and trained and n >= SCORE_FROM else None
+        got = v.get("score") if same and trained else None
         score = got["right"] if got else None
         return {"accuracy": score, "scenes": got["scenes"] if got else None,
                 "checks": min(n, SCORE_FROM) if score is None else n, "checks_need": SCORE_FROM,
@@ -406,11 +406,11 @@ class ConceptsMixin:
             elif now is None or not now["due"]:
                 return
             score = v.get("score") if same else None
-            if now is not None and (changed or now["due"]) and len(ch) >= SCORE_FROM:
+            if now is not None and (changed or now["due"]):      # `trusted` says if that's enough: checks, or your marks on nearly all of them
                 got = trusted(now["order"], self._cx_known(slug, now), [(c["rank"], c["yes"]) for c in ch])
-                score = {"right": round(got[0], 3), "scenes": got[1]} if got else score
+                score = {"right": round(got[0], 3), "scenes": got[1]} if got else None if label is None and len(ch) < SCORE_FROM else score
                 now["due"] = False
-            v["checks"], v["checks_model"], v["score"] = ch[-KEEP_CHECKS:], model, score if len(ch) >= SCORE_FROM else None
+            v["checks"], v["checks_model"], v["score"] = ch[-KEEP_CHECKS:], model, score
             self._cx_save_reg(reg)
 
     def _cx_known(self, slug: str, now: dict) -> dict:
@@ -662,12 +662,13 @@ class ConceptsMixin:
                "scene": {idx.keys[i]: s for s, i in best.items()}}
         known = self._cx_known(slug, now)
         done = self._cx_store().labeled_ids(slug)
-        pool = [n for n, s in enumerate(order) if s not in known and s not in skip
+        pool = [n for n, s in enumerate(order) if s not in known
                 and (idx.keys[best[s]], round(now["order_t"][s], 2)) not in done]
         if draw is None:
             pool = [pool[i] for i in rng.permutation(len(pool))]
         else:                                          # as random, but each scene's place in it stays if the others change
             pool.sort(key=lambda n: zlib.crc32(f"{draw}:{order[n]}".encode()))
+        pool.sort(key=lambda n: order[n] in skip)      # shown this sitting, and still not settled: only when there's nothing else
         out = {best[order[n]]: int(n) for n in pool[:k + 2 * ahead]}      # two spare: your next answers may rule one out
         if ahead:                                      # nothing's been asked yet
             return out

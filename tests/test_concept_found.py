@@ -125,3 +125,61 @@ def test_find_says_which_concept_a_yes_or_no_teaches(known):
         assert c.post(f"/api/concepts/{x['cx']}/label", json={"key": x["key"], "t": x["time"], "scene_id": k, "label": lab}).status_code == 200
     got = ask()
     assert set(got) == {"f3"} and got["f3"]["said"] == 1                                               # the no is gone
+
+
+def _few_sure(s, p, at, monkeypatch, n=22):
+    """Only `n` scenes it's sure of, every one of them right."""
+    for i in range(n):
+        p[at(f"f{i}").start + 7] = 0.95 - i * 0.01
+    monkeypatch.setattr(type(s), "_cx_final", lambda self, slug: True)
+    monkeypatch.setattr(type(s), "_cx_eyes_model", lambda self, rep: "m")
+    monkeypatch.setattr(type(s), "concept_train", lambda self, slug: None)
+    reg = s._cx_reg()
+    reg["look"]["report"] = {"trained": True}
+    s._cx_save_reg(reg)
+    say = lambda x: s.concept_label("look", x["key"], x["t"], int(x["guess"] > 0.5), scene_id=x["scene_id"], rank=x["rank"])  # noqa: E731
+    return say, lambda: next(c for c in s.concepts() if c["slug"] == "look")
+
+
+def test_a_score_comes_when_the_checks_run_out(known, monkeypatch):
+    s, p, at = known
+    say, card = _few_sure(s, p, at, monkeypatch)
+    checks = []
+    for k in range(6):                                                    # teaching takes its surest scenes too: too few are left to check
+        fr = s.concept_candidates("look", 12, draw=k)
+        checks.append(sum(x["check"] for x in fr))
+        for x in fr:
+            say(x)
+    c = card()
+    assert sum(checks) < 12 and checks[-1] == 0
+    assert c["accuracy"] >= 0.85 and c["scenes"] >= 20 and c["reliability"] == "taught well"
+
+
+def test_answers_given_in_find_make_a_score_too(known, monkeypatch):
+    s, p, at = known
+    say, card = _few_sure(s, p, at, monkeypatch)
+    for h in s.concept_found("look", per_scene=1)[0]:
+        s.concept_label("look", h.key, h.time, 1, scene_id=h.scene_id)
+    assert card()["accuracy"] is None
+    say(s.concept_candidates("look", 12, draw=1)[0])                      # the next answer while teaching
+    assert card()["accuracy"] >= 0.85 and card()["checks"] == 0
+
+
+def test_too_little_to_go_on_is_no_score(known, monkeypatch):
+    s, p, at = known
+    say, card = _few_sure(s, p, at, monkeypatch, n=N)
+    for x in s.concept_candidates("look", 12, draw=1):
+        say(x)
+    assert card()["accuracy"] is None and card()["checks"] == 4
+
+
+def test_a_scene_shown_but_not_settled_can_be_checked_when_nothing_else_is_left(known, monkeypatch):
+    s, p, at = known
+    _few_sure(s, p, at, monkeypatch, n=20)
+    idx = s.index()
+    draw = lambda skip, k: [idx.scene_ids[i] for i in s._cx_checks("look", idx, p, k, skip, None, draw=3)]  # noqa: E731
+    first = {f"f{i}" for i in range(17)}
+    got = draw(first, 5)
+    assert set(got[:3]) == {"f17", "f18", "f19"} and len(got) == 5
+    s.concept_label("look", idx.sid_key["f0"], 14.0, 1, scene_id="f0")
+    assert "f0" not in draw(first, 20) and len(draw(first, 20)) == 19

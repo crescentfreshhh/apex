@@ -314,10 +314,10 @@ def test_the_score_moves_once_a_set(svc, words):
         out = _answer(svc, slug, fr, yes)
         said.append([o["accuracy"] for o in out])
         assert out[-1]["checks"] == 3 * k
-    assert all(x is None for s in said[:3] for x in s)                # 9 checks: too few
+    assert all(x is None for x in said[0])                            # 3 checks, and few of its surest scenes answered: too little
     last = [x for x in said[3]]
     assert last[-1] >= 0.85 and out[-1]["scenes"] >= 20 and out[-1]["reliability"] == "taught well"
-    assert len(set(last)) == 2                                        # nothing, then the score: when the last check was answered
+    assert all(len(set(s)) <= 2 for s in said)                        # it moves once: when the last check was answered
     c = next(x for x in svc.concepts() if x["slug"] == slug)
     assert (c["accuracy"], c["scenes"]) == (out[-1]["accuracy"], out[-1]["scenes"])
     x = min(ch, key=lambda x: x["rank"])
@@ -327,7 +327,8 @@ def test_the_score_moves_once_a_set(svc, words):
     if x["rank"] < min(c["scenes"], changed["scenes"]):              # (further down than the score goes, it says nothing about it)
         assert changed["accuracy"] < c["accuracy"]
     o = svc.concept_label(slug, x["key"], x["t"], None, scene_id=x["scene_id"], rank=x["rank"])
-    assert o["accuracy"] is None and o["checks"] == 11                # taken back
+    assert (o["accuracy"] is None or o["accuracy"] >= 0.85) and o["checks"] <= 12      # taken back: what's left decides
+    assert len(svc._cx_reg()[slug]["checks"]) == 11
     before = svc._cx_reg_path().read_bytes()
     svc.concepts()
     svc.concept_candidates(slug, 9)

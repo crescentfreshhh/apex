@@ -202,6 +202,7 @@ def test_it_says_what_it_still_needs():
     assert nx(3, 1, None) == "2 more No marks and it can start learning"
     assert nx(2, 0, None) == "1 more Yes mark and 3 more No marks and it can start learning"
     assert nx(5, 5, None, 5).startswith("7 more checks to get a score")
+    assert "or sooner" in nx(5, 5, None, 11) and nx(5, 5, None, 11).startswith("1 more check to")
     assert nx(20, 9, 0.78, 14) == "keep going, some of its surest are still wrong"
     assert nx(20, 9, 0.85, 14) == "taught well. More marks still help"
     assert reliability(0.85, True) == "taught well" and reliability(0.5, True, "taught well") == "needs more examples"
