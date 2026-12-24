@@ -26,10 +26,10 @@ JOB_LABELS = {"embed": "Embedding", "ingest": "Ingest", "score": "Writing marker
               "library": "Updating Stash", "dupes": "Finding duplicates", "train": "Training taste",
               "taste-measure": "Measuring taste", "warmup": "Starting up", "backup": "Backing up",
               "restore": "Restoring", "perf-photos": "Performer photos", "hear": "Hearing", "motion": "Motion",
-              "zoom": "Moment zoom", "pickmarkers": "Pick markers", "lab": "Model trial", "faces": "Faces", "discover": "Discover", "cxgroups": "Finding patterns", "perf-grab": "Her 4K scenes", "picture": "Picture quality",
+              "zoom": "Moment zoom", "pickmarkers": "Pick markers", "lab": "Model trial", "faces": "Faces", "posetest": "Pose test", "discover": "Discover", "cxgroups": "Finding patterns", "perf-grab": "Her 4K scenes", "picture": "Picture quality",
               "picture-dupes": "Picture: duplicates", "upgrades": "Upgrades search", "seedbox": "Seedbox"}
 JOB_FAMILY = {"pickmarkers": "stash", "ingest": "ingest", "embed": "embed", "fix": "embed", "warmup": "embed", "hear": "hear",
-              "motion": "motion", "zoom": "zoom", "faces": "picture", "discover": "upgrades", "cxgroups": "taste", "perf-grab": "upgrades", "lab": "zoom", "library": "stash", "dupes": "stash",
+              "motion": "motion", "zoom": "zoom", "faces": "picture", "discover": "upgrades", "cxgroups": "taste", "perf-grab": "upgrades", "lab": "zoom", "posetest": "zoom", "library": "stash", "dupes": "stash",
               "score": "stash", "sync": "sync", "backup": "sync", "restore": "sync", "train": "taste",
               "taste-measure": "taste", "playlist": "taste", "reel": "taste", "picture": "picture",
               "picture-dupes": "picture", "perf-photos": "picture", "upgrades": "upgrades", "seedbox": "upgrades"}
@@ -1121,7 +1121,7 @@ def create_app(cfg=None):
     def _no_switch_while_running():
         """A model switch mid-trial / mid-zoom / mid-senses would mix two models'
         vectors under one name: finish or stop those first."""
-        busy = [k for k in ("lab", "zoom", "hear", "motion", "embed", "fix") if jobs.running(k)]
+        busy = [k for k in ("lab", "posetest", "zoom", "hear", "motion", "embed", "fix") if jobs.running(k)]
         if busy:
             raise HTTPException(409, f"{JOB_LABELS.get(busy[0], busy[0])} is running — "
                                      "let it finish (or stop it) before switching models")
@@ -2916,6 +2916,43 @@ def create_app(cfg=None):
             raise HTTPException(409, "another trial is already waiting its turn — cancel it first")
         return _bg_run("lab", lambda job: service.run_lab(cand, job=job), args={"cand": cand})
 
+    # --- the pose test: one run, one answer (peaks.web.posetrial) ----------------------
+
+    @app.get("/api/pose-test")
+    def pose_test():
+        j, waits = jobs.running("posetest"), jobs.paused_snapshot().get("posetest")
+        return {**service.pose_trial(), "running": j.as_dict() if j is not None else None,
+                "waiting": {"after": waits.get("for")} if waits and j is None else None}
+
+    @app.post("/api/pose-test/run")
+    def pose_test_run():
+        if service.pose_trial()["batches"] is not None:
+            raise HTTPException(409, "the pose test is done — delete its data to run it again")
+        return _bg_run("posetest", service.run_pose_trial)
+
+    @app.post("/api/pose-test/mark")
+    def pose_test_mark(body: dict = Body(...)):
+        try:
+            return service.pose_trial_mark(str(body.get("id")), body.get("ok"))
+        except KeyError:
+            raise HTTPException(404, "that batch is gone — reload the page")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post("/api/pose-test/show")
+    def pose_test_show():
+        try:
+            return service.pose_trial_show()
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
+
+    @app.delete("/api/pose-test")
+    def pose_test_delete():
+        if jobs.running("posetest"):
+            raise HTTPException(409, "the pose test is running — stop it first")
+        jobs.pause_pop("posetest")
+        return service.pose_trial_delete()
+
     @app.post("/api/lab/{cand}/switch")
     def lab_switch(cand: str):
         _no_switch_while_running()
@@ -4124,8 +4161,8 @@ def _scheduled_embeds(service: Service, jobs: JobManager, state: dict, secs: flo
 # between scenes and resumes from its cache), and is started again once the library
 # work is done.
 ASKED = {"manual": True}    # a job you started yourself: "Pause jobs" leaves it alone
-PAUSABLE = ("lab", "hear", "motion", "zoom", "picture", "faces")
-GPU_JOBS = ("embed", "ingest", "fix", "lab", "hear", "motion", "zoom", "faces")
+PAUSABLE = ("lab", "posetest", "hear", "motion", "zoom", "picture", "faces")
+GPU_JOBS = ("embed", "ingest", "fix", "lab", "posetest", "hear", "motion", "zoom", "faces")
 LIBRARY_WORK = ("ingest", "embed", "fix", "warmup", "sync", "backup", "restore")
 WAY_WAIT_S = 180.0
 ALL_SCENES = 1_000_000      # "Run all": more than any library has          # how long heavy work waits for paused jobs to actually stop
@@ -4176,11 +4213,11 @@ def _others(kind: str) -> tuple[str, ...]:
 
 
 _BG_TARGETS = {"hear": lambda s: s.run_hear, "motion": lambda s: s.run_motion,
-               "zoom": lambda s: s.run_zoom, "picture": lambda s: s.run_picture, "faces": lambda s: s.run_faces}
+               "zoom": lambda s: s.run_zoom, "picture": lambda s: s.run_picture, "faces": lambda s: s.run_faces, "posetest": lambda s: s.run_pose_trial}
 
 
 # background work shares one lane — never two at once; what waits goes in this order
-RESUME_ORDER = ("lab", "zoom", "hear", "motion", "faces", "picture")
+RESUME_ORDER = ("lab", "posetest", "zoom", "hear", "motion", "faces", "picture")
 
 
 def _bg_turn_taken(jobs: JobManager, kind: str) -> bool:

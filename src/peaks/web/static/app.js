@@ -4464,7 +4464,7 @@ function drawLab(d) {
   const box = $("#lab-body"); if (!box) return;
   clearTimeout(labPoll);
   const run = d.running;
-  box.innerHTML = `<p class="faint small">Before Peaks swaps its eyes, the new model is tried on a sample of <b>your</b> library — up to
+  box.innerHTML = `<div id="pt-card"></div><p class="faint small">Before Peaks swaps its eyes, the new model is tried on a sample of <b>your</b> library — up to
       ${d.sample_cap} graded scenes plus every scene with saved moments, at your sampling. Both models are judged on exactly the same
       scenes: grading (each scene graded by a model that never saw it) and finding your saved moments. A switch is only offered on a
       clear win. Now using <b>${esc(d.active_label)}</b>.</p>
@@ -4474,9 +4474,100 @@ function drawLab(d) {
     <p class="faint small">Extra senses Peaks can learn from. Each runs in the background when nothing else does, and is used only where
       it makes Peaks better on your library — finding your moments, or grading — tested on scenes it didn't learn from.</p>
     <div class="lab-grid">${(d.senses || []).map(senseCard).join("")}<div id="lab-faces"></div></div>`;
-  loadFacesCard();
+  loadFacesCard(); ptLoad();
   if (run && run.status === "running") labPoll = setTimeout(() => { if (!$("#lab-body").hidden && $("#lab")?.classList.contains("active") && !document.hidden) openLab(true); else openLab.resume = labPoll = setTimeout(() => openLab(true), 15000); }, 4000);
 }
+// --- the pose test: batches made from how people are placed, against today's Positions — judged blind ----
+const pt = { d: null, i: null, timer: null, busy: false };
+const ptTime = (s) => { const m = Math.max(1, Math.round((s || 0) / 60)), h = Math.floor(m / 60); return m < 60 ? plural(m, "minute") : h < 10 && m % 60 ? `${plural(h, "hour")} ${m % 60} min` : plural(Math.round(m / 60), "hour"); };
+const PT_WAY = { today: "Today's matching", pose: "Pose" };
+async function ptLoad() {
+  clearTimeout(pt.timer);
+  try { pt.d = await api("/api/pose-test"); } catch { return; }
+  ptDraw();
+  if (pt.d.running || pt.d.waiting) pt.timer = setTimeout(function again() {
+    if (document.hidden || !$("#lab")?.classList.contains("active") || $("#lab-body")?.hidden) pt.timer = setTimeout(again, 5000); else ptLoad();
+  }, 3000);
+}
+function ptDraw() {
+  const box = $("#pt-card"), d = pt.d; if (!box || !d) return;
+  const j = d.running, p = (j && j.progress) || {}, n = (d.batches || []).length, judged = (d.batches || []).filter((b) => b.mark != null).length;
+  const b = (act, text, cls = "") => `<button class="btn sm ${cls}" data-pt="${act}">${text}</button>`;
+  let body;
+  if (j) {
+    const pc = p.total ? Math.round(100 * p.done / p.total) : 0;
+    const what = p.stage === "paused while you watch" ? "Paused while you watch" : p.stage === "making the batches" ? "Making the batches…" : p.total ? `Looking at your scenes: ${p.done} of ${p.total}` : "Getting ready…";
+    body = `<p>${what}${p.eta_s && p.stage === "looking at your scenes" ? ` <span class="faint">· about ${ptTime(p.eta_s)} left</span>` : ""}</p>
+      <div class="lab-prog"><i style="width:${pc}%"></i></div><div class="row"><button class="btn sm" data-pt="stop" data-job="${esc(j.id)}">Stop</button></div>`;
+  } else if (d.waiting) body = `<p>Waiting for ${esc(d.waiting.after || "other work")} to finish. It starts by itself.</p><div class="row">${b("unwait", "Cancel")}</div>`;
+  else if (!d.batches) body = `<p>Matches ${d.scenes} of your scenes by <b>how the people are placed</b> instead of by the whole picture. Then you judge up to 20 batches of six, without being told which way made them.</p>
+      <p class="faint small">Runs once, only when you start it, and pauses while you watch. Discover, your concepts and your grades don't change. The pose model downloads once (170 MB).</p>
+      ${d.error ? `<p class="small lab-err">${esc(d.error)}</p>` : ""}
+      <div class="row">${b("run", d.started ? "Carry on" : "Start pose test", "pri")}${d.started ? b("delete", "🗑 Delete test data", "ghost pt-del") : ""}</div>`;
+  else if (!d.told) body = `<p>Ready: ${n} batches to look at${judged ? `, ${judged} done` : ""}.</p><div class="row">${b("open", judged ? "Carry on" : "Judge the batches", "pri")}${b("show", "Just show me", "ghost")}</div>`;
+  else body = ptResult(d) + `<div class="row">${b("open", "See all batches", "pri")}${b("delete", "🗑 Delete test data", "ghost pt-del")}</div>`;
+  box.innerHTML = `<div class="card pad lab-card pt-card"><h3>Pose test</h3>${body}</div>`;
+}
+function ptResult(d) {
+  const s = d.score, f = d.facts, line = (w) => `<b>${PT_WAY[w]}</b> ${s[w].judged ? `${s[w].good} of ${s[w].judged} show the same position` : `${plural(s[w].batches, "batch", "batches")}, not judged`}`;
+  const say = d.verdict === "better" ? "Pose is clearly better on your library." : d.verdict ? "Not proven: pose isn't clearly better on your library." : "You haven't judged them all, so there's no verdict.";
+  return `<p class="pt-say">${say}</p><p>${line("pose")}<br>${line("today")}</p>
+    <p class="faint small">${f.scenes} scenes took ${ptTime(f.spent)} on the ${f.device === "cuda" ? "graphics card" : "processor"}. All ${f.library.toLocaleString()} of your flat scenes would take about ${ptTime(f.library_s)}.
+      ${(f.unclear || 0).toLocaleString()} of ${(f.tried || 0).toLocaleString()} frames didn't show anyone clearly enough and were left out; ${(f.two || 0).toLocaleString()} of those used show two people together.${f.bad ? ` ${plural(f.bad, "video")} couldn't be read.` : ""}</p>`;
+}
+const ptCells = (b) => b.items.map((x) => `<div class="pt-pic"><img src="${esc(x.thumb)}&size=960" alt="" loading="lazy" onerror="this.style.visibility='hidden'" /></div>`).join("");
+function ptOpen(i) {
+  const d = pt.d; if (!d?.batches) return;
+  let el = $("#pt-view");
+  if (!el) { el = document.createElement("div"); el.id = "pt-view"; el.setAttribute("role", "dialog"); el.setAttribute("aria-modal", "true"); el.setAttribute("aria-label", "Pose test"); el.tabIndex = -1; document.body.append(el); document.body.classList.add("pt-on"); }
+  const close = '<button class="btn sm ghost" data-pt="close" title="Close (Esc)">✕ Close</button>';
+  if (d.told) {
+    pt.i = null;
+    const col = (w) => { const its = d.batches.filter((b) => b.way === w), s = d.score[w]; return `<section><h3>${PT_WAY[w]} <span class="faint small">${s.judged ? `${s.good} of ${s.judged} show the same position` : ""}</span></h3>${its.map((b) => `<div class="pt-row">
+      <div class="pt-six">${ptCells(b)}</div><span class="pt-m ${b.mark === true ? "y" : b.mark === false ? "n" : ""}">${b.mark === true ? "✓ Same position" : b.mark === false ? "✕ Not the same" : ""}</span></div>`).join("")}</section>`; };
+    el.className = "told"; el.innerHTML = `<header><h2>${d.verdict === "better" ? "Pose is clearly better" : d.verdict ? "Not proven" : "Side by side"}</h2><span class="grow"></span>${close}</header><div class="pt-both">${col("pose")}${col("today")}</div>`;
+  } else {
+    const n = d.batches.length, next = d.batches.findIndex((b) => b.mark == null);
+    pt.i = Math.max(0, Math.min(n - 1, i ?? next)); const b = d.batches[pt.i];
+    el.className = ""; el.innerHTML = `<header><h2>Do these show the same position?</h2><span class="faint">${pt.i + 1} of ${n}</span><span class="grow"></span>${close}</header>
+      <div class="pt-six big">${ptCells(b)}</div>
+      <footer><button class="btn" data-pt="back" ${pt.i ? "" : "disabled"} title="←">← Back</button>
+        <button class="btn pt-y ${b.mark === true ? "on" : ""}" data-pt="yes" title="Y">✓ Same position</button><button class="btn pt-n ${b.mark === false ? "on" : ""}" data-pt="no" title="N">✕ Not the same</button>
+        <button class="btn ghost" data-pt="show">Just show me</button></footer>`;
+  }
+  el.focus({ preventScroll: true });
+}
+function ptClose() { $("#pt-view")?.remove(); document.body.classList.remove("pt-on"); pt.i = null; ptDraw(); }
+async function ptDo(act, el) {
+  if (act === "open") return ptOpen(); if (act === "close") return ptClose();
+  if (act === "back") return ptOpen(pt.i - 1);
+  if (pt.busy) return;
+  if (act === "delete" && !confirm("Delete everything the pose test saved, your answers included?")) return;
+  if (act === "delete") ptClose();
+  pt.busy = true;
+  try {
+    if (act === "yes" || act === "no") {
+      const i = pt.i;
+      pt.d = { ...pt.d, ...await api("/api/pose-test/mark", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: pt.d.batches[i].id, ok: act === "yes" }) }) };
+      if ($("#pt-view")) { const after = pt.d.batches.findIndex((b, k) => k > i && b.mark == null); ptOpen(after < 0 ? undefined : after); }
+    } else if (act === "show") { pt.d = { ...pt.d, ...await api("/api/pose-test/show", { method: "POST" }) }; ptOpen(); ptDraw(); }
+    else if (act === "run") { const r = await api("/api/pose-test/run", { method: "POST" }); if (r.queued) toast(`Queued: it starts after ${r.after}`); await ptLoad(); }
+    else if (act === "stop") { await api(`/api/jobs/${el.dataset.job}/cancel`, { method: "POST" }); toast("Stopping. What's done is kept"); await ptLoad(); }
+    else if (act === "unwait") { await api("/api/jobs/waiting/posetest", { method: "DELETE" }); await ptLoad(); }
+    else if (act === "delete") { await api("/api/pose-test", { method: "DELETE" }); toast("Pose test data deleted"); await ptLoad(); }
+  } catch (e) { toast(e.message, true); } finally { pt.busy = false; }
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-pt]"); if (b) ptDo(b.dataset.pt, b);
+});
+document.addEventListener("keydown", (e) => {
+  if (!$("#pt-view") || e.ctrlKey || e.metaKey || e.altKey) return;
+  const act = { Escape: "close", y: "yes", n: "no", ArrowLeft: "back" }[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+  if (e.key === "Tab") { const f = [...$("#pt-view").querySelectorAll("button:not(:disabled)")], at = f.indexOf(document.activeElement); if (e.shiftKey ? at <= 0 : at === f.length - 1) { e.preventDefault(); f.at(e.shiftKey ? -1 : 0).focus(); } }
+  e.stopImmediatePropagation();                    // the page behind has shortcuts of its own
+  if (!act || (act !== "close" && (pt.i == null || (act === "back" && !pt.i)))) return;
+  e.preventDefault(); if (!e.repeat) ptDo(act);
+}, true);
 const SENSE_API = { sound: "/api/hear", motion: "/api/motion", faces: "/api/faces" };
 // Faces: who is in each scene (InsightFace) — names for Orphans, "may also be in" on a performer's page
 async function loadFacesCard() {

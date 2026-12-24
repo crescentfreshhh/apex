@@ -2147,3 +2147,17 @@ body.cxl-on .cxl { display: block; position: relative; height: 90px; padding-top
 .cg-try { display: flex; gap: 6px; align-items: center; }
 .cg-try input { width: 230px; }
 @media (max-width: 800px) { .cg-try { flex: 1 1 100%; } .cg-try input { flex: 1; width: auto; } }
+
+/* the pose test: one card in the Lab, and a screen of its own to judge the batches on */
+.pt-card { margin: 12px 0; max-width: 900px; } .pt-card p { margin: 6px 0; } .pt-say { font-size: 18px; font-weight: 600; } .pt-del { color: var(--rej); }
+#pt-card:empty { display: none; }
+body.pt-on { overflow: hidden; }
+#pt-view { position: fixed; inset: 0; z-index: 90; background: var(--bg); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 14px; padding: 18px 24px; box-sizing: border-box; outline: none; }
+#pt-view header, #pt-view footer { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; } #pt-view header h2 { margin: 0; font-size: 22px; } #pt-view footer { justify-content: center; }
+.pt-six { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; } .pt-pic { border-radius: 8px; overflow: hidden; background: #000; aspect-ratio: 16 / 9; } .pt-pic img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.pt-six.big { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 12px; } .big .pt-pic { aspect-ratio: auto; min-height: 0; }
+#pt-view footer .btn { font-size: 16px; padding: 12px 22px; } .pt-y.on { border-color: var(--ok); color: var(--ok); } .pt-n.on { border-color: var(--fg); }
+#pt-view.told { grid-template-rows: auto minmax(0, 1fr); } .pt-both { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; overflow-y: auto; align-content: start; } .pt-both h3 { margin: 0 0 10px; }
+.pt-row { margin-bottom: 14px; } .pt-m { display: block; min-height: 18px; margin-top: 4px; font-size: 13px; color: var(--dim); } .pt-m.y { color: var(--ok); }
+@media (max-width: 800px) { #pt-view { padding: 12px; gap: 10px; } .pt-six.big { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 6px; } .pt-both { grid-template-columns: 1fr; }
+  #pt-view header h2 { font-size: 17px; } #pt-view footer { gap: 8px; } #pt-view footer .btn { font-size: 14px; padding: 12px; flex: 1 1 40%; } }
