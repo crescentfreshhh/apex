@@ -153,14 +153,14 @@ def test_every_frame_of_every_scene_and_every_moment_counts(lib, monkeypatch):
         seen["learned"] = [(int(w), tuple(np.round(v[:4], 3))) for w, v in zip(which, raw)]
         return apart(idx, sk, raw, which, *a)
 
-    def every(self, view, C, scenes, spans, *a):
+    def every(self, view, C, scenes, spans, *a, **k):
         x, see = view
         seen["read"] = 0
 
         def count(M, w):
             seen["read"] += len(M)
             return see(M, w)
-        out = kept(self, (x, count), C, scenes, spans, *a)
+        out = kept(self, (x, count), C, scenes, spans, *a, **k)
         seen["read_all"] = seen["read"]
         return out
     monkeypatch.setattr(type(lib), "_cg_apart", staticmethod(look))
@@ -367,3 +367,48 @@ def test_an_outfit_named_when_they_went_by_words_stays_gone(lib, monkeypatch):
     lib.run_concept_groups(bank=bank)
     assert set(clear(lib, bank, of)) - {many} == set(range(many)) - {1}
     assert len(st["seen"][0]["centre"]) == size and st["seen"][0]["slug"] == "x"
+
+
+def test_a_position_that_fills_a_scene_isnt_taken_for_its_room():
+    from peaks.web.cxgroups import _room
+
+    r = np.random.default_rng(2)
+    room, a, b = _unit(r.standard_normal((3, 256)))
+    for long in (12, 32, 52):                          # of 64 frames
+        M = room + 0.6 * np.where(np.arange(64)[:, None] < long, a, b) + 0.3 * _unit(r.standard_normal((64, 256)))
+        M[[3, 40]] = 3 * _unit(r.standard_normal((2, 256)))              # a title, a black frame
+        left = M[0] - _room(M)
+        assert left @ a > 0.2 and left @ b < -0.2      # either one, however long it lasts
+    M = np.repeat(room[None], 30, axis=0) + 0.01 * r.standard_normal((30, 256))
+    M[7] = 5 * a
+    assert abs((_room(M) - M.mean(axis=0)) @ a) < 0.1  # one odd frame isn't half a scene
+    assert np.allclose(_room(M[:3]), M[:3].mean(axis=0))
+
+
+def test_only_frames_that_fit_are_in_a_position(lib):
+    bank = "acts" + lib.side
+    lib.run_concept_groups(bank=bank)
+    both = 0
+    for g in lib._cg_state(bank)["groups"]:
+        p = [position(lib, {"scene_id": x[2], "t": x[1]}) for x in g["items"]]
+        main = np.bincount(p).argmax()
+        assert np.mean([x == main for x in p]) >= 0.9
+        both += {x[1] < 32 for x in g["items"]} == {True, False}
+    assert both                                        # with clothes on and off alike
+
+
+def test_positions_you_named_before_stay_gone(lib):
+    """They were kept as frames less their scene's plain average."""
+    bank = "acts" + lib.side
+    m = lib.index("m").matrix.reshape(-1, F, D)[:N]
+    sk = lib._hl_sketch_build(lib._model_name(), wait=True)
+    low = _unit(m @ sk.proj)
+    old = low - low.mean(axis=1, keepdims=True)
+    st = lib._cg_state(bank)
+    st["seen"] = [{"id": "old-0", "slug": "x", "at": 1.0, "centre": _unit(old[lib.pos[:N] == 1].mean(axis=0)).tolist()}]
+    lib.run_concept_groups(bank=bank)
+    left = set(clear(lib, bank, position))
+    assert 1 not in left and len(left) >= POS - 1
+    was = list(st["seen"][0]["centre"])
+    lib.run_concept_groups(bank=bank)                  # once is enough
+    assert st["seen"][0]["centre"] == was

@@ -77,6 +77,7 @@ ENDS = 0.02                # first / last share of a scene
 STILL = 0.4                # Positions: a scene that changes less than this, next to the usual one, says nothing
 SCENES_PER_GROUP = 25      # Outfits, Bodies: they last, so scenes count there and not frames
 SAMPLE_ALL = 160_000       # frames the groups are learned from when it's every scene; then every frame is read
+FITS = 0.8                 # a frame this much as like its group as the clearest ones are belongs in it; less, and it's just nearest
 CLEAREST, SHARPEN = 16, 3  # Positions, Outfits, Bodies: a group goes by what this many of its clearest scenes share, found again this many times
 AT_ONCE = 16_384           # frames read at a time
 WAIT_FOR = ("ingest", "embed", "fix", "warmup", "sync", "backup", "restore")
@@ -84,6 +85,33 @@ WAIT_FOR = ("ingest", "embed", "fix", "warmup", "sync", "backup", "restore")
 
 def _unit(m: np.ndarray) -> np.ndarray:
     return m / np.maximum(np.linalg.norm(m, axis=-1, keepdims=True), 1e-9)
+
+
+def _room(M: np.ndarray) -> np.ndarray:
+    """What a scene looks like throughout, from its frames in order. A plain average is mostly
+    whatever fills most of the scene, a long position included: its two most different halves
+    count the same instead, however long each is. A few odd frames, like a title, aren't a half."""
+    n, least = len(M), max(2, len(M) // 10)
+    if n < 8:
+        return M.mean(axis=0)
+    P = np.concatenate([M[:1], M, M[-1:]])
+    a, b, c = P[:-2], P[1:-1], P[2:]
+    R = np.maximum(np.minimum(a, b), np.minimum(np.maximum(a, b), c))      # the median of each three in a row
+    R = R - R.mean(axis=0)
+    v = R[int(np.argmax((R * R).sum(axis=1)))]
+    for _ in range(8):                                 # the direction it varies along most
+        v = _unit((R @ v) @ R)
+    on = R @ v > 0
+    for _ in range(6):
+        if not least <= on.sum() <= n - least:
+            return M.mean(axis=0)
+        new = R @ (R[on].mean(axis=0) - R[~on].mean(axis=0)) > ((R[on].mean(axis=0) ** 2).sum() - (R[~on].mean(axis=0) ** 2).sum()) / 2
+        if (new == on).all():
+            break
+        on = new
+    if not least <= on.sum() <= n - least:
+        return M.mean(axis=0)
+    return (M[on].mean(axis=0) + M[~on].mean(axis=0)) / 2
 
 
 class ConceptGroupsMixin(TraitsMixin, WornMixin):
@@ -192,8 +220,9 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         view = None                                    # (index, how its frames are seen here)
         if own == "acts":
             stage("taking out each scene's own look")
-            X, keep, q, view = self._cg_apart(idx, sk, raw, which, everyone, spans, like)
+            X, keep, q, view, plain = self._cg_apart(idx, sk, raw, which, everyone, spans, like)
             raw, at, which = raw[keep], at[keep], which[keep]
+            self._cg_acts_before(state, _unit(raw - plain[which]), X, which)
             mean = np.zeros_like(mean)
         elif own == "body" and like is None:
             stage("reading what the text-search model sees")
@@ -269,7 +298,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         if view is not None:
             groups = [(m, x) for m, x in groups if len(m)]
             C = np.stack([x["c"] if "c" in x else _unit(X[m].mean(axis=0)) for m, x in groups])
-            got = self._cg_every_frame(view, C, everyone, spans, stopped, stage)
+            got = self._cg_every_frame(view, C, everyone, spans, stopped, stage, fit=0.0 if like is not None else FITS)
             if got is None:
                 return {"groups": 0}
             rows2, w2, g2, n2 = got
@@ -443,9 +472,10 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             yield (np.concatenate([np.arange(a, b) for a, b, _ in part]), np.concatenate([x.rows(a, b) for a, b, _ in part]),
                    np.concatenate([np.full(b - a, w) for a, b, w in part]), len(scenes))
 
-    def _cg_every_frame(self, view, C, scenes, spans, stopped, stage):
+    def _cg_every_frame(self, view, C, scenes, spans, stopped, stage, fit: float = 0.0):
         """Puts every frame with the group it's most like. For each group the best frame of
-        each of its best scenes (their rows, whose, which group), and how many scenes have one."""
+        each of its best scenes (their rows, whose, which group), and how many scenes have one.
+        `fit`: only those at least this much as like it as its clearest dozen are."""
         x, see = view
         kept, most = [], KEEP_FRAMES + ROUND_EDGE
         for rows, M, w, done in self._cg_walk(x, scenes, spans, stopped):
@@ -462,8 +492,13 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         rows, w, g, s = (np.concatenate(z) if kept else np.zeros(0, np.int64) for z in (zip(*kept) if kept else [()] * 4))
         n = np.bincount(g, minlength=len(C))
         o = np.lexsort((-s, g))
-        rank = np.arange(len(o)) - np.repeat(np.r_[0, np.cumsum(n)[:-1]], n)
-        o = o[rank < most]
+        start = np.r_[0, np.cumsum(n)[:-1]]
+        keep = np.arange(len(o)) - np.repeat(start, n) < most
+        if fit:
+            clear = np.array([s[o[a:a + min(k, 12)]].mean() if k else 0.0 for a, k in zip(start, n)])
+            fits = s[o] >= fit * clear[g[o]]
+            n, keep = np.bincount(g[o][fits], minlength=len(C)), keep & fits
+        o = o[keep]
         return rows[o], w[o], g[o], n
 
     @staticmethod
@@ -481,22 +516,23 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
     @staticmethod
     def _cg_apart(idx, sk, raw, which, scenes, spans, like):
         """Frames without what their scene looks like throughout: (them, which of the sample
-        they are, the frame you pointed at seen the same way, how to see any other frame so)."""
+        they are, the frame you pointed at seen the same way, how to see any other frame so,
+        each scene's plain average)."""
         lay = sk._layout(idx)
         ok = np.zeros(len(spans), bool)
         ok[scenes] = True
-        rr = np.flatnonzero(ok[lay["which"]])
-        mean = np.zeros((len(ok), sk.vecs.shape[1]), np.float32)
-        for i in range(0, len(rr), 65536):
-            r = rr[i:i + 65536]
-            w = lay["which"][r]
-            at = np.flatnonzero(np.r_[True, np.diff(w) != 0])
-            mean[w[at]] += np.add.reduceat(_unit(sk.vecs[r].astype(np.float32)), at, axis=0)
-        count = np.bincount(lay["which"][rr], minlength=len(ok))
-        mean /= np.maximum(count, 1)[:, None]
-        for w in np.flatnonzero(ok & (count == 0)):    # too short for the sketch
-            mean[w] = _unit(idx.rows(*spans[w][:2]) @ sk.proj).mean(axis=0)
-        R = raw - mean[which]
+        first, end = (np.searchsorted(lay["which"], scenes, side=s) for s in ("left", "right"))
+        mean, undress = np.zeros((len(ok), sk.vecs.shape[1]), np.float32), np.zeros(sk.vecs.shape[1])
+        plain = np.zeros_like(mean)
+        for w, a, b in zip(scenes, first, end):
+            M = _unit(sk.vecs[a:b].astype(np.float32) if b > a else idx.rows(*spans[w][:2]) @ sk.proj)      # (else too short for the sketch)
+            mean[w], plain[w] = _room(M), M.mean(axis=0)
+            undress += M[:max(1, len(M) // 8)].mean(axis=0) - M[-max(1, len(M) * 2 // 5):].mean(axis=0)
+        undress = _unit(undress.astype(np.float32))    # which way every scene goes as the clothes come off: not a position
+
+        def off(R):
+            return R - (R @ undress)[:, None] * undress
+        R = off(raw - mean[which])
         much = np.linalg.norm(R, axis=1)
         n = np.bincount(which, minlength=len(ok))
         per = np.bincount(which, much, len(ok)) / np.maximum(n, 1)
@@ -506,11 +542,25 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         if like is not None:
             a, b, _ = spans[its := next(i for i, s in enumerate(spans) if s[2] == idx.sid_key[str(like[0])])]
             j = a + int(np.argmin(np.abs(idx.times[a:b] - float(like[1]))))
-            q = _unit(_unit((idx.take(np.array([j])) @ sk.proj)[0]) - mean[its])
+            q = _unit(off(_unit(idx.take(np.array([j])) @ sk.proj) - mean[its])[0])
 
         def see(M, w):
-            return _unit(_unit(M @ sk.proj) - mean[w]) * ~still[w][:, None]
-        return _unit(R[keep]), keep, q, (idx, see)
+            return _unit(off(_unit(M @ sk.proj) - mean[w])) * ~still[w][:, None]
+        return _unit(R[keep]), keep, q, (idx, see), plain
+
+    def _cg_acts_before(self, state, was, X, which) -> None:
+        """Positions kept from when a scene's plain average was taken out (`was`: the sample seen
+        that way), as they're seen now, so the ones you named or blacklisted stay gone."""
+        with self._cg_lock():
+            if state.get("sees") == 2:
+                return
+            for s in [*state["seen"], *state["later"], *state["groups"]]:
+                if len(s["centre"]) != X.shape[1]:
+                    continue
+                order = np.argsort(-(was @ _unit(np.asarray(s["centre"], np.float32))))[:4000]
+                first = order[np.sort(np.unique(which[order], return_index=True)[1])][:CLEAREST]
+                s["centre"] = [round(float(x), 5) for x in _unit(X[first].mean(axis=0))]
+            state["sees"] = 2
 
     def _cg_clip(self):
         """The text-search model's name and its frames, loaded if there's room."""
