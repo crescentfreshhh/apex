@@ -1,0 +1,164 @@
+"""The body check: Positions batches where the bodies are placed alike come first (peaks.web.bodies)."""
+
+import os
+import sys
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, os.path.dirname(__file__))
+pytest.importorskip("fastapi")
+pytest.importorskip("sklearn")
+
+from PIL import Image  # noqa: E402
+from test_concept_own_lists import lib as _lib  # noqa: E402,F401
+from test_posetrial import *  # noqa: E402,F401,F403 — nothing of its own is run here
+
+for _n in [n for n in globals() if n.startswith("test_")]:
+    del globals()[_n]
+
+from peaks.web import bodies  # noqa: E402
+
+R = np.random.default_rng(0)
+SHAPES = [np.concatenate([R.random((17, 2)) * 300 + 100, np.full((17, 1), .9)], 1).astype(np.float32) for _ in range(40)]
+
+
+class Finder:
+    """Knows what each picture shows by its colour: a shape number, or nobody (255)."""
+
+    device = "cpu"
+
+    def people(self, img):
+        k = img.getpixel((0, 0))[0]
+        if k == 255:
+            return np.zeros((0, 5), np.float32), np.zeros((0, 17, 3), np.float32)
+        j = SHAPES[k] + np.concatenate([np.random.default_rng(1).normal(0, 3, (17, 2)), np.zeros((17, 1))], 1).astype(np.float32)
+        x0, y0, x1, y1 = *j[:, :2].min(0), *j[:, :2].max(0)
+        return np.array([[x0, y0, x1, y1, .9]], np.float32), j[None]
+
+
+@pytest.fixture
+def lib(tmp_path, monkeypatch):
+    class Side:
+        param = ""
+    s = _lib.__wrapped__(Side, tmp_path, monkeypatch) if hasattr(_lib, "__wrapped__") else _lib._get_wrapped_function()(Side, tmp_path, monkeypatch)
+    rows = {str(i): {"scene_id": str(i), "path": f"/{i}.mp4", "tier": "exceptional", "performer_ids": [f"p{i}"], "studio": None} for i in range(480)}
+    s.shows, s.reads = {}, []
+    monkeypatch.setattr(type(s), "_cg_side", lambda self, idx, vr: rows)
+    monkeypatch.setattr(type(s), "_pt_finder", lambda self, log: Finder())
+
+    def frame(self, path, t):
+        s.reads.append((path, t))
+        k = s.shows[path]
+        if k is None:
+            raise OSError("can't read it")
+        return Image.new("RGB", (600, 600), (k, 0, 0))
+    monkeypatch.setattr(type(s), "_pt_frame", frame)
+    return s
+
+
+def put(s, kinds):
+    """Batches of 16, each from its own scenes: 'same', 'mixed', 'nobody' or 'broken'."""
+    groups, n = [], 0
+    for g, kind in enumerate(kinds):
+        items = []
+        for i in range(16):
+            s.shows[f"/{n}.mp4"] = {"same": g % 40, "mixed": (g * 7 + i) % 40, "nobody": 255, "broken": None}[kind]
+            items.append([f"k{n}", 4.0, str(n)])
+            n += 1
+        groups.append({"id": f"{kind}{g}", "items": items, "edge": [], "far": [], "centre": [1.0], "scenes": 16, "why": None, "names": [], "again": False, "place": 0.0})
+    with s._cg_lock():
+        s._cg_state("acts").update(groups=groups)
+        s._cg_save("acts")
+
+
+def order(s):
+    return [g["id"].rstrip("0123456789") for g in s._cg_state("acts")["groups"]]
+
+
+def test_same_positions_come_first_and_batches_with_nobody_last(lib):
+    put(lib, ["nobody", "mixed", "same", "mixed", "broken", "same", "nobody", "mixed", "same"])
+    assert lib.body_check_left() == 9
+    out = lib.run_body_check()
+    now = order(lib)
+    assert now[:3] == ["same"] * 3 and now[-2:] == ["nobody"] * 2 and sorted(now) == sorted(["nobody"] * 2 + ["mixed"] * 3 + ["same"] * 3 + ["broken"])
+    G = {g["id"]: g for g in lib._cg_state("acts")["groups"]}
+    assert G["nobody0"]["why"] == bodies.NOBODY and G["same2"]["why"] is None and G["same2"]["looked"] == bodies.MORE
+    assert out["checked"] and lib.body_check_left() == 0
+
+
+def test_the_next_check_reads_nothing_twice(lib):
+    put(lib, ["mixed", "same", "mixed", "same"])
+    lib.run_body_check()
+    n = len(lib.reads)
+    assert 0 < n <= 4 * bodies.MORE and len(set(lib.reads)) == n
+    for g in lib._cg_state("acts")["groups"]:
+        g.pop("bodies"), g.pop("looked")
+    lib.run_body_check()
+    assert len(lib.reads) == n and order(lib)[:2] == ["same"] * 2
+
+
+def test_stopping_keeps_what_was_checked_and_it_carries_on(lib, monkeypatch):
+    put(lib, ["mixed", "same"] * 5)
+
+    class Job:
+        progress, log = None, staticmethod(lambda *_: None)
+        cancelled = property(lambda self: len(lib.reads) >= 3 * bodies.FEW)
+    lib.run_body_check(Job())
+    left = lib.body_check_left()
+    assert 0 < left < 10
+    lib.run_body_check()
+    assert lib.body_check_left() == 0 and order(lib)[:5] == ["same"] * 5 and len(set(lib.reads)) == len(lib.reads)
+
+
+def test_batches_you_asked_for_or_passed_on_keep_their_places(lib):
+    put(lib, ["mixed", "mixed", "same", "same", "mixed"])
+    G = lib._cg_state("acts")["groups"]
+    G[0]["like"], G[2]["again"] = "acts", True
+    lib.run_body_check()
+    now = [g["id"] for g in lib._cg_state("acts")["groups"]]
+    assert now[0] == "mixed0" and now[1] == "same3" and now[-1] == "same2"
+
+
+def test_a_batch_named_meanwhile_stays_gone(lib):
+    put(lib, ["mixed", "same", "same"])
+
+    class Job:
+        progress, cancelled, log = None, False, staticmethod(lambda *_: None)
+
+        def __setattr__(self, k, v):
+            lib._cg_state("acts")["groups"][:] = [g for g in lib._cg_state("acts")["groups"] if g["id"] != "same1"]
+    lib.run_body_check(Job())
+    assert "same1" not in [g["id"] for g in lib._cg_state("acts")["groups"]] and len(order(lib)) == 2
+
+
+def test_places_alike_count_a_little():
+    g = [{"id": "a", "bodies": .5, "place": .9}, {"id": "b", "bodies": .5, "place": .1}, {"id": "c", "bodies": .9, "place": .9}, {"id": "d", "bodies": .1, "place": .1}, {"id": "e"}]
+    got = [x["id"] for x in bodies.in_order(g)]
+    assert got[0] == "c" and got.index("b") < got.index("a") and got[-1] == "d"
+
+
+def test_look_again_in_positions_starts_the_check(lib, monkeypatch):
+    import time
+
+    from fastapi.testclient import TestClient
+
+    import peaks.web.app as A
+
+    done = []
+    monkeypatch.setattr(A, "Service", lambda *a, **k: lib, raising=False)
+    monkeypatch.setattr(type(lib), "run_concept_groups", lambda self, job=None, wait_on=None, bank="", like=None, skip="": {"groups": 1})
+    monkeypatch.setattr(type(lib), "run_body_check", lambda self, job=None: done.append(1) or {})
+    app = A.create_app(lib.cfg)
+    c = TestClient(app)
+    for bank, n in (("wear", 0), ("acts", 1), ("all", 2)):
+        for _ in range(100):
+            r = c.post("/api/concept-groups/find", json={"bank": bank})
+            if r.status_code == 200:
+                break
+            time.sleep(.05)
+        for _ in range(100):
+            if len(done) >= n and not any(j["status"] == "running" for j in c.get("/api/jobs").json()):
+                break
+            time.sleep(.05)
+        assert len(done) == n

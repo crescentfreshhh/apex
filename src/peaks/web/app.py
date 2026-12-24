@@ -26,10 +26,10 @@ JOB_LABELS = {"embed": "Embedding", "ingest": "Ingest", "score": "Writing marker
               "library": "Updating Stash", "dupes": "Finding duplicates", "train": "Training taste",
               "taste-measure": "Measuring taste", "warmup": "Starting up", "backup": "Backing up",
               "restore": "Restoring", "perf-photos": "Performer photos", "hear": "Hearing", "motion": "Motion",
-              "zoom": "Moment zoom", "pickmarkers": "Pick markers", "lab": "Model trial", "faces": "Faces", "posetest": "Pose test", "discover": "Discover", "cxgroups": "Finding patterns", "perf-grab": "Her 4K scenes", "picture": "Picture quality",
+              "zoom": "Moment zoom", "pickmarkers": "Pick markers", "lab": "Model trial", "faces": "Faces", "posetest": "Pose test", "posecheck": "Sorting positions", "discover": "Discover", "cxgroups": "Finding patterns", "perf-grab": "Her 4K scenes", "picture": "Picture quality",
               "picture-dupes": "Picture: duplicates", "upgrades": "Upgrades search", "seedbox": "Seedbox"}
 JOB_FAMILY = {"pickmarkers": "stash", "ingest": "ingest", "embed": "embed", "fix": "embed", "warmup": "embed", "hear": "hear",
-              "motion": "motion", "zoom": "zoom", "faces": "picture", "discover": "upgrades", "cxgroups": "taste", "perf-grab": "upgrades", "lab": "zoom", "posetest": "zoom", "library": "stash", "dupes": "stash",
+              "motion": "motion", "zoom": "zoom", "faces": "picture", "discover": "upgrades", "cxgroups": "taste", "perf-grab": "upgrades", "lab": "zoom", "posetest": "zoom", "posecheck": "taste", "library": "stash", "dupes": "stash",
               "score": "stash", "sync": "sync", "backup": "sync", "restore": "sync", "train": "taste",
               "taste-measure": "taste", "playlist": "taste", "reel": "taste", "picture": "picture",
               "picture-dupes": "picture", "perf-photos": "picture", "upgrades": "upgrades", "seedbox": "upgrades"}
@@ -1121,7 +1121,7 @@ def create_app(cfg=None):
     def _no_switch_while_running():
         """A model switch mid-trial / mid-zoom / mid-senses would mix two models'
         vectors under one name: finish or stop those first."""
-        busy = [k for k in ("lab", "posetest", "zoom", "hear", "motion", "embed", "fix") if jobs.running(k)]
+        busy = [k for k in ("lab", "posetest", "posecheck", "zoom", "hear", "motion", "embed", "fix") if jobs.running(k)]
         if busy:
             raise HTTPException(409, f"{JOB_LABELS.get(busy[0], busy[0])} is running — "
                                      "let it finish (or stop it) before switching models")
@@ -3083,7 +3083,24 @@ def create_app(cfg=None):
         out["job"] = None if job is None else {"status": job.status, "stage": (job.progress or {}).get("stage"),
                                                "error": job.error, "started": job.started,
                                                "bank": (job.args or {}).get("bank", "")}
+        j = jobs.running("posecheck")
+        out["sorting"] = {k: (j.progress or {}).get(k) for k in ("stage", "done", "total", "eta_s")} if j is not None and bank in ("acts", "all") else None
         return out
+
+    def check_bodies(j):
+        """New Positions batches: sort them by how the people in them are placed, on its own time."""
+        import time as _t
+
+        old = jobs.running("posecheck")                # still on the batches that were there before
+        if old is not None:
+            old.request_cancel()
+            t0 = _t.time()
+            while old.status == "running" and _t.time() - t0 < 60:
+                _t.sleep(0.1)
+        try:
+            _bg_run("posecheck", service.run_body_check)
+        except HTTPException as exc:                   # the batches are there either way
+            j.log(f"the batches aren't sorted by position: {exc.detail}")
 
     @app.post("/api/concept-groups/find")
     def concept_groups_find(body: dict = Body(default={})):
@@ -3093,8 +3110,14 @@ def create_app(cfg=None):
             k = next((k for k in LIBRARY_WORK if jobs.running(k)), None)
             return JOB_LABELS.get(k, k) if k else None
 
+        def find(j):
+            out = service.run_concept_groups(j, wait_on=busy, bank=bank)
+            if bank in ("acts", "all") and not j.cancelled:
+                check_bodies(j)
+            return out
+
         try:
-            return jobs.start("cxgroups", lambda j: service.run_concept_groups(j, wait_on=busy, bank=bank), args={"bank": bank}).as_dict(log_tail=1)
+            return jobs.start("cxgroups", find, args={"bank": bank}).as_dict(log_tail=1)
         except RuntimeError as exc:
             raise HTTPException(409, "Discover is still searching. Try again when it's done" if jobs.running("cxgroups") else str(exc))
 
@@ -4161,8 +4184,8 @@ def _scheduled_embeds(service: Service, jobs: JobManager, state: dict, secs: flo
 # between scenes and resumes from its cache), and is started again once the library
 # work is done.
 ASKED = {"manual": True}    # a job you started yourself: "Pause jobs" leaves it alone
-PAUSABLE = ("lab", "posetest", "hear", "motion", "zoom", "picture", "faces")
-GPU_JOBS = ("embed", "ingest", "fix", "lab", "posetest", "hear", "motion", "zoom", "faces")
+PAUSABLE = ("lab", "posecheck", "posetest", "hear", "motion", "zoom", "picture", "faces")
+GPU_JOBS = ("embed", "ingest", "fix", "lab", "posecheck", "posetest", "hear", "motion", "zoom", "faces")
 LIBRARY_WORK = ("ingest", "embed", "fix", "warmup", "sync", "backup", "restore")
 WAY_WAIT_S = 180.0
 ALL_SCENES = 1_000_000      # "Run all": more than any library has          # how long heavy work waits for paused jobs to actually stop
@@ -4213,11 +4236,11 @@ def _others(kind: str) -> tuple[str, ...]:
 
 
 _BG_TARGETS = {"hear": lambda s: s.run_hear, "motion": lambda s: s.run_motion,
-               "zoom": lambda s: s.run_zoom, "picture": lambda s: s.run_picture, "faces": lambda s: s.run_faces, "posetest": lambda s: s.run_pose_trial}
+               "zoom": lambda s: s.run_zoom, "picture": lambda s: s.run_picture, "faces": lambda s: s.run_faces, "posetest": lambda s: s.run_pose_trial, "posecheck": lambda s: s.run_body_check}
 
 
 # background work shares one lane — never two at once; what waits goes in this order
-RESUME_ORDER = ("lab", "posetest", "zoom", "hear", "motion", "faces", "picture")
+RESUME_ORDER = ("lab", "posecheck", "posetest", "zoom", "hear", "motion", "faces", "picture")
 
 
 def _bg_turn_taken(jobs: JobManager, kind: str) -> bool:

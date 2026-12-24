@@ -601,10 +601,23 @@ def test_a_page_shows_as_many_performers_as_it_can(lib, src):
         assert len(set(first)) == len(first)
 
 
-def test_ordinary_positions_come_after_unusual_ones(lib, monkeypatch):
-    import peaks.web.cxgroups as cxg
+def test_the_first_half_minute_is_the_start_of_a_scene_in_positions(lib, monkeypatch):
+    got = {}
+    kept = type(lib)._cg_doubt
 
-    bank = "acts" + lib.side
-    lib.run_concept_groups(bank=bank)
-    odd = [g["odd"] for g in lib._cg_state(bank)["groups"] if not g["why"]]
-    assert odd and odd[0] == max(odd) and cxg.USUAL < .1
+    def doubt(show, sids, which, pool, ends, raw):
+        got.setdefault("ends", ends.mean())
+        return kept(show, sids, which, pool, ends, raw)
+    monkeypatch.setattr(type(lib), "_cg_doubt", staticmethod(doubt))
+    ends = {}
+    for b in ("acts", "wear"):
+        got.clear()
+        lib.run_concept_groups(bank=b + lib.side)
+        ends[b] = got["ends"]
+    assert ends["acts"] > ends["wear"] > 0
+
+
+def test_positions_from_all_sorts_of_places_come_first(lib):
+    lib.run_concept_groups(bank="acts" + lib.side)
+    g = [x for x in lib._cg_state("acts" + lib.side)["groups"] if not x["why"]]
+    assert g and g[0]["place"] == min(x["place"] for x in g)

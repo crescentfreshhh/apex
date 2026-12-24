@@ -6607,6 +6607,11 @@ function cgTook(t) {
   const tip = (t.lists || [t]).map((x) => `${x.what ? x.what[0].toUpperCase() + x.what.slice(1) + ", " : ""}${cgMin(x.s)}, on ${plural(x.cores, "core")}\n${steps(x)}`).join("\n");
   return `, <span class="cg-took" title="${esc(tip)}">took ${cgMin(t.s)}</span>`;
 }
+// Positions, after a look: which batches really show one position is worked out in the background
+function cgSorting(x) {
+  if (!x) return "";
+  return `, <span class="cg-took" title="Peaks is looking at how the people in each batch are placed. Batches where it's the same come first. You can go through them meanwhile.">sorting by position${x.total ? ` (${x.done} of ${x.total})` : ""}</span>`;
+}
 function cgHead() {
   const d = cg.d;
   const any = d.job?.status === "running", run = any && (d.job.bank || "") === cgBank();
@@ -6614,7 +6619,7 @@ function cgHead() {
   const undo = d.undo ? `<button class="btn sm ghost" data-cg-undo>Undo ${esc(d.undo)}</button>` : "";
   return `<div class="cx-teach-h"><h3>Discover</h3>
       <span class="seg cg-from" title="Where the patterns come from">${CG_FROM.map(([k, nm]) => `<button data-cg-from="${k}" class="${k === cgSrc ? "on" : ""}" aria-pressed="${k === cgSrc}">${nm}</button>`).join("")}</span>
-      <span class="faint small cg-stat">${run ? esc(d.job.stage || "starting") + "…" + (d.job.started ? ` ${cgMin(Date.now() / 1000 - d.job.started)} so far` : "") : d.at ? `${plural(d.left, "pattern")} to look at${d.read ? `, from all ${d.read.frames.toLocaleString()} ${cxVr ? "VR" : "flat"} moments` : ""}${cgTook(d.took)}` : ""}</span>
+      <span class="faint small cg-stat">${run ? esc(d.job.stage || "starting") + "…" + (d.job.started ? ` ${cgMin(Date.now() / 1000 - d.job.started)} so far` : "") : d.at ? `${plural(d.left, "pattern")} to look at${d.read ? `, from all ${d.read.frames.toLocaleString()} ${cxVr ? "VR" : "flat"} moments` : ""}${cgTook(d.took)}${cgSorting(d.sorting)}` : ""}</span>
       <span class="grow"></span>${undo}${cg.back ? `<button class="btn sm" data-cg-back title="The same pictures you picked from">Back to ${cg.back.q ? `“${esc(cg.back.q.length > 24 ? cg.back.q.slice(0, 23) + "…" : cg.back.q)}”` : "the wall"}</button>` : ""}${cgTryBox()}<button class="btn sm ghost" data-cg-wall title="Very different pictures from all over your library: click one to find more like it">${cg.back ? "New wall" : "Wall"}</button>${d.skipped && !run ? `<button class="btn sm ghost" data-cg-unskip title="The old Skip button hid these for good">Bring back ${d.skipped} skipped</button>` : ""}${find}</div>`;
 }
 function cgRender() {
@@ -8394,7 +8399,7 @@ const JOB_LABEL = { embed: "Embedding", ingest: "Ingest", score: "Writing marker
   warmup: "Starting up", backup: "Backing up", restore: "Restoring", "perf-photos": "Performer photos",
   hear: "Hearing", motion: "Motion", zoom: "Moment zoom", lab: "Model trial", picture: "Picture quality",
   "picture-dupes": "Picture: duplicates", upgrades: "Upgrades search", seedbox: "Seedbox",
-  discover: "Discover", cxgroups: "Finding patterns", "perf-grab": "Her 4K scenes", pickmarkers: "Pick markers", faces: "Faces" };
+  discover: "Discover", cxgroups: "Finding patterns", posetest: "Pose test", posecheck: "Sorting positions", "perf-grab": "Her 4K scenes", pickmarkers: "Pick markers", faces: "Faces" };
 // one colour per task family — the tray and the Activity log share it
 const JOB_FAMILY = { ingest: "ingest", embed: "embed", fix: "embed", warmup: "embed", hear: "hear", motion: "motion",
   zoom: "zoom", lab: "zoom", library: "stash", dupes: "stash", score: "stash", sync: "sync", backup: "sync",

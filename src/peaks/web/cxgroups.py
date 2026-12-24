@@ -79,6 +79,7 @@ MOMENT_AWAY, MOMENT_REST = 30.0, 40    # its scene's other frames: this far from
 MOMENT_ALIKE = (0.9, 0.8, 0.7, 0.6, 0.5)     # how far apart moments of one look may be, from loose to strict …
 MOMENT_SPLIT = 0.6         # … going stricter while that separates looks that are less alike than this
 COVERED = 0.7              # this share already shows a concept you taught
+OPENING, OPENS = 30.0, 0.05     # Positions: the first half minute too, or this share of a short scene
 ENDS = 0.02                # first / last share of a scene
 STILL = 0.4                # Positions: a scene that changes less than this, next to the usual one, says nothing
 SCENES_PER_GROUP = 25      # Outfits, Bodies: they last, so scenes count there and not frames
@@ -90,7 +91,6 @@ TURNS = 4 * 24             # this many of a batch take turns: every performer on
 TURN_FROM = 120            # … each the next best that fits, among this many
 PLACES_FROM = 600          # … judged by this many scenes
 PLACES = 0.05              # Positions, Outfits: the most alike this share of scenes count as the same kind of place
-USUAL = 0.02               # Positions: one that fits this share of all frames is an ordinary one
 SCENES_AT_ONCE = 32        # …or scenes, where it goes scene by scene
 WALL_FROM, WALL_TRIES = 600, 40    # the wall: one frame from each of this many scenes; each picture is the best of this many
 WAIT_FOR = ("ingest", "embed", "fix", "warmup", "sync", "backup", "restore")
@@ -318,8 +318,11 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             return {"groups": 0}
         stage("grouping look-alikes")
         t = idx.times[at].astype(np.float32)
+
+        def opening(last):                             # where a title can still be
+            return np.maximum(ENDS * last, np.minimum(OPENING, OPENS * last)) if own == "acts" else ENDS * last
         last = np.array([float(idx.times[b - 1]) for _, b, _ in spans], dtype=np.float32)[which]
-        ends = (t < ENDS * last) | (t > (1 - ENDS) * last)
+        ends = (t < opening(last)) | (t > (1 - ENDS) * last)
         rng = np.random.default_rng(0)
         if like is not None:
             for _ in range(2):                         # what the first matches share says it better than one frame does
@@ -358,7 +361,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             at, which = np.concatenate([at, main]), np.concatenate([which, w2])
             t = idx.times[at]
             last = np.array([float(idx.times[b - 1]) for _, b, _ in spans], dtype=np.float32)[which]
-            ends = (t < ENDS * last) | (t > (1 - ENDS) * last)
+            ends = (t < opening(last)) | (t > (1 - ENDS) * last)
             new = [old + np.flatnonzero(g2 == g) for g in range(len(groups))]
             groups = [(new[g][:KEEP_LIKE] if like is not None else np.concatenate([m, new[g]]), {**x, "n": int(n2[g])})
                       for g, (m, x) in enumerate(groups)]
@@ -389,13 +392,13 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
 
             def apart(best):
                 P = _unit(np.stack([look(int(which[i])) for i in best]) - usual)
-                return P @ P.T > alike
+                return P @ P.T
 
         def in_turns(best):
             """The same frames, performers and places taking turns."""
             if love or moments or len(best) < 3:
                 return best
-            return [best[i] for i in take_turns([cast(int(which[i])) for i in best], apart(best) if apart else None)]
+            return [best[i] for i in take_turns([cast(int(which[i])) for i in best], apart(best) > alike if apart else None)]
 
         def one_per_scene(order, n, skip=()):
             out, seen, hers = [], set(skip), {}
@@ -464,7 +467,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                           "centre": [round(float(x), 5) for x in (raw[mem].mean(axis=0) if not own else centre)],
                           "why": why if like is None else None,
                           "tight": float(sim[show].mean()), "names": [], **more,
-                          **({"odd": float(sim[show].mean() - np.quantile(sim, 1 - USUAL))} if own == "acts" else {})})
+                          **({"place": round(float((apart(best).sum() - len(best)) / (len(best) * (len(best) - 1))), 4)} if own == "acts" else {})})
             if job is not None and g % 20 == 0:
                 job.progress = {"stage": "grouping look-alikes", "done": g, "total": len(groups)}
         stage("checking them against your concepts")
@@ -488,7 +491,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         # first, the doubtful ones behind them, and what a concept already covers at the back
         def order_of(x):
             how = (-(x["share"][0] - x["share"][1]),) if love else (-x["clear"], -x["scenes"]) if moments \
-                else (-x["odd"],) if own == "acts" else (-x["tight"] * np.log(x["scenes"]),)
+                else (x["place"],) if own == "acts" else (-x["tight"] * np.log(x["scenes"]),)
             return (x["again"], bool(x.get("covered")) and (love or moments), bool(x["why"]), *how)
 
         found.sort(key=order_of)

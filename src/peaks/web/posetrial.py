@@ -183,12 +183,13 @@ class PoseTrialMixin:
         return self.pose_trial()
 
     def pose_trial_delete(self) -> dict:
-        """Everything the test saved: the joints, the batches, your answers and the model."""
+        """Everything the test saved: the joints, the batches, your answers, and the model unless
+        Positions uses it."""
         from ..pose import model_path
 
         cache = self._face_cache()
         gone = sum(cache.delete(k, POSE_NS) for k in cache.keys(POSE_NS))
-        for p in (self._pt_path(), model_path()):
+        for p in (self._pt_path(), *([] if self._bc_path().exists() else [model_path()])):       # (Positions sorts its batches with it)
             p.unlink(missing_ok=True)
         for folder in (cache.root / POSE_NS, model_path().parent):
             try:
