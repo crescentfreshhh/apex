@@ -3136,12 +3136,13 @@ def create_app(cfg=None):
 
     @app.post("/api/concept-groups/{act}")
     def concept_groups_act(act: str, body: dict = Body(default={})):
-        """name {id, name, no: [[key, t]], n} · round {slug, items} · later {id} · more {id, n} · blacklist {id} · unskip · undo, all with `bank`"""
+        """name {id, name, no: [[key, t]], n, shown: [[key, t]]} · round {slug, items} · later {id} · more {id, n} · blacklist {id} · unskip · undo, all with `bank`"""
         bank = _bank(body.get("bank"))
         try:
             if act == "name":
                 return service.concept_group_name(str(body.get("id")), str(body.get("name") or ""),
-                                                  no=body.get("no") or [], n=max(6, min(int(body.get("n") or 24), 96)), bank=bank)
+                                                  no=body.get("no") or [], n=max(6, min(int(body.get("n") or 24), 96)), bank=bank,
+                                                  shown=body.get("shown") or None)
             if act == "round":
                 items = body.get("items")
                 if not isinstance(items, list) or not items:

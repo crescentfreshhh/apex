@@ -6677,7 +6677,7 @@ async function cgDo(fn) {
 const cgSave = () => cgDo(async () => {
   const g = cg.d?.group, name = ($("#cg-name")?.value || "").trim(); if (!g) return;
   if (!name) { toast("Give it a name first", true); $("#cg-name")?.focus(); return; }
-  const r = await cgPost("name", { id: g.id, name, n: g.items.length, no: [...cg.no].map((i) => [g.items[i].key, g.items[i].t]) });
+  const r = await cgPost("name", { id: g.id, name, n: g.items.length, shown: g.items.map((x) => [x.key, x.t]), no: [...cg.no].map((i) => [g.items[i].key, g.items[i].t]) });
   toast(`“${r.name}”: ${r.yes} yes · ${r.no} no`);
   cg.round = r.round.length ? { slug: r.slug, name: r.name, items: r.round, yes: new Set() } : null;
   await Promise.all([cgLoad(), loadConcepts(true)]);

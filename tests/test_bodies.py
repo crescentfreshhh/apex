@@ -63,7 +63,7 @@ def put(s, kinds):
     for g, kind in enumerate(kinds):
         items = []
         for i in range(16):
-            s.shows[f"/{n}.mp4"] = {"same": g % 40, "mixed": (g * 7 + i) % 40, "nobody": 255, "broken": None}[kind]
+            s.shows[f"/{n}.mp4"] = {"same": g % 40, "mixed": (g * 7 + i) % 40, "strays": 39 if i % 3 else (g + i) % 38, "nobody": 255, "broken": None}[kind]
             items.append([f"k{n}", 4.0, str(n)])
             n += 1
         groups.append({"id": f"{kind}{g}", "items": items, "edge": [], "far": [], "centre": [1.0], "scenes": 16, "why": None, "names": [], "again": False, "place": 0.0})
@@ -83,7 +83,7 @@ def test_same_positions_come_first_and_batches_with_nobody_last(lib):
     now = order(lib)
     assert now[:3] == ["same"] * 3 and now[-2:] == ["nobody"] * 2 and sorted(now) == sorted(["nobody"] * 2 + ["mixed"] * 3 + ["same"] * 3 + ["broken"])
     G = {g["id"]: g for g in lib._cg_state("acts")["groups"]}
-    assert G["nobody0"]["why"] == bodies.NOBODY and G["same2"]["why"] is None and G["same2"]["looked"] == bodies.MORE
+    assert G["nobody0"]["why"] == bodies.NOBODY and G["same2"]["why"] is None and G["same2"]["looked"] == 16
     assert out["checked"] and lib.body_check_left() == 0
 
 
@@ -91,7 +91,7 @@ def test_the_next_check_reads_nothing_twice(lib):
     put(lib, ["mixed", "same", "mixed", "same"])
     lib.run_body_check()
     n = len(lib.reads)
-    assert 0 < n <= 4 * bodies.MORE and len(set(lib.reads)) == n
+    assert 0 < n <= 4 * 16 and len(set(lib.reads)) == n
     for g in lib._cg_state("acts")["groups"]:
         g.pop("bodies"), g.pop("looked")
     lib.run_body_check()
@@ -162,3 +162,40 @@ def test_look_again_in_positions_starts_the_check(lib, monkeypatch):
                 break
             time.sleep(.05)
         assert len(done) == n
+
+
+def test_strays_go_to_the_end_of_a_batch_and_nothing_is_lost(lib):
+    put(lib, ["strays", "mixed", "mixed"])
+    was = lib._cg_state("acts")["groups"][0]["items"][:]
+    lib.run_body_check()
+    now = next(g for g in lib._cg_state("acts")["groups"] if g["id"] == "strays0")
+    kinds = [lib.shows[f"/{x[2]}.mp4"] for x in now["items"]]
+    assert kinds[:10] == [39] * 10 and 39 not in kinds[10:] and sorted(now["items"]) == sorted(was)
+    assert order(lib)[0] == "strays"
+
+
+def test_performers_still_take_turns_among_those_that_belong():
+    p = [SHAPES[0][None]] * 13 + [SHAPES[k][None] for k in range(5, 10)]
+    casts = [("a",)] * 6 + [(f"b{i}",) for i in range(12)]
+    got = bodies.tidy(p, casts, list(range(18)))
+    assert sorted(got) == list(range(18)) and set(got[13:]) == set(range(13, 18))
+    assert len({casts[i] for i in got[:8]}) == 8                     # her five others wait, but still come before the strays
+
+
+def test_a_batch_only_partly_the_same_comes_behind_one_that_is(lib):
+    put(lib, ["strays", "same", "strays", "same"])
+    lib.run_body_check()
+    assert order(lib) == ["same", "same", "strays", "strays"]
+
+
+def test_saving_marks_what_was_on_your_screen_even_if_the_order_changed(lib):
+    put(lib, ["strays", "mixed"])
+    g = lib.concept_groups(bank="acts", n=6)["group"]
+    seen = [(x["key"], x["t"]) for x in g["items"]]
+    lib.run_body_check()
+    after = next(x for x in lib._cg_state("acts")["groups"] if x["id"] == g["id"])["items"][:6]
+    assert [(x[0], x[1]) for x in after] != seen
+    lib.concept_group_name(g["id"], "mine", no=[list(seen[0])], n=6, bank="acts", shown=[list(x) for x in seen])
+    slug = lib.concepts()[0]["slug"]
+    marks = {(x.key, round(x.time, 2)): x.label for x in lib._cx_store().for_profile(slug)}
+    assert set(marks) == set(seen) and marks[seen[0]] == 0 and sum(marks.values()) == 5

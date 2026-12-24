@@ -462,12 +462,18 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             why = self._cg_doubt(show, sids, which, pool, ends, raw)
             if more.get("disliked"):
                 why = "just as common where you gave a 👎"
+            if own == "acts":
+                near = apart(best)
+                spots = np.arange(len(best))           # the same number: the same kind of place
+                for i in range(len(best)):
+                    if spots[i] == i:
+                        spots[(near[i] > alike) & (spots == np.arange(len(best))) & (np.arange(len(best)) > i)] = i
+                more.update(place=round(float((near.sum() - len(best)) / (len(best) * (len(best) - 1))), 4), spots=spots.tolist())
             found.append({"id": f"{stamp}-{g}", "scenes": len(best) if like is not None else many or len({int(w) for w in which[mem]}),
                           "items": [item(i) for i in best], "edge": [item(i) for i in mix], "far": [item(i) for i in far],
                           "centre": [round(float(x), 5) for x in (raw[mem].mean(axis=0) if not own else centre)],
                           "why": why if like is None else None,
-                          "tight": float(sim[show].mean()), "names": [], **more,
-                          **({"place": round(float((apart(best).sum() - len(best)) / (len(best) * (len(best) - 1))), 4)} if own == "acts" else {})})
+                          "tight": float(sim[show].mean()), "names": [], **more})
             if job is not None and g % 20 == 0:
                 job.progress = {"stage": "grouping look-alikes", "done": g, "total": len(groups)}
         stage("checking them against your concepts")
@@ -1246,11 +1252,11 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                       x.get("scene_id")] for x in items]
 
     def concept_group_name(self, gid: str, name: str, no: list | None = None, n: int = SHOW,
-                           bank: str = "") -> dict:
+                           bank: str = "", shown: list | None = None) -> dict:
         """This group is `name`: its shown frames are yes, except the ones in `no`
-        ([[key, t], …]). Returns the short round that shows where it ends."""
+        ([[key, t], …]). `shown`: the ones on your screen, should their order have changed since. Returns the short round that shows where it ends."""
         if bank.startswith("all"):
-            return self._cg_in_mix(bank, gid, lambda gid, bank: self.concept_group_name(gid, name, no, n, bank))
+            return self._cg_in_mix(bank, gid, lambda gid, bank: self.concept_group_name(gid, name, no, n, bank, shown))
         from .concepts import _slug
 
         name = (name or "").strip()
@@ -1260,7 +1266,11 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         with self._cg_lock():
             st = self._cg_state(bank)
             i, g = self._cg_get(gid, bank)
-            items = [{**f, "label": 0 if (f["key"], f["t"]) in off else 1} for f in self._cg_frames(self._cg_own(g["items"], bank)[:n])]
+            own = self._cg_own(g["items"], bank)
+            if shown:
+                on = {(str(k), round(float(t), 2)) for k, t in shown}
+                own = [x for x in own if (x[0], round(float(x[1]), 2)) in on]
+            items = [{**f, "label": 0 if (f["key"], f["t"]) in off else 1} for f in self._cg_frames(own if shown else own[:n])]
             if not any(x["label"] for x in items):
                 raise ValueError("every frame is marked as not it — blacklist the batch instead")
             new = self._cx_find(name, bank.endswith("vr")) is None

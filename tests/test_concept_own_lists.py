@@ -621,3 +621,14 @@ def test_positions_from_all_sorts_of_places_come_first(lib):
     lib.run_concept_groups(bank="acts" + lib.side)
     g = [x for x in lib._cg_state("acts" + lib.side)["groups"] if not x["why"]]
     assert g and g[0]["place"] == min(x["place"] for x in g)
+
+
+def test_a_position_batch_knows_which_of_its_places_are_alike(lib):
+    lib.run_concept_groups(bank="acts" + lib.side)
+    for g in lib._cg_state("acts" + lib.side)["groups"]:
+        assert len(g["spots"]) == len(g["items"])
+        rooms = [int(lib.room[int(x[2])]) for x in g["items"]]
+        by = {}
+        for s, r in zip(g["spots"], rooms):
+            by.setdefault(s, []).append(r)
+        assert np.mean([max(v.count(x) for x in v) / len(v) for v in by.values()]) > .9
