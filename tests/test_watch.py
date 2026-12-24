@@ -131,7 +131,7 @@ def test_scheduler_waits_for_a_running_job_then_starts_one_ingest(svc, folder, m
         def running(self, k):
             return object() if k in running else None
 
-        def start(self, kind, fn):
+        def start(self, kind, fn, args=None):
             started.append(kind)
             return type("J", (), {"as_dict": lambda self: {"kind": kind}})()
 
@@ -175,7 +175,7 @@ class _Jobs:
     def running(self, k):
         return object() if k in self.live else None
 
-    def start(self, kind, fn):
+    def start(self, kind, fn, args=None):
         if kind in self.live:
             raise RuntimeError("busy")
         self.started.append((kind, fn))

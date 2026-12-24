@@ -151,3 +151,24 @@ def test_jobs_started_from_a_button_are_yours(tmp_path, monkeypatch):
     assert r["paused"] == [] and len(r["kept"]) == 2
     for k in ("upgrades", "embed"):
         jobs.running(k).request_cancel()
+
+
+def test_an_ingest_the_folder_watch_starts_is_automatic_but_check_now_is_yours(tmp_path):
+    class W(Svc):
+        def watch_tick(self, force=False):
+            return {"files": ["a.mp4"], "paths": ["/x"]}
+
+        def capabilities(self):
+            return {"ops": {"metadataScan": True}}
+
+        def run_ingest(self, job, **k):
+            _long(job)
+
+        def watch_started(self, files):
+            pass
+
+    for force, stopped in ((False, ["ingest"]), (True, [])):
+        jobs = JobManager()
+        j = app_mod._watch_go(W(), jobs, force=force)
+        assert app_mod._hold_jobs(None, jobs, 60) == stopped
+        j.request_cancel()
