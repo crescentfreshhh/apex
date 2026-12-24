@@ -590,16 +590,17 @@ class ConceptsMixin:
             looks, taught = None, True                          # what it goes by isn't the look
         else:
             looks, taught = self._cx_looks(slug, idx, side)
-        ranks = self._cx_checks(slug, idx, p, max(1, n // 3) if n > 1 else int(rng.random() < 0.3), seen_scene, rng, draw, ahead)
+        many = max(1, n // 3) if n > 1 else int(rng.random() < 0.3)
+        ranks = self._cx_checks(slug, idx, p, many, seen_scene, rng, draw, ahead)
         checks = list(ranks)
         seen_scene |= {str(idx.scene_ids[i]) for i in checks}
-        total, n = n, n - len(checks)
+        total, n = n, n - min(len(checks), many)                # (ahead: there are spare ones)
         soon = self.__dict__.setdefault("_cx_soon", {})
-        was = None if ahead or draw is None else soon.pop(slug, None)
+        was = None if draw is None else soon.get(slug) if ahead else soon.pop(slug, None)
         if was and p is not None and was[:3] == (draw, id(idx), getattr(idx, "gen", 0)):
-            take(was[3], n)                                     # got ready while you answered
+            take(was[3], n)                                     # got ready while you answered: kept
         if looks is not None and not (looks["spread"] and p is not None):
-            self._cx_by_look(looks, p, total, len(checks), take, picked, side)
+            self._cx_by_look(looks, p, total, total - n, take, picked, side)
         elif p is not None:                                     # a detail (hair, a prop) that turns up in every look: anywhere
             take(mine[np.argsort(np.abs(p[mine] - 0.5))[:deep]], total - total // 3)  # least sure first
             take(mine[np.argsort(-p[mine])[:deep]], n)                      # a few it's sure of
@@ -658,7 +659,7 @@ class ConceptsMixin:
             pool = [pool[i] for i in rng.permutation(len(pool))]
         else:                                          # as random, but each scene's place in it stays if the others change
             pool.sort(key=lambda n: zlib.crc32(f"{draw}:{order[n]}".encode()))
-        out = {best[order[n]]: int(n) for n in pool[:k]}
+        out = {best[order[n]]: int(n) for n in pool[:k + 2 * ahead]}      # two spare: your next answers may rule one out
         if ahead:                                      # nothing's been asked yet
             return out
         now["left"] = {(idx.keys[i], round(float(idx.times[i]), 2)) for i in out}

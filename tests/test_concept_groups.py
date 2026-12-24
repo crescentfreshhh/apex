@@ -521,13 +521,17 @@ def test_the_next_set_is_ready_while_you_answer_and_the_score_stays_fair(svc, wo
         was = svc._cx_reg_path().read_bytes()
         soon = svc.concept_candidates(slug, 6, skip=shown, draw=k, ahead=True)
         assert svc._cx_reg_path().read_bytes() == was
-        out = _answer(svc, slug, fr[2:], yes)                                     # the set on screen still counts in full
+        _answer(svc, slug, fr[2:-2], yes)
+        late = svc.concept_candidates(slug, 6, skip=shown, draw=k, ahead=True)      # near the end: what those answers changed
+        out = _answer(svc, slug, fr[-2:], yes)                                    # the set on screen still counts in full
         scored.append(out[-1]["checks"])
         fr = svc.concept_candidates(slug, 6, skip=shown, draw=k)
+        soon = [*soon, *late]
         got = {(x["key"], x["t"]) for x in soon}
         ready, same = ready + sum((x["key"], x["t"]) in got for x in fr), same + len(fr)
         assert len(fr) == 6 and not {x["scene_id"] for x in fr} & set(shown) and len({x["scene_id"] for x in fr}) == 6
         assert sum(x["check"] for x in fr) == 2
+        assert len(soon) >= 6                                                     # (and spare checks, while there are any)
     assert ready >= 0.8 * same and scored == [2, 4, 6]
 
 
@@ -542,4 +546,4 @@ def test_what_is_checked_is_still_drawn_at_random(svc, words):
             if x["check"]:
                 n[x["rank"]] = n.get(x["rank"], 0) + 1
     seen = np.array(sorted(n.values()))
-    assert len(seen) > 10 and seen.sum() == 900 and seen.max() < 3 * seen.mean() and seen.min() > seen.mean() / 3
+    assert len(seen) > 10 and seen.sum() == 1500 and seen.max() < 3 * seen.mean() and seen.min() > seen.mean() / 3

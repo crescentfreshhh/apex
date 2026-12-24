@@ -5882,7 +5882,7 @@ window.addEventListener("keydown", (e) => {              // before the page's ow
 }, true);
 
 // --- teaching one concept: it takes the top of the page until you're done --------------------------
-const cxT = { slug: null, items: [], ans: [], at: 0, cols: 1, from: null, shown: new Set(), queue: [], back: 0, gen: 0, saves: Promise.resolve(), timer: 0, draw: 0, soon: 0 };
+const cxT = { slug: null, items: [], ans: [], at: 0, cols: 1, from: null, shown: new Set(), queue: [], back: 0, gen: 0, saves: Promise.resolve(), timer: 0, soon: 0, ready: 0, cut: new Set() };
 const cxOn = () => !!cxT.slug;
 const cxScroller = () => { let e = $("#lab"); while (e && !/auto|scroll/.test(getComputedStyle(e).overflowY)) e = e.parentElement; return e || document.scrollingElement; };
 async function cxTeach(slug) {
@@ -5898,7 +5898,7 @@ async function cxTeach(slug) {
 async function cxMore() {
   clearTimeout(cxT.timer);
   const g = ++cxT.gen, slug = cxT.slug;
-  cxT.items = []; cxT.ans = []; cxT.at = 0; const draw = cxT.soon || cxDrawNo(); cxT.soon = 0;
+  cxT.items = []; cxT.ans = []; cxT.at = 0; const draw = cxT.soon || cxDrawNo(); cxT.soon = 0; cxT.ready = 0; cxT.cut.clear();
   cxDraw("Finding frames to ask you about…");
   try {
     const n = cxFit(...cxTeachRoom()).n;                  // as many as fit without scrolling
@@ -5911,14 +5911,16 @@ async function cxMore() {
   } catch (e) { if (g === cxT.gen) cxDraw(e.message); }
 }
 const cxDrawNo = () => 1 + Math.floor(Math.random() * 2 ** 31), cxSkip = () => [...cxT.shown].slice(-600).join(",");
-async function cxAhead() {                               // a third of the way in: the next set's pictures, cut while you answer
-  if (cxT.soon || !cxT.items.length || cxT.items.length - cxLeft() < cxT.items.length / 3) return;
-  const g = cxT.gen, slug = cxT.slug, n = cxT.items.length, w = cxT.w; cxT.soon = cxDrawNo();
+async function cxAhead() {                               // a third of the way in: the next set's pictures, cut while you answer; near the end, what your answers changed
+  const left = cxLeft(), all = cxT.items.length, at = left <= Math.max(2, all / 4) ? 2 : all - left >= all / 3 ? 1 : 0;
+  if (!all || at <= cxT.ready) return;
+  cxT.ready = at;
+  const g = cxT.gen, slug = cxT.slug, n = cxT.items.length, w = cxT.w; cxT.soon ||= cxDrawNo();
   try {
     await cxT.saves;
     if (g !== cxT.gen) return;
     const next = await api(`/api/concepts/${encodeURIComponent(slug)}/teach?n=${n}&fresh=1&ahead=1&draw=${cxT.soon}&skip=${cxSkip()}`);
-    if (cxT.slug === slug) next.forEach((x) => lanePrefetch(cxPic(x, w)));
+    if (cxT.slug === slug) next.map((x) => cxPic(x, w)).filter((u) => !cxT.cut.has(u)).forEach((u) => { cxT.cut.add(u); lanePrefetch(u); });
   } catch { /* only a head start */ }
 }
 function cxDraw(say = "") {
