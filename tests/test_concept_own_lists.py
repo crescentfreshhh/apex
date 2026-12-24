@@ -233,3 +233,36 @@ def test_the_page_starts_it_and_reading_changes_nothing(lib, monkeypatch):
             break
         time.sleep(0.1)
     assert d["group"] and d["group"]["like"] == "acts", d["job"]
+
+
+def test_a_big_library_gets_more_than_a_hundred_positions_rare_ones_too():
+    from peaks.web import cxgroups as G
+
+    r = np.random.default_rng(5)
+    g = lambda *n: _unit(r.standard_normal((*n, 128)))  # noqa: E731
+    many, scenes = 140, 3000
+    often = 1 / np.arange(1, many + 1)
+    is_ = np.stack([r.choice(many, 3, replace=False, p=often / often.sum()) for _ in range(scenes)])
+    what, which = np.repeat(is_.ravel(), 5), np.repeat(np.arange(scenes), 15)
+    X = _unit(g(many)[what] + 0.7 * g(len(what))).astype(np.float32)
+    rare = [p for p in range(many) if 12 <= (is_ == p).any(axis=1).sum() < 40]
+    assert len(rare) >= 20
+
+    def found(k):
+        groups = G.ConceptGroupsMixin._cg_apart_groups(X, which, k, 0, G.OWN_SAME["acts"], True)
+        n = [np.bincount(what[m], minlength=many) for m in groups]
+        return {int(b.argmax()) for b in n if b.max() >= 0.8 * b.sum()}, len(groups)
+
+    few, _ = found(100)
+    lots, n = found(int(np.clip(10_000 // G.SCENES_PER_MORE["acts"], *G.OWN["acts"])))
+    assert len(few) < 100 < 125 <= len(lots) and n <= 1.5 * many
+    assert len(lots & set(rare)) >= 0.8 * len(rare)
+    assert {k: int(np.clip(500 // G.SCENES_PER_MORE[k], *G.OWN[k])) for k in G.OWN} == {"acts": 100, "wear": 100, "body": 30}
+
+
+@pytest.mark.parametrize("src", list(TRUTH))
+def test_it_says_how_many_moments_it_read(lib, src):
+    bank = src + lib.side
+    assert lib.concept_groups(bank=bank)["read"] is None
+    lib.run_concept_groups(bank=bank)
+    assert lib.concept_groups(bank=bank)["read"] == {"frames": N * F, "scenes": N}            # this side only

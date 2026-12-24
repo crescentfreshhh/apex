@@ -56,7 +56,8 @@ SAME = 0.85                # two groups this alike are the same pattern
 MOSTLY = 0.6               # "mostly" one performer / studio / the ends of scenes
 COMMON = 0.3               # …unless that performer or studio is this much of the pool anyway
 IDENTICAL = 0.97           # frames this alike across scenes are blanks and title cards, not a pattern
-OWN = {"acts": 100, "wear": 100, "body": 30}       # lists with a view of their own, and at most this many groups in each
+OWN = {"acts": (100, 1000), "wear": (100, 250), "body": (30, 30)}      # lists with a view of their own, and at most this many groups in each: in a small library, in a big one
+SCENES_PER_MORE = {"acts": 10, "wear": 25, "body": 25}      # …one for every this many scenes in between (measured: beyond these it's mostly repeats and muddle)
 OWN_SAME = {"acts": 0.75, "wear": 0.72, "body": 0.6}     # two groups this alike there are the same pattern: they sit closer than whole looks do
 BANKS = ("", "vr", "love", "lovevr", "moments", "momentsvr", *(b + v for b in OWN for v in ("", "vr")))     # patterns in flat scenes and in VR ones; the same, from your Légendaires; from your moments
 LOVE_MIN = 40              # "What I love" needs this many Légendaires, and as many others to compare with
@@ -76,6 +77,7 @@ ENDS = 0.02                # first / last share of a scene
 STILL = 0.4                # Positions: a scene that changes less than this, next to the usual one, says nothing
 SCENES_PER_GROUP = 25      # Outfits, Bodies: they last, so scenes count there and not frames
 SAMPLE_ALL = 160_000       # frames the groups are learned from when it's every scene; then every frame is read
+CLEAREST, SHARPEN = 16, 3  # Positions, Outfits, Bodies: a group goes by what this many of its clearest scenes share, found again this many times
 AT_ONCE = 16_384           # frames read at a time
 WAIT_FOR = ("ingest", "embed", "fix", "warmup", "sync", "backup", "restore")
 
@@ -231,8 +233,9 @@ class ConceptGroupsMixin:
             first = order[np.sort(np.unique(which[order], return_index=True)[1])]
             groups = [(first[:KEEP_FRAMES * (1 if whom is None else 4)], {"like": own, "c": q})]
         elif own:
+            most = int(np.clip(len(everyone) // SCENES_PER_MORE[own], *OWN[own]))
             groups = [(m, {}) for m in self._cg_apart_groups(
-                X, min(OWN[own], len(X) // FRAMES_PER_GROUP if own == "acts" else len(np.unique(which)) // SCENES_PER_GROUP), turn, OWN_SAME[own])]
+                X, which, min(most, len(X) // FRAMES_PER_GROUP if own == "acts" else len(np.unique(which)) // SCENES_PER_GROUP), turn, OWN_SAME[own], own != "body")]
         elif love:
             groups = self._cg_love(X, which, sids, pool)
         elif moments:
@@ -384,6 +387,9 @@ class ConceptGroupsMixin:
             if moments:
                 tally["moments"] = int(at1.sum())
             mine = [g for g in state["groups"] if g.get("like") and not g.get("again")]      # batches you asked for stay first
+            x = view[0] if view is not None else own and self._cx_clip(load=False) or idx
+            read = [x._key_rows.get(spans[w][2], (0, 0)) for w in everyone] if every else []
+            state["read"] = {"frames": int(sum(b - a for a, b in read)), "scenes": sum(b > a for a, b in read)} if every else None
             state.update(groups=mine + fresh, turn=turn + 1, tally=tally if love or moments else None, mean=[round(float(x), 5) for x in mean], at=time.time(), last=None)
             self._cg_save(bank)
         return {"groups": len(fresh), "frames": len(X), "scenes": len({int(w) for w in which})}
@@ -591,21 +597,46 @@ class ConceptGroupsMixin:
         return (total[p] + S) / (n[p] + 1)[:, None], p
 
     @staticmethod
-    def _cg_apart_groups(X, k: int, seed: int, alike: float) -> list:
-        """Fewer, bigger groups; ones that turn out alike are one."""
+    def _cg_apart_groups(X, which, k: int, seed: int, alike: float, sharpen: bool) -> list:
+        """Many small groups, each sharpened to what its clearest scenes share; ones that turn
+        out alike are one. Without that a high `k` mostly gives muddled groups. (Not for builds,
+        one frame a scene and each shading into the next: those are only merged.)"""
         from sklearn.cluster import MiniBatchKMeans
 
-        lab = MiniBatchKMeans(max(3, k), batch_size=4096, n_init=3, max_iter=60, random_state=seed).fit_predict(X)
+        k = max(3, k)
+        lab = MiniBatchKMeans(k, batch_size=4096, n_init=3, max_iter=60, random_state=seed).fit_predict(X)
         parts = sorted((m for g in range(k) if len(m := np.flatnonzero(lab == g))), key=len, reverse=True)
-        out, mid = [], X.mean(axis=0)
-        for m in parts:
-            c = _unit(X[m].mean(axis=0) - mid)
-            same = next((o for o in out if float(o[0] @ c) >= alike), None)
-            if same is None:
-                out.append([c, [m]])
-            else:
-                same[1].append(m)
-        return [np.sort(np.concatenate(ms)) for _, ms in out]
+        C, mid = np.stack([X[m].mean(axis=0) for m in parts]), X.mean(axis=0)
+        if not sharpen:
+            out: list = []
+            for m, c in zip(parts, _unit(C - mid)):
+                same = next((o for o in out if float(o[0] @ c) >= alike), None)
+                if same is None:
+                    out.append([c, [m]])
+                else:
+                    same[1].append(m)
+            return [np.sort(np.concatenate(ms)) for _, ms in out]
+        C = _unit(C)
+        cut = np.flatnonzero(np.r_[True, np.diff(which) != 0])      # the frames are in scene order: where each scene starts
+        end, n = np.r_[cut[1:], len(which)], min(CLEAREST, len(cut))
+        for _ in range(SHARPEN):
+            for i in range(0, len(C), 64):
+                sim = X @ C[i:i + 64].T
+                best = np.maximum.reduceat(sim, cut, axis=0)
+                for j in range(sim.shape[1]):
+                    at = np.argpartition(-best[:, j], n - 1)[:n]    # the best frame of each of the n best scenes
+                    C[i + j] = _unit(X[[cut[a] + int(np.argmax(sim[cut[a]:end[a], j])) for a in at]].mean(axis=0))
+        keep: list = []
+        A = _unit(C - mid)
+        for i in range(len(C)):
+            if not keep or float((A[keep] @ A[i]).max()) < alike:
+                keep.append(i)
+        near, sure = np.empty(len(X), np.int64), np.empty(len(X), np.float32)
+        for i in range(0, len(X), AT_ONCE):
+            sim = X[i:i + AT_ONCE] @ C[keep].T
+            near[i:i + AT_ONCE], sure[i:i + AT_ONCE] = sim.argmax(axis=1), sim.max(axis=1)
+        groups = [np.flatnonzero(near == g) for g in range(len(keep))]
+        return [m[sure[m] >= np.median(sure[m])] for m in groups if len(m)]      # the clearer half stands for it
 
     def _cg_love_pool(self, idx, vr: bool) -> dict:
         """{scene id: row} of your Légendaires and the other graded scenes."""
@@ -901,7 +932,7 @@ class ConceptGroupsMixin:
         """The next group to look at. Read-only."""
         with self._cg_lock():
             st = self._cg_state(bank)
-            out = {"at": st["at"], "left": len(st["groups"]), "group": None,
+            out = {"at": st["at"], "left": len(st["groups"]), "group": None, "read": st.get("read"),
                    "undo": (st["last"] or {}).get("label"),
                    "skipped": sum(self._cg_old_skip(s) for s in st["seen"]), "tally": None}
             if t := st.get("tally"):                   # with what you named or blacklisted since it looked

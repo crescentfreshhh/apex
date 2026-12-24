@@ -6445,7 +6445,7 @@ function cgRender() {
   const why = !run && d.job?.status === "error" && (d.job.bank || "") === cgBank() ? String(d.job.error || "").replace(/^\w+Error: /, "") : "";
   const head = `<div class="cx-teach-h"><h3>Discover</h3>
       <span class="seg cg-from" title="Where the patterns come from">${CG_FROM.map(([k, nm]) => `<button data-cg-from="${k}" class="${k === cgSrc ? "on" : ""}" aria-pressed="${k === cgSrc}">${nm}</button>`).join("")}</span>
-      <span class="faint small">${run ? esc(d.job.stage || "starting") + "…" : d.at ? `${plural(d.left, "pattern")} to look at` : ""}</span>
+      <span class="faint small">${run ? esc(d.job.stage || "starting") + "…" : d.at ? `${plural(d.left, "pattern")} to look at${d.read ? `, from all ${d.read.frames.toLocaleString()} ${cxVr ? "VR" : "flat"} moments` : ""}` : ""}</span>
       <span class="grow"></span>${undo}${d.skipped && !run ? `<button class="btn sm ghost" data-cg-unskip title="The old Skip button hid these for good">Bring back ${d.skipped} skipped</button>` : ""}${find}</div>`;
   if (run && cg.want?.bank === cgBank()) {               // not the batch that happened to be next
     box.innerHTML = head + `<div class="cg-want">${cg.want.pic ? `<img data-lsrc="${esc(cg.want.pic)}&size=640" alt="The frame you picked" />` : ""}<p>Looking through every scene for the same ${CG_OWN[cgSrc][1]}${cg.want.name ? `, for “${esc(cg.want.name)}”` : ""}…</p></div>`;
