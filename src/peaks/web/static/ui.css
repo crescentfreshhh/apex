@@ -2135,3 +2135,12 @@ body.cxl-on .cxl { display: block; position: relative; height: 90px; padding-top
   .rv-bar { height: 62px; } .rv-bar .rv-grades .n { font-size: 20px; } .rv-bar .rv-grades .k, .rv-bar .rv-grades .d { font-size: 15px; } .rv-bar #rv-file, .rv-bar .rv-nav-b b { font-size: 17px; }
   .rv-id h1 { font-size: 26px; } .rv-id #rv-sub, #rv-list, .rv.wide .facts, #rv-s-cx .cxl, .rv.wide .rv-side .small, .rv.wide .cat-whorec, .rv.wide .pb, .rv.wide .qi, .rv.wide .crit-c, .rv.wide .crit-b { font-size: 16px; } .rv.wide .rv-side h3 { font-size: 18px; } #rv-s-cx .cxl-r { height: 30px; } #rv-lists button { font-size: 16px; }
 }
+
+/* ⋯ on a picture: find more like it */
+.cg-w { position: relative; min-width: 0; }
+.cx-dot { position: absolute; top: 8px; right: 8px; z-index: 1; width: 36px; height: 32px; padding: 0; border: 0; border-radius: 9px; background: rgba(7, 7, 9, .72); color: #fff; font-size: 20px; line-height: 1; cursor: pointer; }
+.cx-dot:hover { background: rgba(7, 7, 9, .95); } .cx-dot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.likem button { padding: 10px; } .likem .vm-h { overflow-wrap: anywhere; }
+.cg-want { display: flex; align-items: center; gap: 16px; margin: 8px 0; } .cg-want img { width: 240px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 10px; background: #000; } .cg-want p { margin: 0; color: var(--dim); }
+@media (min-width: 2200px) { .cx-dot { width: 46px; height: 40px; font-size: 25px; } .likem { font-size: 17px; min-width: 250px; } .likem button { padding: 12px 14px; } }
+@media (max-width: 800px) { .cx-dot { width: 44px; height: 40px; top: 4px; right: 4px; } .likem button { padding: 13px 12px; } .cg-want img { width: 40vw; } }

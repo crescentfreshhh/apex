@@ -89,3 +89,65 @@ def test_the_api_counts_down_and_carrying_on_restarts_at_once(tmp_path, monkeypa
     assert c.get("/api/hold").json()["held"]
     off = c.delete("/api/hold").json()
     assert off["held"] is False and off["started"] == []
+
+
+def test_what_you_started_yourself_keeps_running(tmp_path):
+    jobs, svc = JobManager(), Svc()
+    mine = jobs.start("embed", _long, args={"manual": True})
+    zoom = jobs.start("zoom", _long, args={"manual": True})
+    auto = jobs.start("upgrades", _long)
+    assert app_mod._hold_jobs(svc, jobs, 60) == ["upgrades"]
+    assert _wait(lambda: auto.status == "paused")
+    assert not mine.cancelled and not zoom.cancelled and jobs.held_restart == []
+    # the memory guard's pause stops those too
+    assert set(app_mod._hold_jobs(svc, jobs, 30, why=app_mod.RUNAWAY_FOR)) == {"zoom", "embed"}
+    assert _wait(lambda: mine.status == "paused" and zoom.status == "paused")
+    app_mod._hold_tick(svc, jobs)
+    assert jobs.running_kinds() == [] and "zoom" in jobs.paused_snapshot()
+
+
+def test_what_you_ask_for_during_the_pause_takes_its_turn_and_nothing_else_does(tmp_path):
+    jobs, svc = JobManager(), Svc()
+    ran = []
+    svc.run_motion = lambda job, **k: ran.append("motion")
+    svc.run_zoom = lambda job, **k: ran.append("zoom")
+    app_mod._hold_jobs(svc, jobs, 60)
+    jobs.pause_put("zoom", {"for": app_mod.HOLD_FOR, "args": {}, "at": 0})                     # automatic: waits
+    jobs.pause_put("motion", {"for": "Embed", "args": {"manual": True}, "at": 0, "queued": True})   # yours
+    assert app_mod._hold_tick(svc, jobs) is True
+    assert _wait(lambda: ran == ["motion"] and not jobs.running_kinds())
+    app_mod._hold_tick(svc, jobs)
+    assert ran == ["motion"] and list(jobs.paused_snapshot()) == ["zoom"]
+
+
+def test_the_clock_starts_nothing_during_the_pause_and_everything_looks_again_after(tmp_path):
+    from peaks.web.scheduler import Scheduler, Step
+
+    now, held, ran = [1000.0], [True], []
+    s = Scheduler([Step("hold", lambda: held[0], lambda t: 5000.0 if held[0] else None, stops_rest=True),
+                   Step("watch", lambda: ran.append("watch"), every=60),
+                   Step("resume", lambda: ran.append("resume")),
+                   Step("library", lambda: ran.append("library"), every=300, on_event=False)], clock=lambda: now[0])
+    s.run_due(event=True)
+    for _ in range(10):
+        now[0] += 61
+        s.run_due()
+        assert s.sleep_for() > 1.0                  # and it isn't spinning on what it skipped
+    assert "watch" not in ran and "resume" not in ran and "library" in ran
+    now[0], held[0] = 5000.0, False                 # the pause runs out by itself
+    s.run_due()
+    assert "watch" in ran and "resume" in ran
+
+
+def test_jobs_started_from_a_button_are_yours(tmp_path, monkeypatch):
+    from test_snappy import _client
+
+    c, app = _client(tmp_path, monkeypatch, lambda: {"n": 1})
+    jobs, svc = app.state.jobs, app.state.service
+    monkeypatch.setattr(svc, "run_upgrade_pass", lambda job: _long(job), raising=False)
+    monkeypatch.setattr(svc, "run_embed", lambda job, **k: _long(job), raising=False)
+    assert c.post("/api/upgrades/run").status_code == 200 and c.post("/api/embed").status_code == 200
+    r = c.post("/api/hold?minutes=60").json()
+    assert r["paused"] == [] and len(r["kept"]) == 2
+    for k in ("upgrades", "embed"):
+        jobs.running(k).request_cancel()

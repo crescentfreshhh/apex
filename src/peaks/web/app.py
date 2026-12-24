@@ -791,7 +791,7 @@ def create_app(cfg=None):
                 overrides["model"] = models[0]
             target = lambda j: service.run_embed(j, limit=limit, **overrides)  # noqa: E731
         try:
-            job = jobs.start("embed", _way_then(jobs, "Embedding", target),
+            job = jobs.start("embed", _way_then(jobs, "Embedding", target), args=ASKED,
                              blockers=("ingest", "fix", "restore", "warmup"))
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))
@@ -985,7 +985,7 @@ def create_app(cfg=None):
     @app.post("/api/fix")
     def start_fix(limit: int = Query(0)):
         try:
-            job = jobs.start("fix", _way_then(jobs, "Retrying failed", lambda j: service.run_fix(j, limit=limit)),
+            job = jobs.start("fix", _way_then(jobs, "Retrying failed", lambda j: service.run_fix(j, limit=limit)), args=ASKED,
                              blockers=("ingest", "embed", "restore", "warmup", "sync"))
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))
@@ -1369,7 +1369,7 @@ def create_app(cfg=None):
         # hands-off training: once enough new ratings pile up, retrain the taste
         # model in the background so "Train now" is optional. One train at a time.
         res["autotrain"] = False
-        if service.autotrain_due(profile):
+        if service.autotrain_due(profile) and not jobs.held():
             try:
                 jobs.start("train", lambda j: service.train_taste(profile=profile, mode="quick"))
                 service.reset_labels_since_train()
@@ -1445,7 +1445,7 @@ def create_app(cfg=None):
         """The full Train & measure, as a background job (progress in the tray)."""
         try:
             job = jobs.start("taste-measure", lambda j: service.train_taste(
-                profile=profile, mode="full", job=j))
+                profile=profile, mode="full", job=j), args=ASKED)
         except RuntimeError:
             raise HTTPException(409, "a measure is already running")
         service.reset_labels_since_train()
@@ -1703,7 +1703,7 @@ def create_app(cfg=None):
         except Exception as exc:  # noqa: BLE001 — Stash unreachable and nothing cached
             raise HTTPException(503, f"Couldn't read performers from Stash: {exc}")
         in_lib = sum(1 for p in d["performers"] if p["lib"])
-        if d["photos_missing"] and d["photos_missing"] > 0.2 * max(1, in_lib) and not jobs.running("perf-photos"):
+        if d["photos_missing"] and d["photos_missing"] > 0.2 * max(1, in_lib) and not jobs.running("perf-photos") and not jobs.held():
             try:
                 jobs.start("perf-photos", service.warm_performer_photos)
             except RuntimeError:
@@ -2070,9 +2070,11 @@ def create_app(cfg=None):
 
     @app.post("/api/hold")
     def hold_on(minutes: float = Query(60, ge=1, le=24 * 60)):
-        """Pause all background work for `minutes` (1 hour by default)."""
+        """Pause all automatic work for `minutes` (1 hour by default); what you ask for still runs."""
         paused = _hold_jobs(service, jobs, minutes)
-        return {**hold_get(), "paused": [JOB_LABELS.get(k, k) for k in paused]}
+        kept = [k for k in (*PAUSABLE, *HOLD_STOPS) if k not in paused and jobs.running(k) is not None]
+        return {**hold_get(), "paused": [JOB_LABELS.get(k, k) for k in paused],
+                "kept": [JOB_LABELS.get(k, k) for k in kept]}
 
     @app.delete("/api/hold")
     def hold_off():
@@ -2098,7 +2100,7 @@ def create_app(cfg=None):
             raise HTTPException(501, caps["reason"] or f"this Stash version lacks {', '.join(missing)}")
         try:
             job = jobs.start("ingest", _way_then(jobs, "Ingest", lambda j: service.run_ingest(
-                j, embed_busy=lambda: jobs.running("embed") is not None)))
+                j, embed_busy=lambda: jobs.running("embed") is not None)), args=ASKED)
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))
         return job.as_dict()
@@ -2330,7 +2332,7 @@ def create_app(cfg=None):
     @app.post("/api/upgrades/run")
     def upgrades_run():
         try:
-            return jobs.start("upgrades", service.run_upgrade_pass).as_dict()
+            return jobs.start("upgrades", service.run_upgrade_pass, args=ASKED).as_dict()
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))
 
@@ -2591,7 +2593,7 @@ def create_app(cfg=None):
     @app.post("/api/discover/refresh")
     def discover_refresh():
         try:
-            return jobs.start("discover", service.run_discover).as_dict()
+            return jobs.start("discover", service.run_discover, args=ASKED).as_dict()
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))
 
@@ -2926,7 +2928,7 @@ def create_app(cfg=None):
         except ValueError as exc:
             raise HTTPException(409, str(exc))
         try:                                        # fill the new model's cache now (the sample is already in)
-            out["embed"] = jobs.start("embed", _way_then(jobs, "Embedding", lambda job: service.run_embed(job)),
+            out["embed"] = jobs.start("embed", _way_then(jobs, "Embedding", lambda job: service.run_embed(job)), args=ASKED,
                                       blockers=("ingest", "fix", "restore", "warmup")).as_dict()
         except RuntimeError:
             out["embed"] = None                     # one's running — the next pass picks it up
@@ -3051,17 +3053,18 @@ def create_app(cfg=None):
         try:
             return jobs.start("cxgroups", lambda j: service.run_concept_groups(j, wait_on=busy, bank=bank), args={"bank": bank}).as_dict(log_tail=1)
         except RuntimeError as exc:
-            raise HTTPException(409, str(exc))
+            raise HTTPException(409, "Discover is still searching. Try again when it's done" if jobs.running("cxgroups") else str(exc))
 
     @app.post("/api/concept-groups/like")
     def concept_groups_like(body: dict = Body(...)):
-        """{scene_id, t, bank}: a batch of what's like that frame, first in Positions, Outfits or Bodies."""
+        """{scene_id, t, bank, slug?}: a batch of what's like that frame, first in Positions, Outfits
+        or Bodies; without the scenes already marked for the concept `slug`."""
         bank = _bank(body.get("bank"))
         try:
             like = (str(body["scene_id"]), float(body["t"]))
-            return jobs.start("cxgroups", lambda j: service.run_concept_groups(j, bank=bank, like=like), args={"bank": bank}).as_dict(log_tail=1)
+            return jobs.start("cxgroups", lambda j: service.run_concept_groups(j, bank=bank, like=like, skip=str(body.get("slug") or "")), args={"bank": bank}).as_dict(log_tail=1)
         except RuntimeError as exc:
-            raise HTTPException(409, str(exc))
+            raise HTTPException(409, "Discover is still searching. Try again when it's done" if jobs.running("cxgroups") else str(exc))
         except (KeyError, TypeError, ValueError) as exc:
             raise HTTPException(400, f"which frame? ({exc})")
 
@@ -4112,6 +4115,7 @@ def _scheduled_embeds(service: Service, jobs: JobManager, state: dict, secs: flo
 # later — a Lab trial, Hearing, Motion, the zoom, picture — is asked to stop (each stops
 # between scenes and resumes from its cache), and is started again once the library
 # work is done.
+ASKED = {"manual": True}    # a job you started yourself: "Pause jobs" leaves it alone
 PAUSABLE = ("lab", "hear", "motion", "zoom", "picture", "faces")
 GPU_JOBS = ("embed", "ingest", "fix", "lab", "hear", "motion", "zoom", "faces")
 LIBRARY_WORK = ("ingest", "embed", "fix", "warmup", "sync", "backup", "restore")
@@ -4119,13 +4123,13 @@ WAY_WAIT_S = 180.0
 ALL_SCENES = 1_000_000      # "Run all": more than any library has          # how long heavy work waits for paused jobs to actually stop
 
 
-def _make_way(jobs: JobManager, for_what: str) -> list[str]:
+def _make_way(jobs: JobManager, for_what: str, keep_asked: bool = False) -> list[str]:
     import time as _t
 
     paused = []
     for k in PAUSABLE:
         j = jobs.running(k)
-        if j is None or j.cancelled:
+        if j is None or j.cancelled or (keep_asked and _asked(j)):
             continue
         j.paused_for = for_what
         j.log(f"paused for {for_what} — resumes automatically when it's done")
@@ -4187,8 +4191,11 @@ def _resume_paused(service: Service, jobs: JobManager) -> list[str]:
     only once its job has actually started (or turned out not to be due), so
     nothing behind it can jump the queue meanwhile."""
     waiting = jobs.paused_snapshot()
-    if not waiting or jobs.held() or any(jobs.running(k) for k in (*LIBRARY_WORK, *PAUSABLE)):
-        return []                                   # (paused by you: waits for the end of the pause)
+    if jobs.held():                                 # paused by you: only what you asked for goes
+        waiting = {} if jobs.held_strict() else {
+            k: e for k, e in waiting.items() if (e.get("args") or {}).get("manual")}
+    if not waiting or any(jobs.running(k) for k in (*LIBRARY_WORK, *PAUSABLE)):
+        return []
     timers = {"hear": _hear_next, "motion": _motion_next, "zoom": _zoom_next, "faces": _faces_next}
     for k in [k for k in RESUME_ORDER if k in waiting][:1]:
         e = waiting[k]
@@ -4442,7 +4449,7 @@ def _watch_go(service: Service, jobs: JobManager, force: bool = False):
         return out
 
     try:
-        job = jobs.start("ingest", _way_then(jobs, "Ingest", _ingest))
+        job = jobs.start("ingest", _way_then(jobs, "Ingest", _ingest), args=ASKED if force else None)
     except RuntimeError:
         return None                                # one started meanwhile: the next look goes
     service.watch_started(files)
@@ -4513,7 +4520,7 @@ def _kick_perf_grab(service: Service, jobs: JobManager) -> None:
     is still winding down, try again for a minute, then leave it to the next Find."""
     def start() -> bool:
         try:
-            jobs.start("perf-grab", lambda job: service.run_perf_grab_queue(job=job), args={"pid": None})
+            jobs.start("perf-grab", lambda job: service.run_perf_grab_queue(job=job), args={"pid": None, "manual": True})
             return True
         except RuntimeError:
             return False
@@ -4537,17 +4544,24 @@ HOLD_STOPS = ("ingest", "embed", "fix", "taste-measure", "upgrades", "discover",
 HOLD_RESTART = ("ingest", "embed", "fix")
 
 
+def _asked(job) -> bool:
+    """You started it yourself (not the scheduler)."""
+    return bool((getattr(job, "args", None) or {}).get("manual"))
+
+
 def _hold_jobs(service: Service, jobs: JobManager, minutes: float = 60, why: str = HOLD_FOR) -> list[str]:
-    """Pause all background work for `minutes`: the senses wait on the usual waiting
+    """Pause all automatic work for `minutes`. What you asked for yourself carries on,
+    and can still be started (the memory guard's pause stops that too). The senses wait on the usual waiting
     list (and resume in order afterwards); Ingest / Embed / Fix and the other heavy
     passes stop and the library ones start again when the pause ends. What you
     started that changes Stash or files mid-way (bulk grades, deletes, restore,
     sync, seedbox transfers) finishes. Returns what it paused."""
-    jobs.hold(minutes * 60)
-    paused = _make_way(jobs, why)
+    strict = why != HOLD_FOR
+    jobs.hold(minutes * 60, strict=strict)
+    paused = _make_way(jobs, why, keep_asked=not strict)
     for k in HOLD_STOPS:
         j = jobs.running(k)
-        if j is None or j.cancelled:
+        if j is None or j.cancelled or (_asked(j) and not strict):
             continue
         j.paused_for = why
         j.log(f"paused for {why} — {'starts again' if k in HOLD_RESTART else 'runs again on schedule'} when it ends")
@@ -4584,9 +4598,15 @@ def _restart_held(service: Service, jobs: JobManager) -> list[str]:
 
 
 def _hold_tick(service: Service, jobs: JobManager) -> bool:
-    """True while paused (the tick starts nothing). Once it's over, what the pause
+    """True while paused (the tick starts nothing but what you asked for). Once it's over, what the pause
     stopped is started again — then the tick carries on as usual."""
     if jobs.held():
+        if not jobs.held_strict():                # what you asked for still takes its turn
+            for go in (_start_dupe_drain, _resume_paused):
+                try:
+                    go(service, jobs)
+                except Exception:  # noqa: BLE001 — whatever happens here, the pause holds
+                    pass
         return True
     if jobs.held_restart and not any(jobs.running(k) for k in HOLD_RESTART):
         _restart_held(service, jobs)

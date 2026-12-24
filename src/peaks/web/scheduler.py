@@ -72,9 +72,20 @@ class Scheduler:
         with self._lock:
             now = self.clock()
             ran = []
+            held = False
             for st in self.steps:
                 nx = self.next.get(st.name)
                 by_clock = nx is not None and now >= nx
+                if held and st.on_event:             # paused: the clock starts nothing either
+                    if by_clock:
+                        self.ran[st.name] = now      # (looked at again in a minute)
+                    continue
+                if st.stops_rest and not event and not by_clock:
+                    try:
+                        held = bool(st.fn())
+                    except Exception:  # noqa: BLE001
+                        pass
+                    continue
                 if not ((event and st.on_event) or by_clock):
                     continue
                 ran.append(st.name)
@@ -83,8 +94,9 @@ class Scheduler:
                     out = st.fn()
                 except Exception:  # noqa: BLE001 — never let the scheduler die
                     out = None
-                if st.stops_rest and out:
-                    break
+                if st.stops_rest:
+                    held = bool(out)
+                    event = event or (by_clock and not held)    # the pause just ended: everything looks again
             if event:
                 self._last_event_run = now
             self.runs += 1

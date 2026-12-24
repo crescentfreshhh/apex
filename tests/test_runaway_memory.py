@@ -45,7 +45,7 @@ class _Jobs:
     def running(self, k):
         return None
 
-    def hold(self, sec):
+    def hold(self, sec, strict=False):
         self.held_for = sec
 
 

@@ -125,10 +125,11 @@ class ConceptGroupsMixin:
 
     # --- finding the groups (a job) --------------------------------------------------------
 
-    def run_concept_groups(self, job=None, wait_on=None, bank: str = "", like=None) -> dict:
+    def run_concept_groups(self, job=None, wait_on=None, bank: str = "", like=None, skip: str = "") -> dict:
         """Group the pool's frames by look. `wait_on()` names the library work that's
         running, if any: this waits its turn. `like` (scene id, time): one batch only, of
-        what's like that frame, put first in the list (Positions, Outfits and Bodies)."""
+        what's like that frame, put first in the list (Positions, Outfits and Bodies), without
+        the scenes you've already marked for the concept `skip`."""
         def stage(s):
             if job is not None:
                 job.progress = {"stage": s}
@@ -205,6 +206,13 @@ class ConceptGroupsMixin:
             return {"groups": 0}
         if own and len(np.unique(which)) < MIN_SCENES:
             raise RuntimeError(f"this needs at least {MIN_SCENES} {'VR' if vr else 'flat'} scenes to compare")
+        if like is not None and skip:
+            done = {str(x.scene_id or (idx.key_meta.get(x.key) or {}).get("scene_id")) for x in self._cx_store().for_profile(skip)}
+            fresh = np.fromiter((s not in done for s in sids), bool, count=len(sids))
+            keep = fresh[which]
+            X, raw, at, which = X[keep], raw[keep], at[keep], which[keep]
+            whom = None if whom is None else whom[keep]
+            everyone = everyone[fresh[everyone]]
         if stopped():
             return {"groups": 0}
         stage("grouping look-alikes")
@@ -335,7 +343,7 @@ class ConceptGroupsMixin:
             self._cg_names(found)
         if like is not None:
             if not found:
-                raise RuntimeError("Peaks found too few scenes like that frame")
+                raise RuntimeError("Peaks found too few scenes like that frame" + (" that you haven't marked yet" if skip else ""))
             with self._cg_lock():
                 state["groups"].insert(0, {**found[0], "again": False})
                 state["last"] = None

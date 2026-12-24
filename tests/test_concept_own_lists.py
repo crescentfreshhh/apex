@@ -164,6 +164,31 @@ def test_every_frame_of_every_scene_and_every_moment_counts(lib, monkeypatch):
     assert sum(w == 5 for w, _ in seen["learned"]) == 3                # two of its own, and the moment
 
 
+@pytest.mark.parametrize("src", list(TRUTH))
+def test_scenes_already_marked_for_the_concept_are_left_out(lib, src):
+    from peaks.labels import LabelStore
+
+    bank = src + lib.side
+    lib.run_concept_groups(bank=bank, like=("7", 20.0))
+    first = lib._cg_state(bank)["groups"][0]
+    lib.run_concept_groups(bank=bank, like=("7", 20.0), skip="nothing-marked")
+    assert lib._cg_state(bank)["groups"][0]["items"] == first["items"]               # no marks: the same batch
+    done = first["items"][:30]
+    with LabelStore.editing(lib._cx_labels_path()) as s:
+        for n, (key, t, sid) in enumerate(done):
+            s.add(key, t, n % 2, "mine", scene_id=sid)
+    lib.run_concept_groups(bank=bank, like=("7", 20.0), skip="mine")
+    g = lib._cg_state(bank)["groups"][0]
+    assert len(g["items"]) >= 12 and not {x[2] for x in done} & {x[2] for k in ("items", "edge", "far") for x in g[k]}
+    before = len(lib._cg_state(bank)["groups"])
+    with LabelStore.editing(lib._cx_labels_path()) as s:
+        for i in range(N - 5):
+            s.add(f"k{i}", 0.0, 1, "mine", scene_id=str(i))
+    with pytest.raises(RuntimeError, match="haven't marked"):
+        lib.run_concept_groups(bank=bank, like=("7", 20.0), skip="mine")
+    assert len(lib._cg_state(bank)["groups"]) == before
+
+
 def test_look_again_learns_from_other_frames(lib, monkeypatch):
     drawn, sample = [], type(lib)._cg_sample
 

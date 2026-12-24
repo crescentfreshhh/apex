@@ -145,13 +145,19 @@ class JobManager:
         # "Pause jobs for an hour": nothing starts on its own before this; the library
         # jobs the pause stopped (ingest / embed / fix) are started again after it
         self.hold_until = 0.0
+        self.strict_until = 0.0              # the memory guard's pause: what you asked for waits too
         self.held_restart: list[str] = []
 
-    def hold(self, seconds: float) -> None:
+    def hold(self, seconds: float, strict: bool = False) -> None:
         self.hold_until = time.time() + max(0.0, float(seconds))
+        if strict:
+            self.strict_until = self.hold_until
 
     def unhold(self) -> None:
-        self.hold_until = 0.0
+        self.hold_until = self.strict_until = 0.0
+
+    def held_strict(self) -> bool:
+        return time.time() < self.strict_until
 
     def held(self) -> bool:
         return time.time() < self.hold_until

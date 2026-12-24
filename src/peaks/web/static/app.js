@@ -4913,7 +4913,7 @@ async function cxmAnswer(label) {
 async function cxmLike(src) {
   if (cxM.busy) return;
   const st = cxlW.get(cxM.v), t = st.d.times[cxM.i], el = cxM.el; cxM.busy = true;
-  const ok = await cgLike(src, st.sid, t, !!st.d.vr); cxM.busy = false;
+  const ok = await cgLike(src, st.sid, t, !!st.d.vr, { pic: `/api/frame?key=${encodeURIComponent(st.d.key)}&t=${t}` }); cxM.busy = false;
   if (ok && cxM.el === el) cxmClose(false);
 }
 async function cxmUndo() {
@@ -5917,7 +5917,7 @@ function cxDraw(say = "") {
       <span class="cx-keys faint small" tabindex="0" title="Arrows move, Y or N answers (again takes it back), M shows more, Esc when done. ${c.yes ? "Frames like the ones you said yes to, and some near misses." : "A first round: some guesses from the name, some at random. Say yes to one and it follows that look."}">Keys</span><button class="btn" data-cx-more title="Other frames (M)">More</button>
       ${cxT.queue.length > 1 ? '<button class="btn" data-cx-next>Next concept</button>' : ""}<button class="btn pri" data-cx-close title="Back to the list (Esc)">Done</button></div>
     <div id="cx-count"></div>
-    <div class="cx-grid">${cxT.items.map((x, i) => `<div class="cx-cell" data-i="${i}"><img data-frame="${i}" alt="Frame ${i + 1}" />${x.guess != null ? `<em class="cx-guess">Peaks: ${x.guess >= 0.5 ? `${cxPc(x.guess)}% yes` : `${100 - cxPc(x.guess)}% no`}</em>` : ""}
+    <div class="cx-grid">${cxT.items.map((x, i) => `<div class="cx-cell" data-i="${i}"><img data-frame="${i}" alt="Frame ${i + 1}" />${likeDot(i)}${x.guess != null ? `<em class="cx-guess">Peaks: ${x.guess >= 0.5 ? `${cxPc(x.guess)}% yes` : `${100 - cxPc(x.guess)}% no`}</em>` : ""}
       <div class="cx-ans"><button data-cx-y>Yes</button><button data-cx-n>No</button></div></div>`).join("")}</div>
     ${say ? `<p class="dim">${esc(say)}</p>` : ""}`;
   cxPaint();
@@ -6281,7 +6281,7 @@ function cxRender() {
   box.innerHTML = `<div class="cx-teach-h"><b>Pick the frames that show something, then name it</b>
       <span class="faint small">Click to pick · ${cxR.sel.size} picked</span><span class="grow"></span>
       <button class="btn sm" data-cxr-more>🎲 New frames</button><button class="btn sm ghost" data-cxr-close>Close</button></div>
-    <div class="cx-grid two">${cxR.items.map((x, i) => `<div class="cx-cell cxr ${cxR.sel.has(i) ? "yes" : ""}" data-cxr="${i}"><img data-lsrc="${cxPic(x, 900)}" alt="" /></div>`).join("")}</div>
+    <div class="cx-grid two">${cxR.items.map((x, i) => `<div class="cx-cell cxr ${cxR.sel.has(i) ? "yes" : ""}" data-cxr="${i}"><img data-lsrc="${cxPic(x, 900)}" alt="" />${likeDot(i)}</div>`).join("")}</div>
     <div class="row cxr-bar">${cxpBox("cxr-name", cxR.name, "Name it: new, or one you have")}
       <label class="small"><input type="checkbox" id="cxr-rest" ${cxR.rest ? "checked" : ""} /> the rest are <b>not</b> it</label>
       <button class="btn pri sm" data-cxr-save ${cxR.sel.size ? "" : "disabled"}>Save ${cxR.sel.size || ""} as yes</button></div>`;
@@ -6324,7 +6324,7 @@ function cgFit() {                                       // Discover: frames, na
   if (!cg.round && cg.fitFor !== all.id) {               // a new batch: as many as fit. After that, the same ones
     const f = cxFit(...room, { least: Math.min(6, all.items.length), most: all.items.length });
     cg.fitFor = all.id; all.items = all.items.slice(0, f.n); cg.keep = f.n;
-    grid.querySelectorAll(".cg-cell").forEach((c, i) => { if (i >= f.n) c.remove(); });
+    [...grid.children].slice(f.n).forEach((c) => c.remove());
     const b = $("[data-cg-save]"); if (b) b.textContent = cgSaveText();
   }
   cxLay(grid, cxFit(...room, { n: all.items.length }));
@@ -6338,16 +6338,55 @@ const CG_OWN = {                                         // these three play the
   acts: ["Peaks takes out what stays the same through each scene, like the room, and groups what changes: position, angle, how close the camera is", "position"],
   wear: ["Peaks groups by clothes and accessories, not by the room", "outfit"],
   body: ["Peaks groups by build, one frame a scene, not by the room", "body type"] };
-async function cgLike(src, sid, t, vr) {                 // a frame you point at: a batch of what's like it, in Discover
+async function cgLike(src, sid, t, vr, { name = "", slug = "", pic = "" } = {}) {      // a frame you point at: a batch of what's like it, in Discover
   try {
-    await api("/api/concept-groups/like", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scene_id: sid, t, bank: src + (vr ? "vr" : "") }) });
+    if (cxOn()) await cxT.saves;                         // your answers so far count: those scenes are left out
+    await api("/api/concept-groups/like", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scene_id: sid, t, slug, bank: src + (vr ? "vr" : "") }) });
   } catch (e) { toast(e.message, true); return false; }
   cgSrc = src; try { localStorage.setItem("peaks.cgFrom", src); } catch { /* private window */ }
   cg.d = null; cg.round = null; cg.no.clear(); cg.name = "";
   if (!$("#viewer").hidden) closeViewer();
-  cxSetSide(vr, false); labCur = "concepts"; go("lab"); cgLoad();
+  if (cxOn()) cxDone();
+  $("#cx-rand").hidden = true; cxR.sel.clear(); cxR.name = "";
+  cxSetSide(vr, false); cg.want = { bank: cgBank(), name, pic }; labCur = "concepts"; go("lab"); cgLoad(); cgTop();
   return true;
 }
+// --- ⋯ on a picture: more like it, by position, outfit or build ----------------------------------
+const likeDot = (i) => `<button type="button" class="cx-dot" data-like="${i}" title="Find more like this" aria-label="Find more like frame ${i + 1}" aria-haspopup="menu">⋯</button>`;
+function likeOf(b) {                                     // the frame, and the concept you're working on if there is one
+  const i = +b.dataset.like, known = (name) => ({ name: name.trim(), slug: cxNamed(name)?.slug || "" });
+  if (b.closest("#cx-teach")) return { x: cxT.items[i], slug: cxT.slug, name: cxList.find((c) => c.slug === cxT.slug)?.name || "" };
+  if (b.closest("#cx-rand")) return { x: cxR.items[i], ...known(cxR.name) };
+  return cg.round ? { x: cg.round.items[i], slug: cg.round.slug, name: cg.round.name } : { x: cg.d?.group?.items[i], ...known(cg.name) };
+}
+function likeMenu(b) {
+  const { x, slug, name } = likeOf(b); if (!x) return;
+  vmenuClose();
+  const m = document.createElement("div"); m.id = "vmenu"; m.className = "vmenu likem"; m.setAttribute("role", "menu"); m.setAttribute("aria-label", "Find more like this");
+  m.innerHTML = `<div class="vm-h faint small">Find more like this${name ? `, for “${esc(name)}”` : ""}</div>${Object.entries(CG_OWN).map(([k, [, one]]) => `<button role="menuitem" data-k="${k}">Same ${one}</button>`).join("")}`;
+  document.body.append(m);
+  const r = b.getBoundingClientRect(), w = m.getBoundingClientRect(), under = r.bottom + 6 + w.height < innerHeight - 8;
+  m.style.left = `${Math.max(8, Math.min(r.right - w.width, innerWidth - w.width - 8))}px`;
+  m.style.top = `${Math.max(8, under ? r.bottom + 6 : r.top - w.height - 6)}px`;
+  m.likeFrom = b; m.likeTop = r.top; m.querySelector("button").focus({ preventScroll: true });
+  m.onclick = async (e) => {
+    const k = e.target.closest("[data-k]"); if (!k || cg.busy) return;
+    vmenuClose(); cg.busy = true;
+    try { await cgLike(k.dataset.k, x.scene_id, x.t, cxVr, { name, slug, pic: x.thumb }); } finally { cg.busy = false; }
+  };
+}
+document.addEventListener("click", (e) => {              // (capture: a click on ⋯ isn't one on the picture)
+  const b = e.target.closest?.("[data-like]"); if (b) { e.preventDefault(); e.stopPropagation(); likeMenu(b); }
+}, true);
+window.addEventListener("keydown", (e) => {              // while it's open its keys come before the page's
+  const m = $("#vmenu.likem"); if (!m || e.metaKey || e.ctrlKey || e.altKey) return;
+  const all = [...m.querySelectorAll("button")], at = all.indexOf(document.activeElement), step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (e.key === "Tab") return vmenuClose();
+  e.stopImmediatePropagation();
+  if (step) { e.preventDefault(); all[(at + step + all.length) % all.length].focus(); }
+  else if (e.key === "Escape") { e.preventDefault(); const b = m.likeFrom; vmenuClose(); b.focus({ preventScroll: true }); }
+  else if (e.key !== "Enter" && e.key !== " ") e.preventDefault();
+}, true);
 let cgSrc = (() => { try { const s = localStorage.getItem("peaks.cgFrom") ?? (localStorage.getItem("peaks.cgLove") === "1" ? "love" : ""); return CG_FROM.some(([k]) => k === s) ? s : ""; } catch { return ""; } })();
 const cgBank = () => cgSrc + (cxVr ? "vr" : "");
 function cgFrom(src) {
@@ -6365,7 +6404,11 @@ async function cgLoad() {
   cg.d = d;
   if (d.group?.id !== was) { cg.no.clear(); cg.name = ""; cg.fitFor = null; }
   else if (d.group && cg.fitFor === d.group.id) d.group.items = d.group.items.slice(0, cg.keep);
-  const on = d.job?.status === "running";
+  const on = d.job?.status === "running", w = cg.want;
+  if (w && !on) {                                        // the batch you asked for is here: with its name, if it had one
+    if (w.bank === bank && d.group?.like && d.job?.status !== "error") cg.name = w.name;
+    if (w.bank === bank || d.job?.bank !== w.bank) cg.want = null;
+  }
   if (ran && !on && d.job?.status === "error") toast(String(d.job.error || "").replace(/^\w+Error: /, ""), true);
   if (!cg.round) cgRender();
   if (on) cg.timer = setTimeout(cgPoll, 1500);
@@ -6383,7 +6426,7 @@ function cgNone(t) {                                   // an empty list says why
     !t.found ? (mom ? "No look came back in 5 different scenes yet." : "Nothing is clearly more common in your Légendaires yet.")
       : `It found ${plural(t.found, "look")}: ${all.map(([n, s]) => `${n} ${s}`).join(", ")}.`} Look again after you've ${more}.`;
 }
-const cgCell = (x, i, cls) => `<button type="button" class="cx-cell cg-cell ${cls}" data-cg="${i}"><img data-lsrc="${cxPic(x, 900)}" alt="Frame ${i + 1}" /></button>`;
+const cgCell = (x, i, cls) => `<div class="cg-w"><button type="button" class="cx-cell cg-cell ${cls}" data-cg="${i}"><img data-lsrc="${cxPic(x, 900)}" alt="Frame ${i + 1}" /></button>${likeDot(i)}</div>`;
 function cgRender() {
   const box = $("#cg"), d = cg.d, g = d?.group; if (!box || !d) return;
   const any = d.job?.status === "running", run = any && (d.job.bank || "") === cgBank(), typing = document.activeElement?.id === "cg-name" && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
@@ -6404,6 +6447,10 @@ function cgRender() {
       <span class="seg cg-from" title="Where the patterns come from">${CG_FROM.map(([k, nm]) => `<button data-cg-from="${k}" class="${k === cgSrc ? "on" : ""}" aria-pressed="${k === cgSrc}">${nm}</button>`).join("")}</span>
       <span class="faint small">${run ? esc(d.job.stage || "starting") + "…" : d.at ? `${plural(d.left, "pattern")} to look at` : ""}</span>
       <span class="grow"></span>${undo}${d.skipped && !run ? `<button class="btn sm ghost" data-cg-unskip title="The old Skip button hid these for good">Bring back ${d.skipped} skipped</button>` : ""}${find}</div>`;
+  if (run && cg.want?.bank === cgBank()) {               // not the batch that happened to be next
+    box.innerHTML = head + `<div class="cg-want">${cg.want.pic ? `<img data-lsrc="${esc(cg.want.pic)}&size=640" alt="The frame you picked" />` : ""}<p>Looking through every scene for the same ${CG_OWN[cgSrc][1]}${cg.want.name ? `, for “${esc(cg.want.name)}”` : ""}…</p></div>`;
+    return;
+  }
   if (!g) {
     box.innerHTML = head + `<p class="cap">${why ? esc(why) + "." : cgSrc === "moments" ? (d.at ? cgNone(d.tally)
       : `Peaks looks for what keeps coming back in the ${cxVr ? "VR " : ""}moments you saved or gave a 👍, and you say what it is.`)
@@ -6485,7 +6532,7 @@ $("#cg")?.addEventListener("click", (e) => {
 document.addEventListener("keydown", (e) => {            // Enter saves · N new batch · B blacklists
   if (!cgOpen() || cxOn() || !$("#viewer").hidden || !$("#cmdk").hidden || document.querySelector("dialog[open]") || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   if (e.target.id === "cg-name") { if (e.key === "Enter") { e.preventDefault(); cgSave(); } return; }
-  if (e.target.closest("input, select, textarea") || !(cg.round || cg.d?.group)) return;
+  if (e.target.closest("input, select, textarea") || !(cg.round || cg.d?.group) || cg.want && !$("#cg .cg-grid")) return;
   const k = e.key.toLowerCase();
   if (k === "enter" && !e.target.closest("button, a, summary")) { e.preventDefault(); cg.round ? cgRound() : cgSave(); }
   else if (k === "n") { e.preventDefault(); if (cg.round) { cg.round = null; cgRender(); } else cgLater(); }
@@ -8260,7 +8307,10 @@ document.addEventListener("touchstart", (e) => {
 ["touchend", "touchmove", "touchcancel"].forEach((k) => document.addEventListener(k, () => clearTimeout(vmenuPress), { passive: true }));
 document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#vmenu")) vmenuClose(); }, true);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") vmenuClose(); });
-window.addEventListener("scroll", vmenuClose, true);
+window.addEventListener("scroll", () => {                // (a scroll that ends just as you tap ⋯ isn't one away from it)
+  const m = $("#vmenu"); if (!m || m.likeFrom && Math.abs(m.likeFrom.getBoundingClientRect().top - m.likeTop) < 4) return;
+  vmenuClose();
+}, true);
 
 // while you're watching (a video playing on a page you can see), say so every 30 s:
 // the seedbox pull then eases off the disks the player reads from
@@ -10774,7 +10824,7 @@ document.addEventListener("click", (e) => {
   openTimeline(b.dataset.timeline);
 });
 
-// --- the top bar's ⏸: pause all background work for an hour (click again to carry on) ---
+// --- the top bar's ⏸: pause all automatic work for an hour (click again to carry on) ---
 const hold = { until: null, tick: 0 };
 function holdDraw() {
   const b = $("#btn-hold"); if (!b) return;
@@ -10783,8 +10833,8 @@ function holdDraw() {
   const on = !!hold.until;
   b.classList.toggle("held", on);
   b.textContent = on ? `▶ Resume · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` : "⏸ Pause jobs";
-  b.title = on ? "Background work is paused so grading stays snappy — click to carry on now"
-    : "Pause all background work for an hour, so grading stays snappy — click again to carry on";
+  b.title = on ? "Automatic jobs are paused. Anything you start yourself still runs. Click to carry on now"
+    : "Pause all automatic jobs for an hour. Anything you start yourself still runs. Click again to carry on";
   clearTimeout(hold.tick);
   if (on) hold.tick = setTimeout(holdDraw, 1000 - (Date.now() % 1000) + 5);
 }
@@ -10805,7 +10855,7 @@ $("#btn-hold")?.addEventListener("click", async (e) => {
     } else {
       const r = await api("/api/hold?minutes=60", { method: "POST" });
       hold.until = Date.now() / 1000 + r.left_s;
-      toast((r.paused && r.paused.length ? `Paused ${r.paused.join(", ")}` : "Nothing was running") + " — no background work for an hour");
+      toast((r.paused?.length ? `Paused ${r.paused.join(", ")}. ` : "") + (r.kept?.length ? `Still running, because you started it: ${r.kept.join(", ")}. ` : "") + "No automatic jobs for an hour; anything you start still runs");
     }
   } catch (err) { toast(err.message, true); }
   b.disabled = false;
