@@ -48,7 +48,7 @@ def _sigmoid(x):
 
 
 LOOKS, NO_LOOKS = 4, 8         # a concept taught from several batches keeps their looks apart
-STRIPS, SHOWN = 5, 0.6         # in the player: this many concepts of a scene, where it's at least this sure
+STRIPS, SHOWN = 12, 0.6        # in the player: this many concepts of a scene, where it's at least this sure
 VR_END = "--vr"                # a VR concept's slug
 APART = 0.65                   # frames less alike than this (1 - cosine) are different looks
 GOAL, SCORE_FROM, SCORE_LAST = 0.85, 12, 24    # "taught well": right this often on its surest scenes, from this many checks; over the last …
@@ -824,6 +824,10 @@ class ConceptsMixin:
             if spans:
                 top = np.sort(p)[-max(1, len(p) // 10):]
                 out["strips"].append({"slug": c["slug"], "name": c["name"], "score": round(float(top.mean()), 3), "spans": spans})
+        if out["strips"]:                                 # the ones that turn up more in your Légendaires, as last worked out
+            best = {c["concepts"][0] for c in self._fnd_read().get("more") or [] if len(c["concepts"]) == 1}
+            for s in out["strips"]:
+                s["best"] = s["slug"] in best
         out["strips"] = sorted(out["strips"], key=lambda s: -s["score"])[:STRIPS]
         return out
 

@@ -272,6 +272,7 @@ function showView(name) {
   if (name !== "lab" && typeof sxStop === "function") sxStop();
   pauseHiddenMedia();
   const smart = $("#side-smart"); if (smart) smart.hidden = !["catalogue", "review"].includes(name);
+  rvPlace();
   document.body.classList.remove("nav-open");
   $("#content")?.scrollTo(0, 0);
   if (location.hash.split("?")[0] !== "#/" + name) history.replaceState(null, "", "#/" + name);
@@ -4803,6 +4804,7 @@ function pickTick(v) {
 let cxlOn = (() => { try { return localStorage.getItem("peaks.cxStrips") !== "0"; } catch { return true; } })();
 const cxlW = new WeakMap();                    // video → {sid, d, p, el}
 const cxlEl = (v) => $(v.id === "rv-v" ? "#rv-cxl" : "#viewer-cxl");
+const cxlShow = (v) => cxlOn || (v.id === "rv-v" && rvWide());            // Review's side panel always has them
 const cxlVideo = () => ($("#viewer").hidden ? ($("#review").classList.contains("active") ? $("#rv-v") : null) : $("#viewer-v"));
 function cxlPaintToggle() {
   document.body.classList.toggle("cxl-on", cxlOn);
@@ -4824,17 +4826,19 @@ function cxlSetup(v, sid) {
   if (cxM.v === v) cxmClose(false);
   cxlW.set(v, { sid, d: null, p: null }); cxlEl(v).innerHTML = "";
   if (!v._cxlWired) { v._cxlWired = true; v.addEventListener("timeupdate", () => cxlHead(v)); v.addEventListener("loadedmetadata", () => cxlDraw(v)); }
-  if (cxlOn) cxlGet(v).catch(() => {});
+  if (cxlShow(v)) cxlGet(v).catch(() => {});
 }
 function cxlDraw(v) {
-  const el = cxlEl(v), st = cxlW.get(v), d = st?.d; if (!el || !d || !cxlOn) return;
+  const el = cxlEl(v), st = cxlW.get(v), d = st?.d; if (!el || !d || !cxlShow(v)) return;
+  const side = v.id === "rv-v" && rvWide(), list = d.strips.map((s, i) => [s, i]);
+  if (side) { list.sort((a, b) => !!b[0].best - !!a[0].best); $("#rv-cx-key").hidden = !d.strips.some((s) => s.best); } else list.splice(5);
   const dur = v.duration || (d.times.length ? d.times[d.times.length - 1] + 8 : 0);
-  el.innerHTML = !d.strips.length || !dur ? `<div class="cxl-none">${!d.ready ? "" : !d.times.length ? "Peaks hasn't looked at this scene yet." : "None of your concepts here. Press C to teach one."}</div>`
-    : d.strips.map((s, i) => `<div class="cxl-r" data-s="${i}"><button class="cxl-n" title="${esc(s.name)}: go to its strongest moment">${esc(s.name)}</button>
+  el.innerHTML = !d.strips.length || !dur ? `<div class="cxl-none">${!d.ready ? (side ? "Peaks is still starting. They show in a minute." : "") : !d.times.length ? "Peaks hasn't looked at this scene yet." : "None of your concepts here. Press C to teach one."}</div>`
+    : list.map(([s, i]) => `<div class="cxl-r" data-s="${i}"><button class="cxl-n" title="${esc(s.name)}: go to its strongest moment${side && s.best ? ". It turns up more in your Légendaires" : ""}">${side && s.best ? "<i>★</i> " : ""}${esc(s.name)}</button>
       <div class="cxl-t">${s.spans.map(([a, b, t, p]) => `<i data-at="${a}" style="left:${(100 * a / dur).toFixed(2)}%;width:${(100 * (Math.min(b, dur) - a) / dur).toFixed(2)}%;opacity:${(0.35 + 0.65 * Math.max(0, (p - 0.5) * 2)).toFixed(2)}" title="${esc(s.name)} ${fmt(a)}–${fmt(Math.min(b, dur))}"></i>`).join("")}</div></div>`).join("") + `<div class="cxl-ph"><i></i></div>`;
   cxlHead(v);
 }
-function cxlHead(v) { const i = cxlOn && cxlEl(v)?.querySelector(".cxl-ph i"); if (i && v.duration) i.style.left = (100 * v.currentTime / v.duration).toFixed(2) + "%"; }
+function cxlHead(v) { const i = cxlShow(v) && cxlEl(v)?.querySelector(".cxl-ph i"); if (i && v.duration) i.style.left = (100 * v.currentTime / v.duration).toFixed(2) + "%"; }
 function cxlGo(v, t) { rv.touched = true; v.currentTime = Math.max(0, t); if (v.id === "rv-v") rvLanded(v.currentTime); v.play().catch(() => {}); }
 document.addEventListener("click", (e) => {
   if (e.target.closest(".cxl-toggle")) {
@@ -4894,7 +4898,7 @@ async function cxmPost(body) {
   try {
     const o = await api(`/api/scene/${encodeURIComponent(st.sid)}/concept-mark`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     await loadConcepts($("#lab").classList.contains("active"));
-    if (cxlOn && cxlW.get(v) === st) cxlGet(v, true).catch(() => {});       // it learned something: the strips may change
+    if (cxlShow(v) && cxlW.get(v) === st) cxlGet(v, true).catch(() => {});       // it learned something: the strips may change
     return o;
   } catch (e) { toast(e.message, true); return null; } finally { if (cxM.el === el) cxM.busy = false; }
 }
@@ -8630,6 +8634,7 @@ function renderReview() {
     return;
   }
   $("#rv").hidden = !r; $("#rv-empty").hidden = !!r;
+  rvPlace();
   const v = $("#rv-v");
   if (!r && rv.source === "catalogue" && rv.items.length && !prInPlay()) {
     v.removeAttribute("src"); v.load();
@@ -8664,6 +8669,10 @@ function renderReview() {
   rvNavButtons();
   $("#rv-sub").textContent = [r.vr ? "VR · showing the left eye" : "", r.performers.slice(0, 3).join(", "), r.studio, r.date]
     .filter(Boolean).join(" · ");
+  if (rvWide()) {                                        // who's in it: each opens their page
+    $("#rv-sub").innerHTML = [...r.performers.slice(0, 6).map((n, i) => ((r.performer_ids || [])[i] ? `<button type="button" data-rv-p="${esc(r.performer_ids[i])}">${esc(n)}</button>` : esc(n))),
+      r.studio ? `<button type="button" data-rv-st="${esc(r.studio)}">${esc(r.studio)}</button>` : "", esc(r.date || ""), r.vr ? "VR, left eye" : ""].filter(Boolean).join(" · ");
+  }
   const fq = r.quality || {};
   $("#rv-title").title = r.title || "";
   $("#rv-file").textContent = [fq.w ? `${fq.w}×${fq.h}` : fq.res, fq.mbps ? `${fq.mbps} Mbps` : "", r.size ? fmtBytes(+r.size) : ""].filter(Boolean).join(" · ");
@@ -8763,18 +8772,79 @@ function renderReview() {
     || '<span class="faint">Last one in this list.</span>';
   rvFit();
 }
-// the video takes the room that's left once everything down to the grade buttons is on screen
+// --- Review on a wide screen: the video as large as it can be, one bar under it, the rest beside it ---------
+// The parts are the ones Highlights and phones use; they move into the bar and the panel, and back home.
+const rvWide = () => innerWidth > 1100 && !$("#review").classList.contains("hl");
+const rvHomes = new Map();
+function rvPut(slot, els, on) {
+  if (!rvHomes.size) for (const s of ["#rv .head", "#rv .rv-ht", "#rv-file", "#rv-pos", "#rv-settle", "#rv-cxl", "#rv-crit", "#rv-grades", "#rv-prev", "#rv-next"]) { const el = $(s), m = document.createComment(s); el.before(m); rvHomes.set(el, m); }
+  const box = $(slot);
+  if (on) { const have = [...box.children].filter((x) => els.includes(x)); if (els.some((x, i) => have[i] !== x)) box.append(...els); }
+  else for (const el of els) if (el.parentElement === box) rvHomes.get(el).after(el);
+}
+function rvPlace() {
+  const on = rvWide(), full = !!document.fullscreenElement, q = (s) => $(s), box = $("#rv");
+  box.classList.toggle("wide", on); box.classList.toggle("stack", !on);
+  rvPut("#rv-tools", [q("#rv .head")], on);
+  rvPut("#rv-list", [q("#rv-pos")], on);
+  rvPut("#rv-id", [q("#rv .rv-ht")], on);
+  rvPut("#rv-s-settle", [q("#rv-settle")], on);
+  if (!full) rvPut("#rv-s-cx", [q("#rv-cxl")], on);
+  rvPut("#rv-s-crit", [q("#rv-crit")], on);
+  const bar = [q("#rv-prev"), q("#rv-grades"), q("#rv-next"), q("#rv-file")];
+  if (on && full) rvPut("#rv-bar", bar.filter((x) => x.classList.contains("rv-nav-b")), false);      // full screen shows only the player: its arrows ride along
+  else rvPut("#rv-bar", bar, on);
+  if ($("#review").classList.contains("active") && !hlShowing()) $("#side-smart").hidden = on && !box.hidden;      // its lists open from the panel
+  if (rvPlace.was !== on) { rvPlace.was = on; const v = $("#rv-v"); if (on && cxlW.has(v)) cxlGet(v).catch(() => {}); cxlDraw(v); }
+  rvFit();
+}
+// the video takes the room that's left once the bar, down to the grade buttons, is on screen
 function rvFit() {
   const box = $("#rv"), pl = $("#rv .rv-player"), gr = $("#rv-grades"); if (!box || !pl || document.fullscreenElement) return;
-  if ($("#review").classList.contains("hl") || innerWidth <= 640) { box.style.removeProperty("--rvh"); return; }
+  const set = (k, v) => { if (v == null) box.style.removeProperty(k); else if (box.style.getPropertyValue(k) !== v) box.style.setProperty(k, v); };
+  if ($("#review").classList.contains("hl") || innerWidth <= 640) return set("--rvh");
   if (!gr.offsetHeight) return;                          // not on screen: it's measured when it is
-  const sc = cxScroller(), v = sc.getBoundingClientRect(), p = pl.getBoundingClientRect();
+  const sc = $("#content"), v = sc.getBoundingClientRect(), p = pl.getBoundingClientRect();
   const top = p.top - v.top + sc.scrollTop, below = gr.getBoundingClientRect().bottom - p.bottom;
-  const h = Math.max(200, Math.floor(sc.clientHeight - top - below - 14)) + "px";
-  if (box.style.getPropertyValue("--rvh") !== h) box.style.setProperty("--rvh", h);
+  const room = Math.max(200, Math.floor(sc.clientHeight - top - below - (rvWide() ? 10 : 14)));
+  set("--rvh", room + "px");
+  if (!rvWide()) return;
+  set("--rvw", Math.floor(Math.min(room * 16 / 9, box.clientWidth - (innerWidth >= 3000 ? 420 : 320) - 14)) + "px");
+  set("--rvp", Math.floor(sc.clientHeight - top - 10) + "px");
 }
-if (window.ResizeObserver) { const ro = new ResizeObserver(() => requestAnimationFrame(rvFit)); for (const s of [".main", "#rv .head", "#rv-cxl", "#rv-settle", "#rv-grades"]) { const el = $(s); if (el) ro.observe(el); } }
-document.addEventListener("fullscreenchange", () => requestAnimationFrame(rvFit));
+if (window.ResizeObserver) { const ro = new ResizeObserver(() => requestAnimationFrame(() => (rvPlace.was === rvWide() ? rvFit() : rvPlace()))); for (const s of ["#content", "#warm-banner", "#rv", "#rv .head", "#rv-cxl", "#rv-settle", "#rv-grades"]) { const el = $(s); if (el) ro.observe(el); } }
+document.addEventListener("fullscreenchange", () => requestAnimationFrame(rvPlace));
+$("#rv-sub")?.addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.rvP) openPerformerDetail(b.dataset.rvP); else openStudioDetail(b.dataset.rvSt);
+});
+// the list's name opens the others: what the Smart views row has elsewhere
+function rvListMenu() {
+  const was = $("#rv-lists"); if (was) return was.remove();
+  const btn = $("#rv-list"), at = btn.getBoundingClientRect(), el = document.createElement("div"), views = side.views || cat.views || {}, trained = !!(side.model || cat.model || {}).trained;
+  const un = parseInt(($("#nav-ct-review")?.textContent || "0").replace(/\D/g, ""), 10) || (cat.counts || {}).unreviewed || 0;
+  el.id = "rv-lists"; el.className = "vmenu"; el.setAttribute("role", "menu");
+  el.innerHTML = [["tier:unreviewed", TIER_NAMES.unreviewed, "Everything you haven't graded", un, true], ...CAT_VIEWS.map(([k, l, tip]) => ["view:" + k, l, tip, views[k] || 0, trained || MODEL_FREE_VIEWS.has(k) || k === "drain"])]
+    .filter((x) => x[0] !== "view:drain" || x[3]).map(([k, l, tip, n, ok]) => `<button role="menuitem" data-l="${k}" title="${esc(tip)}${ok ? "" : " (train the model first)"}" ${n && ok ? "" : "disabled"}><span>${esc(l)}</span><b>${n.toLocaleString()}</b></button>`).join("");
+  document.body.append(el);
+  el.style.left = Math.max(8, Math.min(at.left, innerWidth - el.offsetWidth - 8)) + "px"; el.style.top = at.bottom + 6 + "px"; el.style.maxHeight = innerHeight - at.bottom - 20 + "px";
+  el.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
+  const close = (back) => { el.remove(); document.removeEventListener("pointerdown", out, true); document.removeEventListener("keydown", key, true); if (back) btn.focus(); };
+  const out = (e) => { if (!el.contains(e.target) && !btn.contains(e.target)) close(); };
+  const key = (e) => {
+    if (!el.isConnected) return close();
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); return close(true); }
+    const all = [...el.querySelectorAll("button:not(:disabled)")], i = all.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); all[(i + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus(); }
+    if (e.key !== "Tab") e.stopPropagation();            // a grade key isn't a grade while this is open
+  };
+  document.addEventListener("pointerdown", out, true); document.addEventListener("keydown", key, true);
+  el.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-l]"); if (!b) return; close();
+    const [kind, val] = b.dataset.l.split(":"); rvOpenCatList(kind === "view" ? { view: val } : { tier: val });
+  });
+}
+$("#rv-list")?.addEventListener("click", rvListMenu);
 // a suggestion to answer: the scene has one, or you're working an answerable list
 function rvKeepable(r) {
   return !!r && r.tier !== "unreviewed" && r.tier !== "anomaly"
@@ -9689,23 +9759,14 @@ $("#rv-volume")?.addEventListener("input", (e) => {
 });
 rvApplyAudio(false);
 $("#rv-exit")?.addEventListener("click", rvExit);
-// theater mode: the biggest 16:9 player that fits the window (default on — big screens)
-function setTheater(on) {
-  $("#rv")?.classList.toggle("theater", on);
-  $("#review")?.classList.toggle("theater", on);
-  $("#rv-theater")?.classList.toggle("on", on);
-  try { localStorage.setItem("peaks_theater", on ? "1" : "0"); } catch { /* ignore */ }
-  rvFit();
-}
 function rvFullscreen() {
   if (hlFullscreen()) return;
   const box = $(".rv-player");
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   else box?.requestFullscreen?.().catch(() => {});
 }
-$("#rv-theater")?.addEventListener("click", () => setTheater(!$("#rv").classList.contains("theater")));
 $("#rv-full")?.addEventListener("click", rvFullscreen);
-setTheater((() => { try { return localStorage.getItem("peaks_theater") !== "0"; } catch { return true; } })());
+rvPlace();
 document.addEventListener("keydown", (e) => {
   if (!$("#review")?.classList.contains("active") || !$("#viewer").hidden || !$("#cmdk").hidden || document.querySelector("dialog[open]")) return;
   if (e.target.closest("input, select, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -9729,7 +9790,7 @@ document.addEventListener("keydown", (e) => {
         if (i >= 0) { rv.items[i] = { ...rv.items[i], ...fresh }; rv.i = i; renderReview(); }
       });
     });
-  } else if (k === "t") { e.preventDefault(); setTheater(!$("#rv").classList.contains("theater")); }
+  }
   else if (k === "a" && rv.source === "highlights") { e.preventDefault(); hlAutoSet(!hlAuto.on); toast(hlAuto.on ? "▶ Auto on — each scene's best moment, then the next" : "Auto off"); }
   else if (k === "f") { e.preventDefault(); rvFullscreen(); }
   else if (k === "escape") {

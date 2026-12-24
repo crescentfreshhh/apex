@@ -236,10 +236,10 @@ def test_a_scenes_strips_show_where_its_concepts_are(svc, monkeypatch):
 
 
 def test_only_the_strongest_and_none_that_need_more_examples(svc, monkeypatch):
-    for i in range(7):
+    for i in range(14):
         _teach(svc, f"Look {i}", False, 1)
     svc.concept_create("Untaught")
-    assert len(svc.scene_concepts("f20")["strips"]) == 5
+    assert len(svc.scene_concepts("f20")["strips"]) == 12
     monkeypatch.setattr("peaks.web.concepts.reliability", lambda *a, **k: "needs more examples")
     assert svc.scene_concepts("f20")["strips"] == []
 
@@ -585,3 +585,11 @@ def test_what_i_love_no_longer_leans_on_saved_moments(lovers, monkeypatch):
     monkeypatch.setattr(type(lovers), "_saved_markers", lambda self, p: pytest.fail("not asked"))
     lovers.run_concept_groups(bank="love")
     assert lovers._cg_state("love")["groups"][0]["items"] == a
+
+
+def test_a_scenes_strips_say_which_turn_up_more_in_your_legendaires(svc, monkeypatch):
+    a, b = _teach(svc, "Mirror", False, 1), _teach(svc, "Window", False, 1)
+    best = lambda: {s["slug"]: s["best"] for s in svc.scene_concepts("f20")["strips"]}  # noqa: E731
+    assert best() == {a: False, b: False}                                # nothing worked out yet
+    monkeypatch.setattr(type(svc), "_fnd_read", lambda self: {"more": [{"concepts": [a]}, {"concepts": [a, b]}], "less": [{"concepts": [b]}]})
+    assert best() == {a: True, b: False}                                 # a pair says nothing about one of them alone

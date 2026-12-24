@@ -377,7 +377,6 @@
           <button class="btn sm ghost pick-toggle on" type="button">◆ Picks</button>
           <button class="btn sm ghost cxl-toggle" type="button">Concepts</button>
           <button class="btn sm ghost cxm-open" type="button" title="Teach Peaks with the frame on screen (C)">+ Concept <kbd>C</kbd></button>
-          <button class="btn sm ghost" id="rv-theater" title="Theater mode — the biggest video that fits (T)">▭ Theater <kbd>T</kbd></button>
           <button class="btn sm ghost" id="rv-full" title="Fullscreen video — grading keys still work (F)">⛶ <kbd>F</kbd></button>
           <button class="btn sm ghost" id="rv-exit">✕ Exit <kbd>Esc</kbd></button></div>
         <div class="hl-bar" id="hl-bar" hidden>
@@ -396,8 +395,8 @@
           <div class="hl-grip" data-side="l" hidden title="Drag to resize — double-click for the usual width"></div>
           <div class="rv-player"><video id="rv-v" playsinline muted></video>
           <div class="rv-nav">
-            <button class="rv-nav-b" id="rv-prev" title="Previous scene (K)"><span class="ar">‹</span><span class="tx"><b>Previous scene</b><small id="rv-prev-t"></small></span></button>
-            <button class="rv-nav-b nx" id="rv-next" title="Next scene (J)"><span class="tx"><b>Next scene</b><small id="rv-next-t"></small></span><span class="ar">›</span></button>
+            <button class="rv-nav-b" id="rv-prev" title="Previous scene (K)"><span class="ar">‹</span><span class="tx"><b>Previous scene</b><small id="rv-prev-t"></small></span><kbd class="nk">K</kbd></button>
+            <button class="rv-nav-b nx" id="rv-next" title="Next scene (J)"><kbd class="nk">J</kbd><span class="tx"><b>Next scene</b><small id="rv-next-t"></small></span><span class="ar">›</span></button>
           </div>
           <div class="rv-scrub" id="rv-scrub"><div class="rv-track"><i id="rv-prog"></i></div></div>
           <div class="rv-nopeaks" id="rv-nopeaks" hidden>Not embedded yet — no peaks · <kbd>←</kbd>/<kbd>→</kbd> skip 30 s</div></div>
@@ -407,15 +406,21 @@
         </div>
         <div class="rv-settle" id="rv-settle" hidden></div>
         <div class="rv-grades" id="rv-grades"></div>
+        <div class="rv-bar" id="rv-bar"></div>
         <div class="crit rv-crit" id="rv-crit"></div>
         <div class="kbdrow"><span><kbd>1</kbd>–<kbd class="gk-n">4</kbd> grade</span><span><kbd>N</kbd> reject, don't learn</span><span><kbd>J</kbd>/<kbd>K</kbd> next / previous scene</span>
-          <span><kbd>←</kbd>/<kbd>→</kbd> jump between peaks</span><span><kbd>Space</kbd> play</span><span><kbd>M</kbd> sound</span><span><kbd>Z</kbd> undo</span><span><kbd>C</kbd> teach a concept</span><span><kbd>T</kbd> theater</span><span><kbd>F</kbd> fullscreen</span></div>
+          <span><kbd>←</kbd>/<kbd>→</kbd> jump between peaks</span><span><kbd>Space</kbd> play</span><span><kbd>M</kbd> sound</span><span><kbd>Z</kbd> undo</span><span><kbd>C</kbd> teach a concept</span><span><kbd>F</kbd> fullscreen</span></div>
       </div>
       <div class="rv-side">
+        <div class="rv-id" id="rv-id"><button id="rv-list" type="button" title="Review another list" aria-haspopup="menu"></button></div>
+        <div class="rv-slot" id="rv-s-settle"></div>
         <div class="card pad"><h3>Peaks thinks</h3><div id="rv-probs" class="probs"></div><div id="rv-why" class="muted small"></div></div>
+        <div class="card pad rv-slot" id="rv-s-cx"><h3>Concepts in it <small id="rv-cx-key" hidden><i>★</i> more often in your Légendaires</small></h3></div>
+        <div class="card pad rv-slot" id="rv-s-crit"></div>
         <div class="card pad"><h3>File</h3><div id="rv-facts" class="facts"></div></div>
         <div class="card pad rv-next"><h3>Up next</h3><div id="rv-queue" class="queue"></div></div>
       </div>
+      <div class="rv-tools" id="rv-tools"></div>
     </div>
   </section>
 
