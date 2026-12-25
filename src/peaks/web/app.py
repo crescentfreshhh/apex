@@ -3206,11 +3206,22 @@ def create_app(cfg=None):
         raise HTTPException(404, "no such step")
 
     @app.get("/api/concepts/{name}/teach")
-    def concepts_teach(name: str, n: int = Query(12, ge=1, le=48), skip: str = "", draw: int | None = Query(None, ge=0), ahead: bool = False):
+    def concepts_teach(name: str, n: int = Query(12, ge=1, le=48), skip: str = "", draw: int | None = Query(None, ge=0), ahead: bool = False,
+                       cards: bool = False):
+        """`cards`: with what a card in Find shows (title, performers, grade, …)."""
         try:
-            return service.concept_candidates(name, n=n, skip=[s for s in skip.split(",") if s][:600], draw=draw, ahead=ahead)
+            got = service.concept_candidates(name, n=n, skip=[s for s in skip.split(",") if s][:600], draw=draw, ahead=ahead)
         except LookupError as exc:
             raise HTTPException(404, str(exc))
+        if not cards or not got:
+            return got
+        from ..search import Hit
+
+        hits = [Hit(scene_id=x["scene_id"], key=x["key"], time=x["t"], score=x["guess"] or 0.0) for x in got]
+        full = {(h["key"], h["time"]): h for h in _hit_payload(service, hits)}
+        slug = service._cx_slug_of(name)
+        side = "vr" if service._cx_is_vr(slug) else "flat"
+        return [{**x, **(full.get((x["key"], x["t"])) or _hit_light(service, h)), "cx": slug, "said": None, "side": side} for x, h in zip(got, hits)]
 
     @app.post("/api/concepts/{name}/label")
     def concepts_label(name: str, body: dict = Body(...)):

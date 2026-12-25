@@ -1725,11 +1725,11 @@ function applyMatchFilter(from = 0) {
   const shown = searchResults.filter((h) => h.score >= v);
   renderHits(shown, null, max, +from || 0);   // sets lastHits to the filtered set (save/push use it)
   const el = $("#search-count"), all = cx?.found?.moments || 0, whole = shown.length === searchResults.length;
-  $("#fd-order").hidden = !cx; $("#match-w").hidden = !!cx?.weak;
-  document.querySelectorAll("#fd-order button").forEach((b) => { const on = !!b.dataset.fdWeak === !!cx?.weak; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
-  const more = $("#fd-next"), left = cx && whole ? (cx.weak ? cx.found.more : all - Math.min(max, shown.length)) : 0;
-  more.hidden = !(left > 0 || cx?.weak); if (!more.hidden) more.innerHTML = left > 0 ? `<button class="btn" data-fd-next>${cx.weak ? `Next ${Math.min(left, FD_WEAK)}` : `Show ${Math.min(left, PREVIEW_MAX).toLocaleString()} more`}</button>` : '<span class="faint">That\'s the last of them.</span>';
-  if (cx && whole && el) el.textContent = cx.weak ? `${plural(all, "scene")} you haven't answered. These are the least sure` : `Showing ${Math.min(shown.length, max).toLocaleString()} of ${all.toLocaleString()} matches`;
+  $("#fd-order").hidden = !cx; $("#match-w").hidden = !!(cx?.weak || cx?.teach); $("#results").classList.toggle("teach", !!cx?.teach);
+  document.querySelectorAll("#fd-order button").forEach((b) => { const on = b.dataset.fdWeak === (cx?.teach ? "teach" : cx?.weak ? "1" : ""); b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+  const more = $("#fd-next"), left = cx && whole ? (cx.teach ? 1 : cx.weak ? cx.found.more : all - Math.min(max, shown.length)) : 0;
+  more.hidden = !(left > 0 || cx?.weak); if (!more.hidden) more.innerHTML = left > 0 ? `<button class="btn" data-fd-next>${cx.teach ? "More" : cx.weak ? `Next ${Math.min(left, FD_WEAK)}` : `Show ${Math.min(left, PREVIEW_MAX).toLocaleString()} more`}</button>` : '<span class="faint">That\'s the last of them.</span>';
+  if (cx && whole && el) el.textContent = cx.teach ? `${plural(shown.length, "frame")} to answer, then the next set loads` : cx.weak ? `${plural(all, "scene")} you haven't answered. These are the least sure` : `Showing ${Math.min(shown.length, max).toLocaleString()} of ${all.toLocaleString()} matches`;
   else if (el) el.textContent = `Showing ${Math.min(shown.length, max).toLocaleString()} of ${shown.length.toLocaleString()}` +
     (shown.length !== searchResults.length ? ` (of ${searchResults.length.toLocaleString()} matches)` : " matches");
 }
@@ -1753,7 +1753,7 @@ const fdSaid = (h) => { const p = fdSet().get(fdId(h)); return p ? p.label : fd.
 const fdRow = '<div class="cxf"><button type="button" data-say="1" aria-pressed="false">Yes</button><button type="button" data-say="0" aria-pressed="false">No</button></div>';
 function fdPaint(el) {
   const v = fdSaid(el.fdh);
-  el.classList.toggle("cxf-no", v === 0);
+  el.classList.toggle("cxf-no", v === 0); el.classList.toggle("said", v != null);
   el.querySelectorAll(".cxf button").forEach((b) => b.setAttribute("aria-pressed", String(v === +b.dataset.say)));
 }
 const fdPaintAll = () => document.querySelectorAll("#results .tile, #fd-top .fd-pin").forEach((el) => { if (el.fdh) fdPaint(el); });
@@ -1769,11 +1769,33 @@ function fdAnswer(h, v) {                                               // the s
   const was = fdSaid(h), now = was === v ? null : v;
   fdPut(h, now); fdPaintAll(); fdBar();
   if (!to) return;
-  fd.q = fd.q.then(() => api(`/api/concepts/${encodeURIComponent(to)}/label`, { ...FD_HEAD, body: JSON.stringify({ key: h.key, t: h.time, scene_id: h.scene_id, label: now }) }))
+  fd.q = fd.q.then(() => api(`/api/concepts/${encodeURIComponent(to)}/label`, { ...FD_HEAD, body: JSON.stringify({ key: h.key, t: h.time, scene_id: h.scene_id, label: now, rank: h.cx === to ? h.rank ?? null : null }) }))
+    .then((r) => { const x = fdCx(to); if (!x) return; cxStood(x, r); fdTop(); })
     .catch((x) => {                                                     // one at a time, in the order you gave them
       toast(`That answer wasn't saved: ${x.message}`, true);
       const p = fdSet(to).get(fdId(h)); if (p?.label === now) { p.label = was; fdPaintAll(); fdBar(); }
     });
+  fdTaught();
+}
+// the Teach list: once a set is all answered the next one loads; a third of the way in, its pictures are got ready
+const fdOpen = () => { const s = fdStep(); return s?.teach && s.items && fd.to === s.slug ? s.items.filter((h) => fdSaid(h) == null).length : -1; };
+function fdTaught() {
+  clearTimeout(fd.timer);
+  const s = fdStep(), g = fd.gen, left = fdOpen(); if (left < 0) return;
+  if (!left) fd.timer = setTimeout(async () => { await fd.q; if (g === fd.gen && curView === "explore" && fdOpen() === 0) fdNext(); }, 900);
+  const all = s.items.length, at = left <= Math.max(2, all / 4) ? 2 : all - left >= all / 3 ? 1 : 0;
+  if (at <= s.ready) return;
+  s.ready = at; s.soon ||= cxDrawNo();
+  const px = fdPx(), draw = s.soon;
+  fd.q.then(() => g === fd.gen && api(fdTeachUrl(s, draw) + "&ahead=1")).then((next) => {
+    if (next && g === fd.gen) next.map((x) => `${x.thumb}&size=${px}`).filter((u) => !s.cut.has(u)).forEach((u) => { s.cut.add(u); lanePrefetch(u); });
+  }).catch(() => { /* only a head start */ });
+}
+const fdTeachUrl = (s, draw) => `/api/concepts/${encodeURIComponent(s.slug)}/teach?n=${s.n}&fresh=1&draw=${draw}&skip=${[...s.skip].slice(-600).join(",")}`;
+function fdFit() {                                                      // as many cards as fill the screen under the heading
+  const w = fdWide(), n = Math.max(1, Math.floor((w + FD_GAP) / (fdCard() + FD_GAP))), sc = $("#content"), t = $("#results .tile")?.getBoundingClientRect();
+  const high = (t?.height || ((w - FD_GAP * (n - 1)) / n) * 9 / 16 + 150) + FD_GAP, from = $("#results").getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop;
+  return Math.max(n < 3 ? 6 : 4, Math.min(48, n * Math.max(1, Math.floor((sc.clientHeight - from) / high))));
 }
 document.addEventListener("click", (e) => {
   const b = e.target.closest("#explore .cxf [data-say]"), el = b?.closest(".tile, .fd-pin");
@@ -1812,22 +1834,24 @@ async function fdRun(again = false) {
   currentContext = s.kind === "frame" ? { kind: "frame", key: s.key, t: s.t } : s.kind === "concept" ? { kind: "text", q: fdCx(s.slug)?.name || s.name, slug: s.slug, concept: true }
     : s.kind === "text" ? { kind: "text", q: s.q } : { kind: s.kind };
   if (s.kind === "text") $("#q").value = s.q;
-  fdDraw();
+  fdDraw(); clearTimeout(fd.timer);
   if (!kept) {
+    if (s.kind === "concept" && !s.on) { s.show = 0; s.skip = new Set(); s.soon = 0; s.n = s.teach ? fdFit() : 0; }
     $("#fd-next").hidden = true;
-    if (s.kind === "concept" && !s.on) { s.show = 0; s.skip = new Set(); }
-    if (!again) { $("#results-bar").hidden = true; $("#results").innerHTML = `<p class="dim">${s.kind === "text" ? "Searching…" : s.kind === "concept" ? "Finding its moments…" : "Finding similar moments…"}</p>`; $("#content").scrollTo(0, 0); }
+    if (!again) { $("#results-bar").hidden = true; $("#results").innerHTML = `<p class="dim">${s.kind === "text" ? "Searching…" : s.teach ? "Finding frames to ask you about…" : s.kind === "concept" ? "Finding its moments…" : "Finding similar moments…"}</p>`; $("#content").scrollTo(0, 0); }
     const as = to ? `&concept=${encodeURIComponent(to)}` : "";
     const weak = s.weak ? `&weakest=true&skip=${[...s.skip].slice(-600).join(",")}` : "";
     try {
       await fd.q;                                                       // your last answers count
       const d = s.kind === "frame" ? await api(`/api/search/similar?find=true&key=${encodeURIComponent(s.key)}&t=${s.t}${as}` + searchQuery())
+        : s.teach ? { items: await api(fdTeachUrl(s, s.soon || cxDrawNo()) + "&cards=1"), found: { why: "Nothing left to ask about right now." } }
         : s.kind === "concept" ? await api(`/api/search/text?q=${encodeURIComponent(s.name)}&concept=${encodeURIComponent(s.slug)}` + (s.weak ? searchQuery().replace(/top_k=\d+/, `top_k=${FD_WEAK}`) : searchQuery()) + weak)
           : s.kind === "text" ? await api("/api/search/text?q=" + encodeURIComponent(s.q) + searchQuery())
             : s.kind === "picks" ? await api("/api/search/picks", { ...FD_HEAD, body: JSON.stringify({ yes: s.yes, no: s.no, concept: to, per_scene: searchParams().per }) })
               : { items: s.items || [] };
       if (g !== fd.gen) return false;
-      s.items = d.items; s.to = to; s.found = d.found; s.items.forEach((h) => { h.saidTo = h.cx || to; if (s.weak) s.skip.add(String(h.scene_id)); });
+      s.items = d.items; s.to = to; s.found = d.found; s.items.forEach((h) => { h.saidTo = h.cx || to; if (s.weak || s.teach) s.skip.add(String(h.scene_id)); });
+      s.cur = s.teach ? 0 : null; s.soon = 0; s.ready = 0; s.cut = new Set();
       if (s.kind === "concept") for (const [id, p] of fdSet(s.slug)) if (p.label !== p.was) p.was = p.label;       // counted from here again
       if (s.kind === "text" && d.concept) s.concept = d.concept;
     } catch (e) { if (g === fd.gen) { $("#results").innerHTML = `<p class="dim">${esc(e.message)}</p>`; $("#results-bar").hidden = true; } return false; }
@@ -1837,8 +1861,8 @@ async function fdRun(again = false) {
     }
   }
   if (g !== fd.gen) return false;
-  onSearchResults(s.items, !!s.weak);
-  if (s.kind === "concept" && s.weak && !s.items.length) { $("#results-bar").hidden = false; $("#fd-order").hidden = false; $("#match-w").hidden = true; $("#search-count").textContent = ""; }
+  onSearchResults(s.items, !!(s.weak || s.teach)); fdCur();
+  if (s.kind === "concept" && (s.weak || s.teach) && !s.items.length) { $("#results-bar").hidden = false; $("#fd-order").hidden = false; $("#match-w").hidden = true; $("#search-count").textContent = ""; }
   fdDraw();
   if (s.kind === "concept" && !s.items.length) $("#results").innerHTML = `<p class="dim">${esc(s.found?.why || "Nothing shows it clearly enough yet. Teach it some more and try again.")}</p>`;
   if (kept) $("#content").scrollTop = s.y || 0;
@@ -1848,6 +1872,12 @@ async function fdRun(again = false) {
 async function fdNext(b) {
   const s = fdStep(); if (s?.kind !== "concept" || b?.disabled) return; if (b) b.disabled = true;
   if (s.weak) { s.on = true; s.items = null; const ok = await fdRun(); s.on = false; return ok; }
+  if (s.teach) {                                                        // the last set stays till this one's here
+    s.on = true; const ok = await fdRun(true); s.on = false; if (!ok) return ok;
+    const sc = $("#content"), y = $("#fd-top").getBoundingClientRect().bottom - sc.getBoundingClientRect().top + sc.scrollTop;
+    if (sc.scrollTop > y) sc.scrollTop = Math.max(0, y);
+    return ok;
+  }
   const g = fd.gen, had = s.show || PREVIEW_MAX, id = fdId;
   try {
     await fd.q;
@@ -1862,9 +1892,9 @@ async function fdNext(b) {
     applyMatchFilter(had); fdPaintAll();
   } catch (e) { toast(e.message, true); if (b) b.disabled = false; }
 }
-function fdWeak(on) {
-  const s = fdStep(); if (s?.kind !== "concept" || !!s.weak === on) return;
-  s.weak = on; s.items = null; fd.undo = null;
+function fdList(which) {                                                // "" surest first, "1" least sure first, "teach"
+  const s = fdStep(), on = !!which; if (s?.kind !== "concept" || (s.teach ? "teach" : s.weak ? "1" : "") === which) return;
+  s.weak = which === "1"; s.teach = which === "teach"; s.items = null; fd.undo = null;
   if (on && fd.to !== s.slug) fd.to = s.slug;                           // what you say here is about this one
   return fdRun();
 }
@@ -1890,7 +1920,7 @@ async function fdRestUndo() {
   try {
     await save; fd.undo = null;
     for (const h of u.hs) fdSet(u.slug).delete(fdId(h));
-    if (fdStep() === u.step) { u.step.items = u.items; u.step.skip = u.skip; u.step.found = u.found; u.step.y = 0; u.step.weak = true; fd.busy = false; fdRun(); }       // the page they were on
+    if (fdStep() === u.step) { u.step.items = u.items; u.step.skip = u.skip; u.step.found = u.found; u.step.y = 0; u.step.weak = true; u.step.teach = false; fd.busy = false; fdRun(); }       // the page they were on
     loadConcepts(true).then(() => fdTop());
   } catch (x) { toast(`Couldn't take them back: ${x.message}`, true); }
   fd.busy = false; fdBar();
@@ -1939,14 +1969,14 @@ function fdTop() {                                                      // what 
   document.querySelector("#explore > .head").hidden = !!c;
   el.hidden = !(c || s?.kind === "frame"); if (el.hidden) { el.innerHTML = ""; el.of = null; return; }
   if (c) {
-    const is = JSON.stringify([c.slug, c.name, c.yes, c.no, c.accuracy, c.scenes, c.checks, c.trained, (c.frames || []).map((f) => f.thumb)]);
-    if (el.of === is) return;                                           // nothing new to show: a slider you're holding stays yours
+    const is = JSON.stringify([c.slug, c.name, !!c.trained, (c.frames || []).map((f) => f.thumb)]), how = `<div class="cx-meter">${cxMeter(c)}<span class="faint">${c.yes} yes, ${c.no} no</span></div><div class="cx-meter small"><span>${cxNextUp(c)}</span></div>`;
+    if (el.of === is) { const m = el.querySelector(".fd-m"); if (m.how !== how) m.innerHTML = m.how = how; return; }      // only the numbers: a slider you're holding stays yours
     el.of = is;
-    el.innerHTML = `<div class="fd-c" data-cx="${esc(c.slug)}"><div class="fd-c-t"><h1>${esc(c.name)}${cxTag(c)}</h1><div class="cx-meter">${cxMeter(c)}<span class="faint">${c.yes} yes, ${c.no} no</span></div>
-        <div class="row"><button class="btn pri" data-fd-teach>Teach</button><button class="btn" data-cx-yesses>Yes frames</button>
+    el.innerHTML = `<div class="fd-c" data-cx="${esc(c.slug)}"><div class="fd-c-t"><h1>${esc(c.name)}${cxTag(c)}</h1><div class="fd-m">${how}</div>
+        <div class="row"><button class="btn pri" data-fd-teach>Teach</button><button class="btn" data-fd-full title="Teach with the frames filling the screen">Full screen</button><button class="btn" data-cx-yesses>Yes frames</button>
           <a class="btn" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank">Megaboard</a></div>${cxStrictRow(c)}</div>
         <div class="fd-side"><span class="fd-cap faint small"></span><div class="cx-strip fd-yes">${cxStrip(c)}</div><div class="cx-strip fd-edge" hidden></div></div></div>`;
-    fdEdge(el.firstElementChild, null);
+    el.querySelector(".fd-m").how = how; fdEdge(el.firstElementChild, null);
     return;
   }
   if (el.of !== s) {
@@ -1986,8 +2016,8 @@ function fdBar() {                                                      // where
     const u = el.querySelector("[data-fd-undo]"); u.hidden = !(fd.undo?.slug === s.slug); u.disabled = !!fd.busy;
     if (!u.hidden) u.textContent = `Undo ${fd.undo.hs.length} ${fd.undo.label ? "Yes" : "No"}`;
   }
-  el.querySelector("[data-fd-more]").hidden = weak || !(yes.length || (s?.kind === "frame" && fdSaid(s.h) !== 0));
-  const again = el.querySelector("[data-fd-again]"); if (again) again.hidden = weak || !n || s?.kind !== "concept";
+  el.querySelector("[data-fd-more]").hidden = weak || !!s?.teach || !(yes.length || (s?.kind === "frame" && fdSaid(s.h) !== 0));
+  const again = el.querySelector("[data-fd-again]"); if (again) again.hidden = weak || !!s?.teach || !n || s?.kind !== "concept";
   const got = $("#fd-got"); if (!got) return;
   const all = [...fdSet("")].reverse();                                 // newest first; one row of them
   const now = all.map(([id, p]) => `${id}${p.label}`).join(); if (got.dataset.now === now) return; got.dataset.now = now;
@@ -2000,11 +2030,12 @@ document.addEventListener("click", (e) => {
   if (un) { fdSet("").delete(un.dataset.fdUn); fdKeep(); fdPaintAll(); return fdBar(); }
   if (at("[data-fd-more]")) return void fdMore();
   if (at("[data-fd-next]")) return void fdNext(at("[data-fd-next]"));
-  if (at("[data-fd-weak]")) return void fdWeak(!!at("[data-fd-weak]").dataset.fdWeak);
+  if (at("[data-fd-weak]")) return void fdList(at("[data-fd-weak]").dataset.fdWeak);
   if (at("[data-fd-rest]")) return void fdRestSay(+at("[data-fd-rest]").dataset.fdRest);
   if (at("[data-fd-undo]")) return void fdRestUndo();
   if (at("[data-fd-again]")) return void fdRun(true);
-  if (at("[data-fd-teach]")) return void cxTeach(at("[data-cx]").dataset.cx, "find");
+  if (at("[data-fd-teach]")) return void fdList("teach");
+  if (at("[data-fd-full]")) return void cxTeach(at("[data-cx]").dataset.cx, "find");
   if (at("[data-fd-play]")) return openViewer(fdStep().h);
   if (at("#fd-save")) return void fdSave();
   if (at("[data-fd-drop]")) {
@@ -2016,6 +2047,27 @@ document.addEventListener("input", (e) => { if (e.target.id === "fd-name") fd.na
 document.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.id === "fd-name") { e.preventDefault(); fdSave(); }
   if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[data-fd-to]")) { e.preventDefault(); e.target.click(); }
+});
+// the keys Teach has, on a concept's own page: arrows move, Y and N answer (again takes it back), M gets more
+function fdCur(show = false) {
+  const s = fdStep(), t = document.querySelectorAll("#results .tile"); t.forEach((el, i) => el.classList.toggle("at", s?.kind === "concept" && i === s.cur));
+  if (show) t[s.cur]?.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+}
+document.addEventListener("keydown", (e) => {
+  const s = fdStep(); if (curView !== "explore" || s?.kind !== "concept" || !s.items?.length) return;
+  if (!$("#viewer").hidden || !$("#cmdk").hidden || document.querySelector("dialog[open]") || e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.toLowerCase(), on = e.target.closest?.("input, select, textarea, [contenteditable]"), t = [...document.querySelectorAll("#results .tile")];
+  if (!t.length || (on && !(on.type === "range" && k.length === 1))) return;         // (letters do nothing on a slider; arrows are its own)
+  const cols = t.filter((x) => x.offsetTop === t[0].offsetTop).length, step = { arrowright: 1, arrowleft: -1, arrowdown: cols, arrowup: -cols }[k];
+  const top = $("#content").getBoundingClientRect().top, seen = () => Math.max(0, t.findIndex((x) => x.getBoundingClientRect().top >= top));
+  if (step) { e.preventDefault(); s.cur = s.cur == null ? seen() : Math.max(0, Math.min(t.length - 1, s.cur + step)); fdCur(true); }
+  else if (e.repeat) return;
+  else if (k === "y" || k === "n") {
+    e.preventDefault(); if (s.cur == null) { s.cur = seen(); return fdCur(true); }          // the first press only shows where you are
+    const h = t[s.cur]?.fdh; if (!h) return;
+    fdAnswer(h, k === "y" ? 1 : 0);
+    if (fdSaid(h) != null && s.cur < t.length - 1) { s.cur++; fdCur(true); }
+  } else if (k === "m") { const b = $("#fd-next:not([hidden]) [data-fd-next]"); if (b) { e.preventDefault(); b.click(); } }
 });
 // how big the cards are: up to two across, remembered. Pictures get sharper as they grow, and your place is kept
 const FD_GAP = 18;
@@ -6358,6 +6410,10 @@ function cxPaint() {
     el.querySelector("[data-cx-y]").setAttribute("aria-pressed", cxT.ans[i] === 1); el.querySelector("[data-cx-n]").setAttribute("aria-pressed", cxT.ans[i] === 0);
   });
 }
+function cxStood(c, r) {                                 // where a concept stands after an answer
+  for (const k of ["yes", "no", "next", "accuracy", "scenes", "checks", "reliability", "eyes", "unseen"]) c[k] = r[k];
+  if (r.report) c.trained = !!r.report.trained;
+}
 function cxAnswer(i, v) {                                // the same answer again takes it back
   const x = cxT.items[i], slug = cxT.slug; if (!x) return;
   const was = cxT.ans[i], now = was === v ? undefined : v;
@@ -6369,8 +6425,7 @@ function cxAnswer(i, v) {                                // the same answer agai
         body: JSON.stringify({ key: x.key, t: x.t, label: now ?? null, scene_id: x.scene_id, rank: x.rank ?? null }) });
       const c = cxList.find((y) => y.slug === slug);
       if (c) {
-        for (const k of ["yes", "no", "next", "accuracy", "scenes", "checks", "reliability", "eyes", "unseen"]) c[k] = r[k];
-        if (r.report) c.trained = !!r.report.trained;
+        cxStood(c, r);
         if (cxT.slug === slug && c.accuracy != null) cxT.from ??= [c.accuracy, c.scenes];       // its first score: what the rest of this session is measured from
       }
     } catch (err) { toast(err.message, true); if (g === cxT.gen) cxT.ans[i] = was; }
@@ -6545,8 +6600,8 @@ document.addEventListener("change", async (e) => {
     hl.facetCache.clear(); hl.facetsFor = null;
     for (const v of [$("#rv-v"), $("#viewer-v")]) if (v && cxlOn && cxlW.get(v)) cxlGet(v, true).catch(() => {});
     const s = fdStep();                                  // its own page: the results follow
-    if (last() && curView === "explore" && s?.kind === "concept" && s.slug === slug) await fdRun(true);
-    else if (s?.kind === "concept" && s.slug === slug) s.items = null;
+    if (last() && curView === "explore" && s?.kind === "concept" && s.slug === slug && !s.teach) await fdRun(true);
+    else if (s?.kind === "concept" && s.slug === slug && !s.teach) s.items = null;
   } catch (err) { toast(err.message, true); if (c && last()) { e.target.value = -(c.strict || 0); cxStrictShow(row); } }
   cxS.busy--;
   if (last() && !cxS.moving) cxStrictRest(row);
