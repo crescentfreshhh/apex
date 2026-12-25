@@ -193,9 +193,10 @@ class EyeTestMixin:
     def _ey_model(self, which: str):
         from ..embedding import RadioEmbedder, make_dino
 
+        if which in ("dino", "clip"):                  # the library's own
+            return self._embedder(which)
         dev = self.cfg.embedding.device or None
-        return self.gpu.guard(self._embedder("dino").unguarded if which == "dino" else self._embedder("clip").unguarded if which == "clip"
-                              else make_dino("dinov3_vitl16", device=dev) if which == "v3" else RadioEmbedder(device=dev))
+        return self.gpu.guard(make_dino("dinov3_vitl16", device=dev) if which == "v3" else RadioEmbedder(device=dev))
 
     def _ey_frame(self, path: str, t: float):
         """The frame you were shown, whole (a VR one: the view of one eye, as everywhere)."""
