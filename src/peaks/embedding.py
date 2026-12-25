@@ -44,6 +44,42 @@ class Embedder(ABC):
         available) — no PIL, no CPU resize."""
         raise NotImplementedError(f"{self.name} has no raw-array path")
 
+    # --- the whole frame ------------------------------------------------------------
+    patch: int = 0             # the model looks at squares of this many pixels; 0: it can't take a whole frame
+
+    def embed_whole(self, images: Sequence["Image"], short: int) -> np.ndarray:
+        """Like `embed_images`, but of the whole frame at its own shape, its short side
+        about `short` pixels. The ordinary path cuts a square out of the middle, which
+        is under half of a widescreen frame. Its own vectors: never mixed with those."""
+        from PIL import Image as PILImage  # lazy
+
+        if not self.patch:
+            raise NotImplementedError(f"{self.name} can't look at a whole frame")
+        torch, out = self._torch, np.zeros((len(images), self.dim), np.float32)
+        sizes: dict[tuple[int, int], list[int]] = {}
+        for i, im in enumerate(images):
+            sizes.setdefault(whole_size(*im.size, short, self.patch), []).append(i)
+        for size, at in sizes.items():
+            a = np.stack([np.asarray(images[i].convert("RGB").resize(size, PILImage.BICUBIC), np.uint8) for i in at])
+            with torch.inference_mode(), autocast_for(torch, self.device):
+                t = torch.from_numpy(a).to(self.device).permute(0, 3, 1, 2).float().div_(255.0)
+                v = torch.nn.functional.normalize(self._whole(t).float(), dim=1)
+            out[at] = v.cpu().numpy()
+        if not np.isfinite(out).all():
+            raise RuntimeError(f"{self.name} gave broken numbers")
+        return out
+
+    def _whole(self, t):
+        return self.model((t - self._mean_t) / self._std_t)
+
+
+def whole_size(w: int, h: int, short: int, patch: int, most: float = 2.4) -> tuple[int, int]:
+    """(width, height) for a whole w x h frame: its short side about `short`, its shape
+    kept to the nearest patch (a frame longer than `most` to 1 is squeezed to that)."""
+    a = max(1, round(short / patch))
+    b = max(a, round(a * min(max(w, h) / max(1, min(w, h)), most)))
+    return (b * patch, a * patch) if w >= h else (a * patch, b * patch)
+
 
 # --- deterministic fake (tests / pipeline smoke) ----------------------------
 
@@ -149,6 +185,7 @@ class DinoV2Embedder(Embedder):
 
     raw_resize = 256  # matches transforms.Resize(256)
     raw_crop = 224  # matches transforms.CenterCrop(224)
+    patch = 14
     _MEAN = (0.485, 0.456, 0.406)
     _STD = (0.229, 0.224, 0.225)
 
@@ -213,6 +250,11 @@ class DinoV3Embedder(DinoV2Embedder):
     transformers, fp16 on a GPU. Same preprocessing and API as DINOv2, so the
     raw ffmpeg pipeline, the cache and everything downstream are unchanged."""
 
+    patch = 16
+
+    def _whole(self, t):
+        return self._forward((t - self._mean_t) / self._std_t)
+
     def __init__(self, model_name: str = "dinov3_vitl16", device: str | None = None):
         import torch  # lazy
 
@@ -272,6 +314,45 @@ class DinoV3Embedder(DinoV2Embedder):
             t = t.to(self.device, non_blocking=True).permute(0, 3, 1, 2).float().div_(255.0)
             feats = self._forward((t - self._mean_t) / self._std_t)
         return feats.cpu().numpy().astype(np.float32)
+
+
+class RadioUnavailable(RuntimeError):
+    """C-RADIOv4 couldn't be fetched."""
+
+
+# C-RADIOv4 (NVIDIA, 2026): one model taught by SigLIP 2, DINOv3 and SAM 3. It ships its own
+# Python next to the weights. That was read at this revision, and only this revision is ever run.
+RADIO_REPO = "nvidia/C-RADIOv4-SO400M"
+RADIO_REVISION = "c0457f5dc26ca145f954cd4fc5bb6114e5705ad8"
+
+
+class RadioEmbedder(Embedder):
+    """C-RADIOv4: its summary of the whole frame. It has no middle-square path."""
+
+    patch = 16
+
+    def __init__(self, device: str | None = None):
+        import torch  # lazy
+        from transformers import AutoModel
+
+        self._torch = torch
+        self.name = "c-radiov4-so400m"
+        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        gpu_fast_math(torch)
+        try:
+            m = AutoModel.from_pretrained(RADIO_REPO, revision=RADIO_REVISION, code_revision=RADIO_REVISION, trust_remote_code=True)
+        except Exception as exc:  # noqa: BLE001 — no network, or a library too new for its code: say which
+            raise RadioUnavailable(f"couldn't load {RADIO_REPO}: {type(exc).__name__}: {str(exc)[:300]}") from exc
+        self.model = m.eval().to(self.device)
+        with torch.no_grad():
+            self.dim = int(self._whole(torch.zeros(1, 3, 224, 224, device=self.device)).shape[1])
+
+    def embed_images(self, images: Sequence["Image"]) -> np.ndarray:
+        return self.embed_whole(images, 416)
+
+    def _whole(self, t):                      # it does its own colour scaling
+        out = self.model(t)
+        return (out[0] if isinstance(out, (tuple, list)) else out.summary).flatten(1)
 
 
 CLAP_REPO = "laion/larger_clap_general"
@@ -568,6 +649,7 @@ class ClipEmbedder(Embedder):
 
     raw_resize = 224  # open_clip preprocess: Resize(224) + CenterCrop(224)
     raw_crop = 224
+    patch = 14
     _MEAN = (0.48145466, 0.4578275, 0.40821073)  # CLIP normalization
     _STD = (0.26862954, 0.26130258, 0.27577711)
 
@@ -588,6 +670,7 @@ class ClipEmbedder(Embedder):
             model_name, pretrained=pretrained
         )
         self.model.eval().to(self.device)
+        self.patch = {"ViT-B-32": 32, "ViT-L-14": 14, "ViT-H-14": 14}.get(model_name, 0)
         self.tokenizer = open_clip.get_tokenizer(model_name)
         with torch.no_grad():
             # tokens must follow the model onto its device (CUDA crash otherwise)
@@ -619,6 +702,21 @@ class ClipEmbedder(Embedder):
             feats = self.model.encode_image(t).float()
             feats = torch.nn.functional.normalize(feats, dim=1)
         return feats.cpu().numpy().astype(np.float32)
+
+    def _whole(self, t):
+        """CLIP knows where things are only on its own square grid: that grid is stretched
+        to the frame's for the call, then put back."""
+        torch, v = self._torch, self.model.visual
+        own = v.positional_embedding
+        side, h, w = round((own.shape[0] - 1) ** 0.5), t.shape[2] // self.patch, t.shape[3] // self.patch
+        grid = own[1:].reshape(1, side, side, -1).permute(0, 3, 1, 2).float()
+        grid = torch.nn.functional.interpolate(grid, size=(h, w), mode="bicubic", align_corners=False)
+        new = torch.cat([own[:1], grid.permute(0, 2, 3, 1).reshape(h * w, -1).to(own.dtype)])
+        try:
+            v.positional_embedding = torch.nn.Parameter(new, requires_grad=False)
+            return self.model.encode_image((t - self._mean_t) / self._std_t)
+        finally:
+            v.positional_embedding = own
 
     def embed_text(self, prompts: Sequence[str]) -> np.ndarray:
         torch = self._torch

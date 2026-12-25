@@ -4969,7 +4969,7 @@ function drawLab(d) {
   const box = $("#lab-body"); if (!box) return;
   clearTimeout(labPoll);
   const run = d.running;
-  box.innerHTML = `<div id="pt-card"></div><p class="faint small">Before Peaks swaps its eyes, the new model is tried on a sample of <b>your</b> library — up to
+  box.innerHTML = `<div id="ey-card"></div><div id="pt-card"></div><p class="faint small">Before Peaks swaps its eyes, the new model is tried on a sample of <b>your</b> library — up to
       ${d.sample_cap} graded scenes plus every scene with saved moments, at your sampling. Both models are judged on exactly the same
       scenes: grading (each scene graded by a model that never saw it) and finding your saved moments. A switch is only offered on a
       clear win. Now using <b>${esc(d.active_label)}</b>.</p>
@@ -4979,9 +4979,78 @@ function drawLab(d) {
     <p class="faint small">Extra senses Peaks can learn from. Each runs in the background when nothing else does, and is used only where
       it makes Peaks better on your library — finding your moments, or grading — tested on scenes it didn't learn from.</p>
     <div class="lab-grid">${(d.senses || []).map(senseCard).join("")}<div id="lab-faces"></div></div>`;
-  loadFacesCard(); ptLoad();
+  loadFacesCard(); eyLoad(); ptLoad();
   if (run && run.status === "running") labPoll = setTimeout(() => { if (!$("#lab-body").hidden && $("#lab")?.classList.contains("active") && !document.hidden) openLab(true); else openLab.resume = labPoll = setTimeout(() => openLab(true), 15000); }, 4000);
 }
+// --- the eye test: which picture model learns your concepts best (nothing to judge) ----
+const ey = { d: null, timer: null, busy: false };
+const EY = { today: ["Today", "the middle square of each frame"], whole: ["Today's models, whole frame", "same sharpness"],
+  sharp: ["Main model, whole frame, sharper", "on its own"], "sharp+": ["Main model, whole frame, sharper", "with the colour model"],
+  v3: ["DINOv3", "whole frame, on its own"], "v3+": ["DINOv3", "whole frame, with the colour model"],
+  radio: ["C-RADIOv4", "whole frame, on its own"], "radio+": ["C-RADIOv4", "whole frame, with the colour model"] };
+const EY_MODEL = { dino: "today's main model", clip: "the colour model", v3: "DINOv3", radio: "C-RADIOv4" };
+const eyName = (o) => `${EY[o][0]} (${EY[o][1]})`;
+async function eyLoad() {
+  clearTimeout(ey.timer);
+  try { ey.d = await api("/api/eye-test"); } catch { return; }
+  eyDraw();
+  if (ey.d.running || ey.d.waiting) ey.timer = setTimeout(function again() {
+    if (document.hidden || !$("#lab")?.classList.contains("active") || $("#lab-body")?.hidden) ey.timer = setTimeout(again, 5000); else eyLoad();
+  }, 3000);
+}
+function eyDraw() {
+  const box = $("#ey-card"), d = ey.d; if (!box || !d) return;
+  const j = d.running, p = (j && j.progress) || {}, b = (act, text, cls = "") => `<button class="btn sm ${cls}" data-ey="${act}">${text}</button>`;
+  const del = b("delete", "🗑 Delete the test's data", "ghost pt-del");
+  let body;
+  if (j) {
+    const who = EY_MODEL[p.model] || "", pc = p.total ? Math.round(100 * p.done / p.total) : 0;
+    const what = { "paused while you watch": "Paused while you watch", "reading the frames": `Reading the frames: ${(p.done || 0).toLocaleString()} of ${(p.total || 0).toLocaleString()}`,
+      "getting a model ready": `Getting ${who} ready (the first time, it downloads)…`, looking: `Looking at them with ${who}`, comparing: "Your concepts are relearning with each option…" }[p.stage] || "Getting ready…";
+    body = `<p>${what}${p.eta_s ? ` <span class="faint">· about ${ptTime(p.eta_s)} left for this step</span>` : ""}</p>
+      <div class="lab-prog"><i style="width:${pc}%"></i></div><div class="row"><button class="btn sm" data-ey="stop" data-job="${esc(j.id)}">Stop</button></div>`;
+  } else if (d.waiting) body = `<p>Waiting for ${esc(d.waiting.after || "other work")} to finish. It starts by itself.</p><div class="row">${b("unwait", "Cancel")}</div>`;
+  else if (d.result) body = eyResult(d.result) + `<div class="row">${del}</div>`;
+  else {
+    const all = d.concepts + d.vr;
+    body = `<p>Peaks' picture model sees only the middle of a widescreen frame. This finds out whether seeing the <b>whole frame</b>, or using a newer model, would learn <b>your concepts</b> better.</p>
+      <p>${all ? `It replays ${plural(d.marks, "frame")} you already marked, from ${plural(d.concepts, "flat concept")}${d.vr ? ` and ${plural(d.vr, "VR concept")}` : ""}. Nothing for you to grade.` : `None of your ${plural(d.taught, "concept")} can take part yet.`}
+        ${d.concepts < d.fewest ? `It needs ${d.fewest} flat concepts with at least ${d.least} Yes and ${d.least} No each, from different scenes, to name a winner.` : ""}</p>
+      <p class="faint small">Runs once, only when you start it, and pauses while you watch. Your concepts, marks and library don't change. C-RADIOv4 downloads once (1.7 GB), and so does DINOv3 (1.2 GB) if you've accepted Meta's licence on Hugging Face and set your token; without them it's left out.</p>
+      ${d.error ? `<p class="small lab-err">${esc(d.error)}</p>` : ""}
+      <div class="row">${all || d.started ? b("run", d.started ? "Carry on" : "Start eye test", "pri") : ""}${d.started ? del : ""}</div>`;
+  }
+  box.innerHTML = `<div class="card pad lab-card pt-card ey"><h3>Eye test</h3>${body}</div>`;
+}
+function eyResult(r) {
+  const T = r.options, pct = (x) => `${(100 * x).toFixed(1)}%`, pts = (x) => `${x >= 0 ? "+" : "−"}${Math.abs(100 * x).toFixed(1)}`, os = Object.keys(EY).filter((o) => (T.today ? T : r.vr)[o]);
+  const flat = r.concepts.filter((c) => !c.vr), w = r.best && T[r.best];
+  const say = w ? `Clear win: ${EY[r.best][0]}, ${EY[r.best][1]}` : r.few ? "Too few flat concepts to name a winner" : "No clear winner: stay with today's models";
+  const about = w ? `Right on ${pct(w.right)} of your marks, against ${pct(T.today.right)} today. Better on ${w.better} of ${plural(flat.length, "concept")}, worse on ${w.worse}. Redoing your whole library with it would take the graphics card about ${ptTime(w.hours * 3600)}, plus reading the videos again.`
+    : r.few ? `Only ${plural(flat.length, "flat concept")} had enough marks from enough scenes. Teach a few more, delete this data and run it again.` : "Nothing was better by enough, on enough concepts, to be sure it isn't luck.";
+  const row = (t, o) => `<tr class="${o === r.best && t.hours != null ? "ey-win" : ""}"><td>${esc(EY[o][0])}<br><span class="faint small">${esc(EY[o][1])}</span></td><td>${pct(t.right)}${o === "today" ? "" : ` <span class="faint">${pts(t.gain)}</span>`}</td>
+    <td class="ey-n">${o === "today" ? "" : `${t.better} / ${t.worse}`}</td><td class="ey-r">${pct(t.above)}</td>${t.hours == null ? "" : `<td class="ey-n">${t.hours ? (t.hours < 1 ? "under 1 h" : `${Math.round(t.hours)} h`) : ""}</td>`}</tr>`;
+  const table = (by, lib) => `<div class="ey-scroll"><table class="htab ey-t"><thead><tr><th>Option</th><th title="On scenes it didn't learn from">Right on your marks</th><th>Concepts better / worse</th><th class="ey-r" title="How many random moments your held-back Yes frames come above">Your Yes above random</th>${lib ? "<th>Whole library</th>" : ""}</tr></thead><tbody>${os.filter((o) => by[o]).map((o) => row(by[o], o)).join("")}</tbody></table></div>`;
+  const each = r.concepts.map((c) => { const best = Object.keys(c.right).reduce((a, o) => (c.right[o] > c.right[a] ? o : a), "today"), o = r.best || best;
+    return `<tr><td>${esc(c.name)}${c.vr ? ' <span class="q">VR</span>' : ""}<br><span class="faint small">${c.yes} Yes, ${c.no} No</span></td><td>${pct(c.right.today)}</td><td>${pct(c.right[o])}${r.best || o === "today" ? "" : `<br><span class="faint small">${esc(eyName(o))}</span>`}</td></tr>`; }).join("");
+  const left = Object.entries(r.skipped || {}).map(([k, why]) => `<p class="small">${esc(EY_MODEL[k])} was left out. ${k === "v3" ? "It needs Meta's licence accepted on Hugging Face and your token on the server." : "It couldn't be loaded."}<br><span class="faint">${esc(why)}</span></p>`).join("");
+  return `<p class="pt-say">${esc(say)}</p><p>${esc(about)}</p>${T.today ? table(T, true) : ""}${left}
+    <details><summary>Each concept</summary><div class="ey-scroll"><table class="htab ey-t"><thead><tr><th>Concept</th><th>Today</th><th>${r.best ? "The winner" : "Its best option"}</th></tr></thead><tbody>${each}</tbody></table></div></details>
+    ${r.vr.today ? `<details><summary>VR concepts</summary>${table(r.vr, false)}</details>` : ""}
+    <p class="faint small">Most of the frames you marked were found by today's model, so the marks lean its way: a win is believable, but no win doesn't prove the others are no better.${r.bad ? ` ${plural(r.bad, "frame")} couldn't be read.` : ""}</p>`;
+}
+async function eyDo(act, el) {
+  if (ey.busy || (act === "delete" && !confirm("Delete everything the eye test saved, its answer included?"))) return;
+  ey.busy = true;
+  try {
+    if (act === "run") { const r = await api("/api/eye-test/run", { method: "POST" }); if (r.queued) toast(`Queued: it starts after ${r.after}`); }
+    else if (act === "stop") { await api(`/api/jobs/${el.dataset.job}/cancel`, { method: "POST" }); toast("Stopping. What's done is kept"); }
+    else if (act === "unwait") await api("/api/jobs/waiting/eyetest", { method: "DELETE" });
+    else if (act === "delete") { await api("/api/eye-test", { method: "DELETE" }); toast("Eye test data deleted"); }
+    await eyLoad();
+  } catch (e) { toast(e.message, true); } finally { ey.busy = false; }
+}
+document.addEventListener("click", (e) => { const b = e.target.closest("[data-ey]"); if (b) eyDo(b.dataset.ey, b); });
 // --- the pose test: batches made from how people are placed, against today's Positions — judged blind ----
 const pt = { d: null, i: null, timer: null, busy: false };
 const ptTime = (s) => { const m = Math.max(1, Math.round((s || 0) / 60)), h = Math.floor(m / 60); return m < 60 ? plural(m, "minute") : h < 10 && m % 60 ? `${plural(h, "hour")} ${m % 60} min` : plural(Math.round(m / 60), "hour"); };
@@ -8940,7 +9009,7 @@ const JOB_LABEL = { embed: "Embedding", ingest: "Ingest", score: "Writing marker
   warmup: "Starting up", backup: "Backing up", restore: "Restoring", "perf-photos": "Performer photos",
   hear: "Hearing", motion: "Motion", zoom: "Moment zoom", lab: "Model trial", picture: "Picture quality",
   "picture-dupes": "Picture: duplicates", upgrades: "Upgrades search", seedbox: "Seedbox",
-  discover: "Discover", cxgroups: "Finding patterns", posetest: "Pose test", posecheck: "Sorting positions", "perf-grab": "Her 4K scenes", pickmarkers: "Pick markers", faces: "Faces" };
+  discover: "Discover", cxgroups: "Finding patterns", posetest: "Pose test", eyetest: "Eye test", posecheck: "Sorting positions", "perf-grab": "Her 4K scenes", pickmarkers: "Pick markers", faces: "Faces" };
 // one colour per task family — the tray and the Activity log share it
 const JOB_FAMILY = { ingest: "ingest", embed: "embed", fix: "embed", warmup: "embed", hear: "hear", motion: "motion",
   zoom: "zoom", lab: "zoom", library: "stash", dupes: "stash", score: "stash", sync: "sync", backup: "sync",

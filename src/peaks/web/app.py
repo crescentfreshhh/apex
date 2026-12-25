@@ -26,10 +26,10 @@ JOB_LABELS = {"embed": "Embedding", "ingest": "Ingest", "score": "Writing marker
               "library": "Updating Stash", "dupes": "Finding duplicates", "train": "Training taste",
               "taste-measure": "Measuring taste", "warmup": "Starting up", "backup": "Backing up",
               "restore": "Restoring", "perf-photos": "Performer photos", "hear": "Hearing", "motion": "Motion",
-              "zoom": "Moment zoom", "pickmarkers": "Pick markers", "lab": "Model trial", "faces": "Faces", "posetest": "Pose test", "posecheck": "Sorting batches", "discover": "Discover", "cxgroups": "Finding patterns", "perf-grab": "Her 4K scenes", "picture": "Picture quality",
+              "zoom": "Moment zoom", "pickmarkers": "Pick markers", "lab": "Model trial", "faces": "Faces", "posetest": "Pose test", "eyetest": "Eye test", "posecheck": "Sorting batches", "discover": "Discover", "cxgroups": "Finding patterns", "perf-grab": "Her 4K scenes", "picture": "Picture quality",
               "picture-dupes": "Picture: duplicates", "upgrades": "Upgrades search", "seedbox": "Seedbox"}
 JOB_FAMILY = {"pickmarkers": "stash", "ingest": "ingest", "embed": "embed", "fix": "embed", "warmup": "embed", "hear": "hear",
-              "motion": "motion", "zoom": "zoom", "faces": "picture", "discover": "upgrades", "cxgroups": "taste", "perf-grab": "upgrades", "lab": "zoom", "posetest": "zoom", "posecheck": "taste", "library": "stash", "dupes": "stash",
+              "motion": "motion", "zoom": "zoom", "faces": "picture", "discover": "upgrades", "cxgroups": "taste", "perf-grab": "upgrades", "lab": "zoom", "posetest": "zoom", "eyetest": "zoom", "posecheck": "taste", "library": "stash", "dupes": "stash",
               "score": "stash", "sync": "sync", "backup": "sync", "restore": "sync", "train": "taste",
               "taste-measure": "taste", "playlist": "taste", "reel": "taste", "picture": "picture",
               "picture-dupes": "picture", "perf-photos": "picture", "upgrades": "upgrades", "seedbox": "upgrades"}
@@ -1121,7 +1121,7 @@ def create_app(cfg=None):
     def _no_switch_while_running():
         """A model switch mid-trial / mid-zoom / mid-senses would mix two models'
         vectors under one name: finish or stop those first."""
-        busy = [k for k in ("lab", "posetest", "posecheck", "zoom", "hear", "motion", "embed", "fix") if jobs.running(k)]
+        busy = [k for k in ("lab", "posetest", "eyetest", "posecheck", "zoom", "hear", "motion", "embed", "fix") if jobs.running(k)]
         if busy:
             raise HTTPException(409, f"{JOB_LABELS.get(busy[0], busy[0])} is running — "
                                      "let it finish (or stop it) before switching models")
@@ -2994,6 +2994,27 @@ def create_app(cfg=None):
         jobs.pause_pop("posetest")
         return service.pose_trial_delete()
 
+    # --- the eye test: which picture model learns your concepts best (peaks.web.eyetest) ----
+
+    @app.get("/api/eye-test")
+    def eye_test():
+        j, waits = jobs.running("eyetest"), jobs.paused_snapshot().get("eyetest")
+        return {**service.eye_test(), "running": j.as_dict() if j is not None else None,
+                "waiting": {"after": waits.get("for")} if waits and j is None else None}
+
+    @app.post("/api/eye-test/run")
+    def eye_test_run():
+        if service.eye_test()["result"] is not None:
+            raise HTTPException(409, "the eye test is done — delete its data to run it again")
+        return _bg_run("eyetest", service.run_eye_test)
+
+    @app.delete("/api/eye-test")
+    def eye_test_delete():
+        if jobs.running("eyetest"):
+            raise HTTPException(409, "the eye test is running — stop it first")
+        jobs.pause_pop("eyetest")
+        return service.eye_test_delete()
+
     @app.post("/api/lab/{cand}/switch")
     def lab_switch(cand: str):
         _no_switch_while_running()
@@ -4237,8 +4258,8 @@ def _scheduled_embeds(service: Service, jobs: JobManager, state: dict, secs: flo
 # between scenes and resumes from its cache), and is started again once the library
 # work is done.
 ASKED = {"manual": True}    # a job you started yourself: "Pause jobs" leaves it alone
-PAUSABLE = ("lab", "posecheck", "posetest", "hear", "motion", "zoom", "picture", "faces")
-GPU_JOBS = ("embed", "ingest", "fix", "lab", "posecheck", "posetest", "hear", "motion", "zoom", "faces")
+PAUSABLE = ("lab", "posecheck", "posetest", "eyetest", "hear", "motion", "zoom", "picture", "faces")
+GPU_JOBS = ("embed", "ingest", "fix", "lab", "posecheck", "posetest", "eyetest", "hear", "motion", "zoom", "faces")
 LIBRARY_WORK = ("ingest", "embed", "fix", "warmup", "sync", "backup", "restore")
 WAY_WAIT_S = 180.0
 ALL_SCENES = 1_000_000      # "Run all": more than any library has          # how long heavy work waits for paused jobs to actually stop
@@ -4289,11 +4310,11 @@ def _others(kind: str) -> tuple[str, ...]:
 
 
 _BG_TARGETS = {"hear": lambda s: s.run_hear, "motion": lambda s: s.run_motion,
-               "zoom": lambda s: s.run_zoom, "picture": lambda s: s.run_picture, "faces": lambda s: s.run_faces, "posetest": lambda s: s.run_pose_trial, "posecheck": lambda s: s.run_body_check}
+               "zoom": lambda s: s.run_zoom, "picture": lambda s: s.run_picture, "faces": lambda s: s.run_faces, "posetest": lambda s: s.run_pose_trial, "eyetest": lambda s: s.run_eye_test, "posecheck": lambda s: s.run_body_check}
 
 
 # background work shares one lane — never two at once; what waits goes in this order
-RESUME_ORDER = ("lab", "posecheck", "posetest", "zoom", "hear", "motion", "faces", "picture")
+RESUME_ORDER = ("lab", "posecheck", "posetest", "eyetest", "zoom", "hear", "motion", "faces", "picture")
 
 
 def _bg_turn_taken(jobs: JobManager, kind: str) -> bool:

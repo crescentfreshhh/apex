@@ -158,6 +158,31 @@ def _best_eyes(Xs: np.ndarray, Xd: np.ndarray, y: np.ndarray, groups: np.ndarray
     return best if loss[best] < loss[now] * (1 - EYES_WIN) else now
 
 
+def learn(X: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, float]:
+    """What a concept learns from its marks, on one model's view of them → (weights, offset)."""
+    from sklearn.linear_model import LogisticRegression
+
+    clf = LogisticRegression(C=2.0, class_weight="balanced", max_iter=3000).fit(X, y)
+    return clf.coef_[0], clf.intercept_[0]
+
+
+def learn_both(Xs: np.ndarray, Xd: np.ndarray, y: np.ndarray, groups: np.ndarray, eyes: str = "both", tested: int = 0) -> dict:
+    """The same from both models: `eyes` is the one it goes by now, `tested` how many marks it
+    had when that was last put to the test. With "shape" there's nothing more to learn."""
+    apart = lambda A: float(np.sqrt(((A - A.mean(axis=0)) ** 2).sum(axis=1).mean()))
+    scale = apart(Xs) / max(apart(Xd), 1e-6)             # its frames differ far less: evened out, so both count
+    if len(y) >= EYES_FROM and abs(len(y) - tested) >= EYES_AGAIN:
+        eyes, tested = _best_eyes(Xs, Xd * scale, y, groups, eyes), len(y)
+    if eyes == "shape":
+        return {"eyes": eyes, "tested": tested}
+    a = 0.0 if eyes == "detail" else 1 / np.sqrt(2)
+    d = scale * (1.0 if eyes == "detail" else 1 / np.sqrt(2))
+    w, b = learn(np.concatenate([Xs * a, Xd * d], axis=1) if a else Xd * d, y)
+    n = Xs.shape[1] if a else 0
+    return {"eyes": eyes, "tested": tested, "ws": (w[:n] * a if n else np.zeros(Xs.shape[1])).astype(np.float32),
+            "wd": (w[n:] * d).astype(np.float32), "b": np.float32(b)}
+
+
 def _looks(X: np.ndarray, most: int) -> tuple[np.ndarray, dict]:
     """The separate looks in these frames, at most `most`: their centres, and which
     look each frame belongs to, and how many there really were (`apart`)."""
@@ -903,8 +928,6 @@ class ConceptsMixin:
     # --- the probe -----------------------------------------------------------------------
 
     def concept_train(self, name_or_slug: str) -> dict:
-        from sklearn.linear_model import LogisticRegression
-
         slug = self._cx_slug_of(name_or_slug)
         model = self._model_name()
         idx = self.index(model)
@@ -924,8 +947,7 @@ class ConceptsMixin:
         else:
             X = np.stack(X).astype(np.float32)
             y = np.asarray(y)
-            clf = LogisticRegression(C=2.0, class_weight="balanced", max_iter=3000)
-            clf.fit(X, y)
+            w, b = learn(X, y)
             was = (self._cx_reg().get(slug) or {}).get("report") or {}
             more, rep_more = self._cx_learn_more(X, y, np.asarray(groups), at, was if was.get("model") == model else {})
             p = self._cx_dir()
@@ -933,7 +955,7 @@ class ConceptsMixin:
             from .. import atomic
 
             with atomic.temp_for(p / f"{slug}.npz", ".npz") as tmp, open(tmp, "wb") as fh:   # never half-written
-                np.savez(fh, w=clf.coef_[0].astype(np.float32), b=np.float32(clf.intercept_[0]),
+                np.savez(fh, w=w.astype(np.float32), b=np.float32(b),
                          model=np.array(model), **more)
             rep = {"trained": True, "yes": pos, "no": neg, "at": time.time(), "model": model, **rep_more}
         with self._cx_lock():
@@ -955,8 +977,6 @@ class ConceptsMixin:
     def _cx_learn_more(self, X: np.ndarray, y: np.ndarray, groups: np.ndarray, at: list, was: dict) -> tuple[dict, dict]:
         """The part of the probe that uses the text-search model, and which of the two
         it should go by → (kept with the probe, kept in the report)."""
-        from sklearn.linear_model import LogisticRegression
-
         clip = self._cx_clip_name()
         V = self._cx_clip_vectors(clip, at) if clip else [None] * len(at)
         ok = np.array([v is not None for v in V])
@@ -965,23 +985,12 @@ class ConceptsMixin:
         if min((y[ok] == 1).sum(), (y[ok] == 0).sum()) < MIN_EACH:
             return base, {"eyes": "shape", "unseen": unseen}
         Xs, Xd, yy = X[ok], np.stack([v for v in V if v is not None]).astype(np.float32), y[ok]
-        apart = lambda A: float(np.sqrt(((A - A.mean(axis=0)) ** 2).sum(axis=1).mean()))
-        scale = apart(Xs) / max(apart(Xd), 1e-6)             # its frames differ far less: evened out, so both count
-        eyes, tested = was.get("eyes") if was.get("eyes_model") else "both", int(was.get("eyes_tested") or 0)
-        eyes = eyes if eyes in ("shape", "detail", "both") else "both"
-        if len(yy) >= EYES_FROM and abs(len(yy) - tested) >= EYES_AGAIN:
-            eyes, tested = _best_eyes(Xs, Xd * scale, yy, groups[ok], eyes), len(yy)
-        rep = {"eyes": eyes, "unseen": unseen, "eyes_model": f"{self._model_name()}+{clip}", "eyes_tested": tested}
-        if eyes == "shape":
+        eyes = was.get("eyes") if was.get("eyes_model") else "both"
+        got = learn_both(Xs, Xd, yy, groups[ok], eyes if eyes in ("shape", "detail", "both") else "both", int(was.get("eyes_tested") or 0))
+        rep = {"eyes": got["eyes"], "unseen": unseen, "eyes_model": f"{self._model_name()}+{clip}", "eyes_tested": got["tested"]}
+        if got["eyes"] == "shape":
             return base, rep
-        a = 0.0 if eyes == "detail" else 1 / np.sqrt(2)
-        d = scale * (1.0 if eyes == "detail" else 1 / np.sqrt(2))
-        clf = LogisticRegression(C=2.0, class_weight="balanced", max_iter=3000)
-        clf.fit(np.concatenate([Xs * a, Xd * d], axis=1) if a else Xd * d, yy)
-        w = clf.coef_[0]
-        n = Xs.shape[1] if a else 0
-        return {"eyes": np.array(eyes), "clip": np.array(clip), "ws": (w[:n] * a if n else np.zeros(Xs.shape[1])).astype(np.float32),
-                "wd": (w[n:] * d).astype(np.float32), "bb": np.float32(clf.intercept_[0])}, rep
+        return {"eyes": np.array(got["eyes"]), "clip": np.array(clip), "ws": got["ws"], "wd": got["wd"], "bb": got["b"]}, rep
 
     def _cx_clip_name(self) -> str | None:
         try:

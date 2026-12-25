@@ -2156,7 +2156,11 @@ body.cxl-on .cxl { display: block; position: relative; height: 90px; padding-top
 
 /* the pose test: one card in the Lab, and a screen of its own to judge the batches on */
 .pt-card { margin: 12px 0; max-width: 900px; } .pt-card p { margin: 6px 0; } .pt-say { font-size: 18px; font-weight: 600; } .pt-del { color: var(--rej); }
-#pt-card:empty { display: none; }
+#pt-card:empty, #ey-card:empty { display: none; }
+.htab.ey-t td:nth-child(3) { display: table-cell; } .ey-n { white-space: nowrap; }
+@media (max-width: 640px) { .ey-t td, .ey-t th { padding: 6px 4px; font-size: 12px; } .ey-t .ey-r { display: none; } }
+.ey-t { width: 100%; } .ey-t th { text-align: left; font-weight: 600; } .ey-t td { vertical-align: top; } .ey-win td { font-weight: 600; background: var(--panel2); } .ey-win .faint { font-weight: 400; }
+.ey-scroll { overflow-x: auto; } .ey details { margin: 8px 0; } .ey summary { cursor: pointer; padding: 6px 0; }
 body.pt-on { overflow: hidden; }
 #pt-view { position: fixed; inset: 0; z-index: 90; background: var(--bg); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 14px; padding: 18px 24px; box-sizing: border-box; outline: none; }
 #pt-view header, #pt-view footer { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; } #pt-view header h2 { margin: 0; font-size: 22px; } #pt-view footer { justify-content: center; }
