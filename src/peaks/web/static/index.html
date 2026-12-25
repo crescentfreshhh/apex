@@ -234,7 +234,8 @@
     <div id="fd-bar" hidden></div>
     <div id="results-bar" hidden>
       <span id="search-count" class="dim"></span>
-      <label class="rb-slide">min match
+      <div class="seg" id="fd-order" role="group" aria-label="Which come first" hidden><button type="button" data-fd-weak="">Surest first</button><button type="button" data-fd-weak="1" title="The ones it's least sure of that still count, one a scene. Your answers teach it the most here">Least sure first</button></div>
+      <label class="rb-slide" id="match-w">min match
         <input type="range" id="match-min" min="0" max="1" step="0.01" value="0" />
         <b id="match-min-val">0%</b>
       </label>
@@ -246,6 +247,7 @@
         <input type="range" id="fd-size" min="200" max="900" step="10" value="260" aria-label="Card size" /></label>
     </div>
     <div id="results" class="grid"></div>
+    <div id="fd-next" hidden></div>
   </section>
 
   <!-- PERFORMERS -->

@@ -1202,8 +1202,10 @@ def create_app(cfg=None):
     def search_text(
         q: str, top_k: int = Query(60, ge=1, le=20000), taste: bool = False, per_scene: int = 3,
         min_score: float = 0.0, neg_weight: float = 0.5, enrich: int = Query(300, ge=0, le=5000), concept: str = "",
+        start: int = Query(0, ge=0), weakest: bool = False, skip: str = "",
     ):
-        """`concept`: one of yours by its id, whatever's in `q`."""
+        """`concept`: one of yours by its id, whatever's in `q`. For those, `start`: only the next `enrich`
+        from there; `weakest`: the least sure that still count, without the scenes in `skip`."""
         head, _, rest = q.partition(":")
         if not concept and head.strip().lower() in ("sound", "motion") and rest.strip():
             sense, what = head.strip().lower(), rest.strip()
@@ -1221,8 +1223,11 @@ def create_app(cfg=None):
         if concept and not slugs:
             raise HTTPException(404, "teach this concept first: mark a few yes and no")
         if slugs:                                  # (flat and VR scenes both, when it's taught for both)
-            each = [service.concept_found(s, top_k=top_k, per_scene=per_scene if per_scene > 0 else None, min_score=min_score) for s in slugs]
-            hits = sorted(((h, s) for s, (hs, _) in zip(slugs, each) for h in hs), key=lambda x: -x[0].score)[:top_k]
+            each = [service.concept_found(s, top_k=top_k, per_scene=per_scene if per_scene > 0 else None, min_score=min_score,
+                                          start=start // top_k * top_k, weakest=weakest, skip=skip.split(",")) for s in slugs]
+            hits = sorted(((h, s) for s, (hs, _) in zip(slugs, each) for h in hs), key=lambda x: x[0].score if weakest else -x[0].score)[:top_k]
+            if start:
+                hits = hits[start % top_k:][:enrich]
             out = _search_payload(service, [h for h, _ in hits], enrich=enrich)
             store = service._cx_store()
             yes = {s: store.labeled_ids(s) for s in slugs}         # (what you said no to isn't in here)
@@ -1231,7 +1236,7 @@ def create_app(cfg=None):
                 it["cx"] = s = of[it["key"], it["time"]]
                 it["said"] = 1 if (it["key"], it["time"]) in yes[s] else None
                 it["side"] = "vr" if service._cx_is_vr(s) else "flat"
-            out["found"] = {k: sum(f[k] for _, f in each) for k in ("moments", "scenes")}
+            out["found"] = {k: sum(f[k] for _, f in each) for k in ("moments", "scenes", *(("more",) if weakest else ()))}
             out["found"].update({k: next(f[k] for _, f in each if f.get(k)) for k in ("eased", "why") if any(f.get(k) for _, f in each)})
             out["concept"] = q.strip()
             return out
@@ -3095,14 +3100,14 @@ def create_app(cfg=None):
 
     @app.post("/api/concepts-mark")
     def concepts_mark(body: dict = Body(...)):
-        """{name, items: [{key, t, scene_id, label}]}: name some frames — a new
-        concept or one you have — in one go."""
+        """{name or slug, items: [{key, t, scene_id, label}]}: name some frames — a new
+        concept or one you have — in one go. label: 1, 0, or null to take it back."""
         items = body.get("items") or []
         if not isinstance(items, list) or not items:
             raise HTTPException(400, "pick at least one frame")
         try:
-            return service.concept_label_many(str(body.get("name") or ""), items, vr=bool(body.get("vr")))
-        except (ValueError, KeyError) as exc:
+            return service.concept_label_many(str(body.get("name") or ""), items, vr=bool(body.get("vr")), slug=str(body.get("slug") or ""))
+        except (ValueError, LookupError) as exc:
             raise HTTPException(400, str(exc))
 
     # Discover: groups of look-alike frames to name (peaks.web.cxgroups). `bank`: "" flat scenes, "vr" VR, "love" / "lovevr" from your Légendaires, "moments" / "momentsvr" from your moments

@@ -785,21 +785,25 @@ class ConceptsMixin:
                 break
         return out
 
-    def concept_label_many(self, name: str, items: list[dict], vr: bool = False) -> dict:
+    def concept_label_many(self, name: str, items: list[dict], vr: bool = False, slug: str = "") -> dict:
         """Mark several frames for a concept at once — creating the concept if it's
-        new — then train once (when there are enough of each)."""
+        new — then train once (when there are enough of each). `slug`: one you have, by its
+        id. A label of null takes that mark back."""
         from ..labels import LabelStore
 
         if not isinstance(items, list) or not all(isinstance(x, dict) and "key" in x and "t" in x for x in items):
             raise ValueError("items must be a list of {key, t, label}")
-        c = self.concept_create(name, vr)
+        c = {"slug": slug, "name": self._cx_reg()[slug]["name"]} if slug and (slug := self._cx_slug_of(slug)) else self.concept_create(name, vr)
         slug = c["slug"]
         with LabelStore.editing(self._cx_labels_path()) as store:
             for x in items:
+                if x.get("label", 1) is None:
+                    store.remove_one(x["key"], float(x["t"]), slug)
+                    continue
                 store.add(x["key"], float(x["t"]), 1 if int(x.get("label", 1)) else 0, slug, scene_id=x.get("scene_id"))
             pos, neg = store.counts(slug)
         out = {"slug": slug, "name": c["name"], "yes": pos, "no": neg}
-        if pos >= MIN_EACH and neg >= MIN_EACH:
+        if (pos >= MIN_EACH and neg >= MIN_EACH) or ((self._cx_reg().get(slug) or {}).get("report") or {}).get("trained"):
             out["report"] = self.concept_train(slug)
         return out
 
@@ -1217,10 +1221,12 @@ class ConceptsMixin:
         return self.concept_found(name_or_slug, top_k=top_k, per_scene=per_scene)[0]
 
     def concept_found(self, name_or_slug: str, top_k: int | None = None, per_scene: int | None = 3,
-                      min_score: float = 0.0) -> tuple[list, dict]:
+                      min_score: float = 0.0, start: int = 0, weakest: bool = False, skip=()) -> tuple[list, dict]:
         """(moments, {"moments", "scenes"}): the frames more likely than not to show the concept,
         from every scene that has one. At most `per_scene` a scene (None: every frame), its strongest
-        and apart from each other. When `top_k` cuts, every scene's best goes before anyone's second.
+        and apart from each other. When `top_k` cuts, every scene's best goes before anyone's second;
+        `start` (whole `top_k`s of them) goes on from there. `weakest`: the scenes it's least sure of that
+        still count, by their strongest moment, without those you've answered on or `skip`.
         The counts are from before that cut."""
         from ..search import Hit
 
@@ -1240,6 +1246,17 @@ class ConceptsMixin:
             rows = rows[p[rows] >= min_score]
         if not len(rows):
             return [], {"moments": 0, "scenes": 0, "why": self._cx_why_none(slug, idx, raw, usable, min_score)}
+        if weakest:
+            rows = self._cx_apart(idx, rows, p, 1)[0]
+            done, skip = {x.key for x in self._cx_store().for_profile(slug)}, {str(s) for s in skip}
+            rows = np.array([i for i in rows.tolist() if idx.keys[i] not in done], np.int64)
+            left = len(rows)
+            rows = np.array([i for i in rows.tolist() if str(idx.scene_ids[i]) not in skip], np.int64)
+            more = max(0, len(rows) - (top_k or len(rows)))
+            rows = rows[np.argsort(p[rows], kind="stable")][:top_k]
+            return ([Hit(scene_id=idx.scene_ids[i], key=idx.keys[i], time=float(idx.times[i]), score=float(p[i])) for i in rows.tolist()],
+                    {"moments": left, "scenes": left, "more": more, **({"eased": eased} if eased else {}),
+                     **({} if len(rows) else {"why": "That's all of them: you've been through every scene that counts."})})
         if per_scene is not None:
             rows, turn, _ = self._cx_apart(idx, rows, p, per_scene)
             n_scenes = int((turn == 0).sum())
@@ -1248,7 +1265,9 @@ class ConceptsMixin:
             turn = np.zeros(len(rows), np.int32)
         found = {"moments": len(rows), "scenes": n_scenes, **({"eased": eased} if eased else {})}
         if top_k is not None and len(rows) > top_k:
-            rows = rows[np.lexsort((-p[rows], turn))[:top_k]]
+            rows = rows[np.lexsort((-p[rows], turn))[start:start + top_k]]
+        elif start:
+            rows = rows[:0]
         rows = rows[np.argsort(-p[rows], kind="stable")]
         return [Hit(scene_id=idx.scene_ids[i], key=idx.keys[i], time=float(idx.times[i]), score=float(p[i])) for i in rows.tolist()], found
 
