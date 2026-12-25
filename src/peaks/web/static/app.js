@@ -11,6 +11,13 @@ const $ = (s) => document.querySelector(s);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 const INSTALLED = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 document.documentElement.classList.toggle("installed", INSTALLED);
+// a phone: a touch screen that size, upright or on its side. Tablets and narrow windows aren't
+const PHONE = matchMedia("(pointer: coarse) and (max-width: 640px), (pointer: coarse) and (max-height: 500px)"), isPhone = () => PHONE.matches;
+document.body.classList.toggle("phone", isPhone());
+PHONE.addEventListener("change", () => { document.body.classList.toggle("phone", isPhone()); $("#fd-top").of = null; fdTop(); fdBar(); renderConcepts(); });
+window.visualViewport?.addEventListener("resize", () => {              // what the on-screen keyboard covers
+  if (isPhone()) document.documentElement.style.setProperty("--kb", `${Math.max(0, Math.round(innerHeight - visualViewport.height * visualViewport.scale - visualViewport.offsetTop))}px`);
+});
 if (INSTALLED) {
   const own = (u) => { try { return new URL(u, location.href).pathname.startsWith("/megaboard"); } catch { return false; } };
   const open = window.open.bind(window);
@@ -1725,6 +1732,7 @@ function applyMatchFilter(from = 0) {
   const shown = searchResults.filter((h) => h.score >= v);
   renderHits(shown, null, max, +from || 0);   // sets lastHits to the filtered set (save/push use it)
   const el = $("#search-count"), all = cx?.found?.moments || 0, whole = shown.length === searchResults.length;
+  $("#fd-swipe").hidden = !(cx?.weak && isPhone() && shown.length);
   $("#fd-order").hidden = !cx; $("#match-w").hidden = !!(cx?.weak || cx?.teach); $("#results").classList.toggle("teach", !!cx?.teach);
   document.querySelectorAll("#fd-order button").forEach((b) => { const on = b.dataset.fdWeak === (cx?.teach ? "teach" : cx?.weak ? "1" : ""); b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
   const more = $("#fd-next"), left = cx && whole ? (cx.teach ? 1 : cx.weak ? cx.found.more : all - Math.min(max, shown.length)) : 0;
@@ -1770,10 +1778,10 @@ function fdAnswer(h, v) {                                               // the s
   fdPut(h, now); fdPaintAll(); fdBar();
   if (!to) return;
   fd.q = fd.q.then(() => api(`/api/concepts/${encodeURIComponent(to)}/label`, { ...FD_HEAD, body: JSON.stringify({ key: h.key, t: h.time, scene_id: h.scene_id, label: now, rank: h.cx === to ? h.rank ?? null : null }) }))
-    .then((r) => { const x = fdCx(to); if (!x) return; cxStood(x, r); fdTop(); })
+    .then((r) => { const x = fdCx(to); if (!x) return; cxStood(x, r); fdTop(); cxdTop(); })
     .catch((x) => {                                                     // one at a time, in the order you gave them
       toast(`That answer wasn't saved: ${x.message}`, true);
-      const p = fdSet(to).get(fdId(h)); if (p?.label === now) { p.label = was; fdPaintAll(); fdBar(); }
+      const p = fdSet(to).get(fdId(h)); if (p?.label === now) { p.label = was; fdPaintAll(); fdBar(); if (cxD.open && was == null) cxdBack(h); }
     });
   fdTaught();
 }
@@ -1782,11 +1790,11 @@ const fdOpen = () => { const s = fdStep(); return s?.teach && s.items && fd.to =
 function fdTaught() {
   clearTimeout(fd.timer);
   const s = fdStep(), g = fd.gen, left = fdOpen(); if (left < 0) return;
-  if (!left) fd.timer = setTimeout(async () => { await fd.q; if (g === fd.gen && curView === "explore" && fdOpen() === 0) fdNext(); }, 900);
+  if (!left && !cxD.open) fd.timer = setTimeout(async () => { await fd.q; if (g === fd.gen && curView === "explore" && fdOpen() === 0) fdNext(); }, 900);
   const all = s.items.length, at = left <= Math.max(2, all / 4) ? 2 : all - left >= all / 3 ? 1 : 0;
   if (at <= s.ready) return;
   s.ready = at; s.soon ||= cxDrawNo();
-  const px = fdPx(), draw = s.soon;
+  const px = cxD.open ? cxdPx() : fdPx(), draw = s.soon;
   fd.q.then(() => g === fd.gen && api(fdTeachUrl(s, draw) + "&ahead=1")).then((next) => {
     if (next && g === fd.gen) next.map((x) => `${x.thumb}&size=${px}`).filter((u) => !s.cut.has(u)).forEach((u) => { s.cut.add(u); lanePrefetch(u); });
   }).catch(() => { /* only a head start */ });
@@ -1836,7 +1844,8 @@ async function fdRun(again = false) {
   if (s.kind === "text") $("#q").value = s.q;
   fdDraw(); clearTimeout(fd.timer);
   if (!kept) {
-    if (s.kind === "concept" && !s.on) { s.show = 0; s.skip = new Set(); s.soon = 0; s.n = s.teach ? fdFit() : 0; }
+    if (s.kind === "concept" && !s.on) { s.show = 0; s.skip = new Set(); s.soon = 0; s.n = s.teach ? cxD.open ? 12 : fdFit() : 0; }
+    s.err = "";
     $("#fd-next").hidden = true;
     if (!again) { $("#results-bar").hidden = true; $("#results").innerHTML = `<p class="dim">${s.kind === "text" ? "Searching…" : s.teach ? "Finding frames to ask you about…" : s.kind === "concept" ? "Finding its moments…" : "Finding similar moments…"}</p>`; $("#content").scrollTo(0, 0); }
     const as = to ? `&concept=${encodeURIComponent(to)}` : "";
@@ -1854,7 +1863,7 @@ async function fdRun(again = false) {
       s.cur = s.teach ? 0 : null; s.soon = 0; s.ready = 0; s.cut = new Set();
       if (s.kind === "concept") for (const [id, p] of fdSet(s.slug)) if (p.label !== p.was) p.was = p.label;       // counted from here again
       if (s.kind === "text" && d.concept) s.concept = d.concept;
-    } catch (e) { if (g === fd.gen) { $("#results").innerHTML = `<p class="dim">${esc(e.message)}</p>`; $("#results-bar").hidden = true; } return false; }
+    } catch (e) { if (g === fd.gen) { s.err = e.message; $("#results").innerHTML = `<p class="dim">${esc(e.message)}</p>`; $("#results-bar").hidden = true; } return false; }
     if (s.kind === "frame") {
       s.h.side ||= s.items[0]?.side;
       if (!to && s.h.side) fdFirst(s);
@@ -1894,6 +1903,7 @@ async function fdNext(b) {
 }
 function fdList(which) {                                                // "" surest first, "1" least sure first, "teach"
   const s = fdStep(), on = !!which; if (s?.kind !== "concept" || (s.teach ? "teach" : s.weak ? "1" : "") === which) return;
+  if (which === "teach" && isPhone()) return cxdOpen(s.slug, "teach", "find");
   s.weak = which === "1"; s.teach = which === "teach"; s.items = null; fd.undo = null;
   if (on && fd.to !== s.slug) fd.to = s.slug;                           // what you say here is about this one
   return fdRun();
@@ -1966,14 +1976,14 @@ function fdTrail() {
 }
 function fdTop() {                                                      // what these results are of
   const el = $("#fd-top"), s = fdStep(), c = s?.kind === "concept" ? fdCx(s.slug) : null; if (!el) return;
-  document.querySelector("#explore > .head").hidden = !!c;
+  document.querySelector("#explore > .head").hidden = !!c; $("#explore").classList.toggle("cxpage", !!c); $("#explore").classList.toggle("deep", fd.trail.length > 1);
   el.hidden = !(c || s?.kind === "frame"); if (el.hidden) { el.innerHTML = ""; el.of = null; return; }
   if (c) {
     const is = JSON.stringify([c.slug, c.name, !!c.trained, (c.frames || []).map((f) => f.thumb)]), how = `<div class="cx-meter">${cxMeter(c)}<span class="faint">${c.yes} yes, ${c.no} no</span></div><div class="cx-meter small"><span>${cxNextUp(c)}</span></div>`;
     if (el.of === is) { const m = el.querySelector(".fd-m"); if (m.how !== how) m.innerHTML = m.how = how; return; }      // only the numbers: a slider you're holding stays yours
     el.of = is;
     el.innerHTML = `<div class="fd-c" data-cx="${esc(c.slug)}"><div class="fd-c-t"><h1>${esc(c.name)}${cxTag(c)}</h1><div class="fd-m">${how}</div>
-        <div class="row"><button class="btn pri" data-fd-teach>Teach</button><button class="btn" data-fd-full title="Teach with the frames filling the screen">Full screen</button><button class="btn" data-cx-yesses>Yes frames</button>
+        <div class="row"><button class="btn pri" data-fd-teach>Teach</button>${isPhone() ? `<button class="btn" data-fd-fold aria-expanded="${$("#explore").classList.contains("fd-open")}">More</button>` : ""}<button class="btn" data-fd-full title="Teach with the frames filling the screen">Full screen</button><button class="btn" data-cx-yesses>Yes frames</button>
           <a class="btn" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank">Megaboard</a></div>${cxStrictRow(c)}</div>
         <div class="fd-side"><span class="fd-cap faint small"></span><div class="cx-strip fd-yes">${cxStrip(c)}</div><div class="cx-strip fd-edge" hidden></div></div></div>`;
     el.querySelector(".fd-m").how = how; fdEdge(el.firstElementChild, null);
@@ -2018,6 +2028,7 @@ function fdBar() {                                                      // where
   }
   el.querySelector("[data-fd-more]").hidden = weak || !!s?.teach || !(yes.length || (s?.kind === "frame" && fdSaid(s.h) !== 0));
   const again = el.querySelector("[data-fd-again]"); if (again) again.hidden = weak || !!s?.teach || !n || s?.kind !== "concept";
+  el.classList.toggle("bare", !held && !n && !el.querySelector(".fd-r > .btn:not([hidden])"));      // (a phone shows it only when it has something to say)
   const got = $("#fd-got"); if (!got) return;
   const all = [...fdSet("")].reverse();                                 // newest first; one row of them
   const now = all.map(([id, p]) => `${id}${p.label}`).join(); if (got.dataset.now === now) return; got.dataset.now = now;
@@ -2034,6 +2045,8 @@ document.addEventListener("click", (e) => {
   if (at("[data-fd-rest]")) return void fdRestSay(+at("[data-fd-rest]").dataset.fdRest);
   if (at("[data-fd-undo]")) return void fdRestUndo();
   if (at("[data-fd-again]")) return void fdRun(true);
+  if (at("[data-fd-fold]")) return void at("[data-fd-fold]").setAttribute("aria-expanded", $("#explore").classList.toggle("fd-open"));
+  if (at("[data-fd-swipe]")) return void cxdOpen(fdStep().slug, "1", "find");
   if (at("[data-fd-teach]")) return void fdList("teach");
   if (at("[data-fd-full]")) return void cxTeach(at("[data-cx]").dataset.cx, "find");
   if (at("[data-fd-play]")) return openViewer(fdStep().h);
@@ -2054,7 +2067,7 @@ function fdCur(show = false) {
   if (show) t[s.cur]?.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 }
 document.addEventListener("keydown", (e) => {
-  const s = fdStep(); if (curView !== "explore" || s?.kind !== "concept" || !s.items?.length) return;
+  const s = fdStep(); if (cxD.open || curView !== "explore" || s?.kind !== "concept" || !s.items?.length) return;
   if (!$("#viewer").hidden || !$("#cmdk").hidden || document.querySelector("dialog[open]") || e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase(), on = e.target.closest?.("input, select, textarea, [contenteditable]"), t = [...document.querySelectorAll("#results .tile")];
   if (!t.length || (on && !(on.type === "range" && k.length === 1))) return;         // (letters do nothing on a slider; arrows are its own)
@@ -2069,10 +2082,143 @@ document.addEventListener("keydown", (e) => {
     if (fdSaid(h) != null && s.cur < t.length - 1) { s.cur++; fdCur(true); }
   } else if (k === "m") { const b = $("#fd-next:not([hidden]) [data-fd-next]"); if (b) { e.preventDefault(); b.click(); } }
 });
+// --- on a phone: one big picture at a time. Right is Yes, left is No, or the two buttons. It goes through the
+// list Find is on (a Teach set, or the least sure) and answers the same way; a new set follows the last one.
+const cxD = { open: false, h: null, state: "", home: "", hist: [], skip: new Set(), back: [], last: "", timer: 0, again: null, el: null };
+const cxdPx = () => { const px = Math.min(innerWidth, innerHeight * 16 / 9) * Math.min(devicePixelRatio || 1, 3); return [640, 960, 1280].find((x) => x >= px * 0.95) || 1280; };
+const cxdPic = (h) => `${h.thumb}&size=${cxdPx()}`, cxdCard = () => cxD.el.querySelector(".cxd-card:not(.out)");
+function cxdMake() {
+  const el = cxD.el = document.createElement("div"); el.id = "cxd"; el.setAttribute("role", "dialog"); el.setAttribute("aria-modal", "true"); el.setAttribute("aria-label", "One picture at a time"); el.hidden = true;
+  el.innerHTML = `<div class="cxd-top"><b></b><span class="cxd-sc"></span><span class="cxd-n faint"></span><button class="btn ghost" data-cxd="close" aria-label="Close">✕</button><i class="cxd-bar"><i></i></i></div>
+    <div class="cxd-stage"></div><p class="cxd-say faint" aria-live="polite"></p>
+    <button class="btn cxd-no" data-cxd="0">No</button><button class="btn pri cxd-yes" data-cxd="1">Yes</button>
+    <button class="btn ghost cxd-un" data-cxd="undo">Undo</button><button class="btn ghost cxd-sk" data-cxd="skip">Skip</button>`;
+  document.body.append(el);
+  // the answers go by the finger lifting: a browser drops the click of a tap that comes right after a swipe
+  let on = null, did = 0;
+  el.addEventListener("pointerdown", (e) => { on = e.button ? null : e.target.closest("[data-cxd]"); });
+  el.addEventListener("pointerup", (e) => {
+    const b = on, a = b?.dataset.cxd, r = b?.getBoundingClientRect(); on = null;
+    if (!a || b.disabled || a === "close" || a === "again" || e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
+    did = performance.now(); act(a);
+  });
+  el.addEventListener("click", (e) => { const a = e.target.closest("[data-cxd]")?.dataset.cxd; if (a && (a === "close" || a === "again" || performance.now() - did > 500)) act(a); });
+  const act = (a) => {
+    if (a === "close") cxdShut(); else if (a === "undo") cxdUndo(); else if (a === "skip") cxdSkip(); else if (a === "again") cxdLoad(cxD.again); else cxdSay(+a);
+  };
+  const st = el.querySelector(".cxd-stage"), down = new Set(); let d = null, tap = 0;
+  const rest = () => { if (!d) return; d.card.classList.remove("held", "y", "n"); d.card.style.transform = ""; d = null; };
+  st.addEventListener("pointerdown", (e) => {
+    down.add(e.pointerId); if (down.size > 1) return rest();            // two fingers: not an answer
+    const card = e.target.closest(".cxd-card:not(.out)"); if (!card || e.button || !cxdReady() || e.clientX < 24 || e.clientX > innerWidth - 24) return;      // (the edges are the phone's own "back")
+    d = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), card, on: 0 }; st.setPointerCapture(e.pointerId);
+  });
+  st.addEventListener("pointermove", (e) => {
+    if (!d || e.pointerId !== d.id) return;
+    const x = e.clientX - d.x, y = e.clientY - d.y;
+    if (!d.on) { if (Math.abs(x) < 8 && Math.abs(y) < 8) return; d.on = Math.abs(x) > Math.abs(y) * 1.2 ? 1 : -1; d.card.classList.toggle("held", d.on > 0); }
+    if (d.on < 0) return;
+    d.card.style.transform = `translateX(${x}px) rotate(${x / 40}deg)`; d.card.classList.toggle("y", x > 30); d.card.classList.toggle("n", x < -30);
+  });
+  const up = (e) => {
+    if (!d || e.pointerId !== d.id) return;
+    const x = e.clientX - d.x, y = e.clientY - d.y, ms = performance.now() - d.t, on = d.on, far = Math.max(80, st.clientWidth * 0.24);
+    rest(); if (e.type !== "pointerup") return;
+    if (!on && ms < 350) { tap = performance.now(); return; }
+    if (on > 0 && Math.abs(x) > Math.abs(y) * 1.2 && (Math.abs(x) > far || (Math.abs(x) > 50 && Math.abs(x) / ms > 0.6))) cxdSay(x > 0 ? 1 : 0);
+  };
+  st.addEventListener("click", () => { if (performance.now() - tap < 500 && cxD.h?.stream) openViewer(cxD.h); });      // on the click, or it would land on the player's buttons
+  st.addEventListener("pointerup", up); st.addEventListener("pointercancel", up);
+  for (const k of ["pointerup", "pointercancel"]) window.addEventListener(k, (e) => down.delete(e.pointerId), true);
+}
+async function cxdOpen(slug, list, home = "") {
+  const c = cxList.find((x) => x.slug === slug); if (!c || cxD.open) return;
+  if (!cxD.el) cxdMake();
+  let s = fdStep(); const here = curView === "explore" && s?.kind === "concept" && s.slug === slug;
+  Object.assign(cxD, { open: true, h: null, state: "wait", home, hist: [], skip: new Set(), back: [], last: "" });
+  document.body.classList.add("deck"); cxD.el.hidden = false;
+  if (!here) { if (curView !== "explore") showView("explore"); $("#q").value = ""; cxSetSide(!!c.vr); fdStart({ kind: "concept", slug, name: cxFull(c) }, slug); s = fdStep(); }
+  history.pushState({ deck: 1 }, "", location.hash);                    // the phone's back button closes it
+  fd.to = slug;
+  if (here && list === "1" && s.weak && s.items?.length) return cxdGo();
+  s.weak = list === "1"; s.teach = list === "teach"; s.items = null; fd.undo = null;
+  return cxdLoad(() => fdRun());
+}
+async function cxdLoad(fn) {
+  cxD.state = "wait"; cxD.again = fn; cxD.h = null; cxdDraw();
+  const ok = await fn(), s = fdStep(); if (!cxD.open) return;
+  if (ok) return cxdGo();
+  cxD.state = s?.err ? "fail" : "none"; cxdDraw();
+}
+function cxdGo() {
+  const s = fdStep(), all = s.items ||= [], open = (h) => fdSaid(h) == null && !cxD.skip.has(fdId(h)), back = cxD.back.shift();
+  if (back && !all.includes(back)) all.splice(Math.max(0, all.indexOf(cxD.h)), 0, back);
+  cxD.h = back || all.slice(all.indexOf(cxD.h) + 1).find(open) || all.find(open) || null;
+  cxD.state = cxD.h ? "" : "done"; cxdDraw(); clearTimeout(cxD.timer);
+  if (cxD.h) return;
+  const g = fd.gen;
+  cxD.timer = setTimeout(async () => { await fd.q; if (cxD.open && cxD.state === "done" && g === fd.gen) cxdLoad(() => fdNext()); }, 700);
+}
+const cxdReady = () => cxD.open && !cxD.state && !!cxD.h && cxdCard()?.dataset.ok === "1";
+function cxdTop() {
+  if (!cxD.open) return;
+  const s = fdStep(), c = fdCx(s.slug), all = s.items || [], n = all.filter((h) => fdSaid(h) != null || cxD.skip.has(fdId(h))).length, q = (x) => cxD.el.querySelector(x);
+  q(".cxd-top b").textContent = c?.name || s.name; q(".cxd-sc").innerHTML = c ? cxShort(c) : "";
+  q(".cxd-n").textContent = cxD.h ? `${Math.min(n + 1, all.length)} of ${all.length}` : ""; q(".cxd-bar i").style.width = `${all.length && cxD.state !== "wait" ? 100 * n / all.length : 0}%`;
+  q(".cxd-say").innerHTML = cxD.last; q(".cxd-un").disabled = !cxD.hist.length || cxD.state === "wait"; q(".cxd-sk").disabled = !!cxD.state;
+  for (const b of cxD.el.querySelectorAll(".cxd-no, .cxd-yes")) b.disabled = !cxdReady();
+}
+function cxdDraw() {
+  const st = cxD.el.querySelector(".cxd-stage"), h = cxD.h; cxdCard()?.remove();
+  const say = { wait: "Finding frames…", done: "", fail: `<p>${esc(fdStep()?.err || "Couldn't load them")}</p><button class="btn" data-cxd="again">Try again</button>`, none: `<p>${esc(fdStep()?.found?.why || "Nothing left to ask about right now.")}</p><button class="btn" data-cxd="close">Close</button>` }[cxD.state];
+  st.insertAdjacentHTML("afterbegin", h ? `<div class="cxd-card"><span class="cxd-wait faint">Loading the picture…</span><img alt="" draggable="false" /><em class="cxd-y">Yes</em><em class="cxd-x">No</em></div>` : `<div class="cxd-card msg">${say ?? ""}</div>`);
+  if (h) {
+    const card = cxdCard(), im = card.querySelector("img"), w = card.querySelector(".cxd-wait");
+    im.onload = () => { card.dataset.ok = "1"; w.remove(); cxdTop(); };
+    im.onerror = () => { im.remove(); w.textContent = "This picture can't be read. Skip it."; };
+    im.src = cxdPic(h);
+    const all = fdStep().items, i = all.indexOf(h);                     // the next two, so they're there when you get to them
+    all.slice(i + 1, i + 3).forEach((x) => { new Image().src = cxdPic(x); });
+  }
+  cxdTop();
+}
+function cxdSay(v) {
+  if (!cxdReady()) return;
+  const h = cxD.h, card = cxdCard(), p = h.score;
+  card.classList.add("out"); card.classList.toggle("y", !!v); card.classList.toggle("n", !v);
+  card.style.transform = `translateX(${v ? 110 : -110}vw) rotate(${v ? 8 : -8}deg)`; setTimeout(() => card.remove(), 260);
+  cxD.hist.push({ h }); cxD.last = `You said ${v ? "Yes" : "No"}.${p ? ` Peaks: <b>${p >= 0.5 ? `${cxPc(p)}% yes` : `${100 - cxPc(p)}% no`}</b>` : ""}`;
+  fdAnswer(h, v); cxdGo();
+}
+function cxdSkip() { if (cxD.state || !cxD.h) return; cxD.hist.push({ h: cxD.h, skip: true }); cxD.skip.add(fdId(cxD.h)); cxD.last = "Skipped."; cxdGo(); }
+function cxdUndo() {
+  const x = cxD.state === "wait" ? null : cxD.hist.pop(); if (!x) return;
+  clearTimeout(cxD.timer);
+  if (x.skip) cxD.skip.delete(fdId(x.h)); else if (fdSaid(x.h) != null) fdAnswer(x.h, fdSaid(x.h));
+  cxD.last = "Taken back."; cxD.back.unshift(x.h); cxdGo();
+}
+function cxdBack(h) {                                                   // it wasn't saved: here it is again
+  cxD.hist = cxD.hist.filter((x) => x.h !== h); cxD.back.push(h); cxD.last = "That one wasn't saved. Here it is again.";
+  if (cxD.state !== "wait") cxdGo();
+}
+function cxdShut() { if (history.state?.deck) history.back(); else cxdClose(); }
+function cxdClose() {
+  if (!cxD.open) return;
+  cxD.open = false; clearTimeout(cxD.timer); document.body.classList.remove("deck"); cxD.el.hidden = true;
+  const s = fdStep(), c = fdCx(s?.slug);
+  if (cxD.home !== "find" || !c?.trained) go("concepts"); else if (s.teach) fdList(""); else fdRun();
+  fd.q.then(() => loadConcepts(true)).then(() => fdTop());
+}
+window.addEventListener("popstate", (e) => {
+  if (!cxD.open) return;
+  e.stopImmediatePropagation();
+  if (!$("#viewer").hidden) { closeViewer(); history.pushState({ deck: 1 }, "", location.hash); return; }
+  cxdClose();
+});
 // how big the cards are: up to two across, remembered. Pictures get sharper as they grow, and your place is kept
 const FD_GAP = 18;
 const fdWide = () => $("#results").clientWidth || 0;
-const fdCard = () => { const w = fdWide(), small = w < 700; return Math.max(small ? 140 : 200, Math.min(small ? w : Math.floor((w - FD_GAP) / 2), lsGet("peaks.fdCard", 0) || (w > 2600 ? 400 : 260))); };
+const fdCard = () => { const w = fdWide(), small = w < 700; return Math.max(small ? 140 : 200, Math.min(small ? w : Math.floor((w - FD_GAP) / 2), lsGet("peaks.fdCard", 0) || (w > 2600 ? 400 : isPhone() ? (small ? Math.floor((w - FD_GAP) / 2) : 200) : 260))); };
 function fdPx() {                                                       // the picture size that's sharp at the width a card really gets
   const w = fdWide(), n = Math.max(1, Math.floor((w + FD_GAP) / (fdCard() + FD_GAP))), px = ((w - FD_GAP * (n - 1)) / n) * Math.min(devicePixelRatio || 1, 3);
   return [320, 640, 960, 1280, 1920].find((x) => x >= px * 0.95) || 1920;
@@ -6211,12 +6357,21 @@ const cxMeter = (c) => { const p = c.accuracy == null ? null : cxPc(c.accuracy);
 const cxEyes = (c) => (!c.trained || !c.eyes ? "" : `<div class="small faint" title="Peaks tries both on your marks and keeps what works best for this concept">Learns best from: ${{ shape: "shape and position", detail: "colour and detail", both: "shape and colour together" }[c.eyes] || ""}${c.unseen >= 0.2 ? ` · no colour data for ${cxPc(c.unseen)}% of your marks. <a href="#" data-go="activity" title="Embedding → Options → Model: CLIP">Fill it in</a>` : ""}</div>`);
 const cxNextUp = (c) => (/^taught well/.test(c.next || "") ? "Taught well. More marks still help." : `<b>Next:</b> ${esc(c.next || "")}`);
 const cxYesBtn = (c) => (c.yes ? `<button class="cx-yb" data-cx-yesses title="See every frame you said yes to, and take some out">${c.yes} yes</button>` : "0 yes");
+// on a phone: a row each, the rest of what you can do with it behind ⋯
+let cxRowOpen = "";
+const cxRow = (c) => { const on = c.slug === cxRowOpen, go = c.trained ? "data-cx-find" : "data-cx-teach"; return `<div class="cx-row ${on ? "on" : ""}" data-cx="${esc(c.slug)}">
+    <button class="cx-row-p" ${go} aria-label="${c.trained ? "Open" : "Teach"} ${esc(c.name)}">${cxStrip({ frames: (c.frames || []).slice(0, 1) })}</button>
+    <button class="cx-row-t" ${go}><b>${esc(c.name)}${cxTag(c)}</b><span>${cxShort(c)}</span><span class="faint">${c.yes} yes, ${c.no} no${c.fix ? ` · ${c.fix} to look over` : ""}</span></button>
+    <button class="btn pri" data-cx-teach>Teach</button><button class="btn ghost" data-cx-row aria-expanded="${on}" aria-label="More for ${esc(c.name)}">⋯</button>
+    ${on ? `<div class="cx-row-m">${cxStrictRow(c)}<div class="row"><button class="btn" data-cx-yesses>Yes frames</button>${c.trained ? `<button class="btn" data-cx-cat>Catalogue</button><a class="btn" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank">Megaboard</a>` : ""}${c.new ? `<button class="btn" data-new="concept" data-id="${esc(c.slug)}">Play ${plural(c.new, "new scene")}</button>` : ""}${c.fix ? '<button class="btn" data-cx-check>Look over</button>' : ""}<button class="btn" data-cx-ren>Rename</button><button class="btn danger" data-cx-del>Forget</button></div></div>` : ""}</div>`; };
+$("#cx-list")?.addEventListener("click", (e) => { const b = e.target.closest("[data-cx-row]"); if (b) { const s = b.closest("[data-cx]").dataset.cx; cxRowOpen = cxRowOpen === s ? "" : s; renderConcepts(); } });
 function renderConcepts() {
   const box = $("#cx-list"); if (!box) return;
   const all = cxSorted(), q = ($("#cx-find").value || "").trim().toLowerCase(), vis = all.filter((c) => c.name.toLowerCase().includes(q));
   $("#cx-tools").hidden = all.length < 2;
   const fix = all.filter((c) => c.fix).length; $("#cx-check").innerHTML = `Check-up${fix ? ` <span class="n">${fix}</span>` : ""}`;
   document.querySelectorAll("#cx-order [data-o]").forEach((x) => x.classList.toggle("on", x.dataset.o === cxOrder));
+  if (isPhone() && vis.length) { box.innerHTML = vis.map(cxRow).join(""); return; }
   box.innerHTML = vis.length ? vis.map((c) => `<div class="cx-card" data-cx="${esc(c.slug)}">
       <button class="cx-yes" ${c.trained ? "data-cx-find" : "data-cx-teach"} aria-label="${c.trained ? "Open" : "Teach"} ${esc(c.name)}">${cxStrip(c)}<i>No yes frames yet</i></button>
       <div class="cx-body"><b ${c.trained ? "data-cx-find" : "data-cx-teach"}>${esc(c.name)}${cxTag(c)}</b>
@@ -6334,6 +6489,7 @@ const cxT = { slug: null, items: [], ans: [], at: 0, cols: 1, from: null, shown:
 const cxOn = () => !!cxT.slug;
 const cxScroller = () => { let e = $("#concepts"); while (e && !/auto|scroll/.test(getComputedStyle(e).overflowY)) e = e.parentElement; return e || document.scrollingElement; };
 async function cxTeach(slug, home = "") {                  // `home`: where Done goes (a concept's page in Find), else the list
+  if (isPhone()) return cxdOpen(slug, "teach", home);
   if (!cxOn()) cxT.home = home;
   if (curView !== "concepts") showView("concepts");
   const box = $("#cx-teach"), sc = cxScroller(), it = cxList.find((c) => c.slug === slug);
@@ -7047,7 +7203,7 @@ function cgRender() {
       <button class="btn pri" data-cg-save>${cgSaveText()}</button>
       ${g.like ? `<button class="btn" data-cg-more>More like this</button>` : ""}
       <button class="btn" data-cg-later-b title="${g.like ? "On to another pattern, not like this one" : "Show me another pattern"}. This one may come round again (N)">New batch</button>
-      <button class="btn danger" data-cg-black title="Never show me this pattern again (B)">Blacklist this batch</button>
+      <button class="btn danger" data-cg-black title="Never show me this pattern again (B)">Blacklist<span class="wide"> this batch</span></button>
       ${g.names.length ? `<span class="cg-sug"><span class="faint small">Maybe</span>${g.names.map((n) => `<button class="btn sm ghost" data-cg-sug="${esc(n)}">${esc(n)}</button>`).join("")}</span>` : ""}</div>`;
   cgNth(); cgFit();
   if (typing) { const i = document.getElementById(typing[0]); if (i) { i.focus({ preventScroll: true }); i.setSelectionRange(typing[1], typing[2]); } }
