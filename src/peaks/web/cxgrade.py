@@ -20,7 +20,7 @@ from .cxcheckup import shown
 from .recipes import NEAR
 
 KEEP = 100                 # frames of a reject
-MOST = 2000                # rejects kept: the latest
+MOST = 1000                # rejects kept: the latest (about 0.4 MB each)
 GONE = "gone:"             # a deleted reject's row, by its file's fingerprint
 
 
@@ -76,6 +76,10 @@ class ConceptGradeMixin:
                 out = np.where((np.array(r)[:, None] >= 0) & (np.array(c)[None] >= 0), t["A"][np.ix_(r, c)], np.nan).astype(np.float32)
         return out
 
+    def _cxg_concepts(self) -> list[str]:
+        """The ones that can count: flat, seen (not heard), and taught enough."""
+        return [c["slug"] for c in self._visual_concepts() if not c["vr"] and c["trained"] and c["reliability"] != "needs more examples"]
+
     # --- made behind the scenes ------------------------------------------------------------
 
     def concept_grades_run(self) -> bool:
@@ -87,7 +91,7 @@ class ConceptGradeMixin:
         if idx is None or not idx.size:
             return False
         was, reg, store = self._cxg_table(), self._cx_reg(), self._cx_store()
-        cs = [c["slug"] for c in self._visual_concepts() if not c["vr"] and c["trained"] and c["reliability"] != "needs more examples"]
+        cs = self._cxg_concepts()
         side = self._cx_side(idx, False)
         keys = [(k, a, b) for k, (a, b) in sorted(idx._key_rows.items(), key=lambda kv: kv[1]) if b > a and side[a] and (idx.key_meta.get(k) or {}).get("scene_id") is not None]
         gone = self._cxg_kept()
@@ -122,6 +126,9 @@ class ConceptGradeMixin:
         p.parent.mkdir(parents=True, exist_ok=True)
         with atomic.temp_for(p) as tmp, open(tmp, "wb") as fh:
             np.savez(fh, slugs=np.array(cs, dtype=str), sigs=np.array(sigs, dtype=str), scenes=np.array(scenes, dtype=str), model=np.array(self._model_name()), of=np.array(of), A=A)
+        rep = self._tier_model_state()["report"] or {}
+        if cs and all(sigs) and "concepts" not in rep:       # the first time they can count: no need to wait for more grades
+            self._retrain_soon()
         return True
 
     # --- rejects that are gone ---------------------------------------------------------------
@@ -140,7 +147,8 @@ class ConceptGradeMixin:
         return {p.stem: p for p in sorted(its, key=lambda p: (-p.stat().st_mtime_ns, p.stem))[:MOST]}
 
     def _cxg_keep_rejects(self, rejects: list[dict]) -> int:
-        """Put aside what these rejects' frames look like to both picture models. Best effort."""
+        """About to be deleted: put aside what these rejects' frames look like to both picture
+        models. Not done any earlier: while a scene is in the library its frames can be read."""
         from .. import atomic
 
         idx, d, n = self._hl_loaded(self._model_name()), self._cxg_keep_dir(), 0
@@ -148,6 +156,8 @@ class ConceptGradeMixin:
             return 0
         have, clip = {p.stem for p in d.glob("*.npz")} if d.is_dir() else set(), self._cx_clip_name()
         for r in rejects:
+            if r.get("tier") != "rejected" or not r.get("fingerprint") or r.get("no_learn") or r.get("vr"):
+                continue
             fp, key = str(r["fingerprint"]), idx.sid_key.get(str(r["scene_id"]))
             a, b = idx._key_rows.get(key, (0, 0))
             if fp in have or b <= a or not fp.replace("-", "").replace("_", "").isalnum():
@@ -196,7 +206,7 @@ class ConceptGradeMixin:
 
         t = self._cxg_table()
         if t is None or not t["slugs"]:
-            return None, {"concepts_waiting": bool(self.trained_concepts(vr=False))}
+            return None, {"concepts_waiting": bool(self._cxg_concepts())}
         A = self._cxg_rows(t["slugs"], scenes)
         at = np.flatnonzero(np.isfinite(A).any(axis=1))
         many: dict[str, int] = {}

@@ -720,10 +720,6 @@ class LibraryMixin:
         have = mem.fingerprints()
         rejects = [r for r in rows if r.get("tier") == "rejected" and r.get("fingerprint") and not r.get("no_learn")
                    and not r.get("vr")]           # VR has its own memory (below) and its own model
-        try:                                    # what its frames look like, for your concepts
-            self._cxg_keep_rejects(rejects)
-        except Exception:  # noqa: BLE001 — never in the way of a delete
-            pass
         todo = [r for r in rejects if r["fingerprint"] not in have]
         # remembered before performers/studio were kept: fill them in while knowable
         stale = [r for r in rejects if r["fingerprint"] in have]
@@ -872,6 +868,11 @@ class LibraryMixin:
                 except Exception as exc:  # noqa: BLE001 — never block a delete on memory
                     if job is not None:
                         job.log(f"reject memory: {exc}")
+                try:                                    # what its frames look like, for your concepts
+                    self._cxg_keep_rejects(ok_rows)
+                except Exception as exc:  # noqa: BLE001
+                    if job is not None:
+                        job.log(f"reject frames: {exc}")
                 try:                                    # VR: its picture, studio, year — measured now if need be
                     self._remember_vr_rejects(ok_rows, measure=True)
                 except Exception as exc:  # noqa: BLE001

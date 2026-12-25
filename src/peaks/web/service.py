@@ -6527,7 +6527,12 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
 
     def _maybe_retrain(self) -> None:
         every = FAST_RETRAIN if self.settling() else 25   # learn faster while you settle
-        if self._grades_since_train >= every and self._tier_model_state()["model"] is not None:
+        if self._grades_since_train >= every:
+            self._retrain_soon()
+
+    def _retrain_soon(self) -> None:
+        """Train again in the background, unless it's already at it or never has."""
+        if self._tier_model_state()["model"] is not None:
             with self._train_gate:
                 if getattr(self, "_tier_training", False):
                     return
@@ -6869,7 +6874,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 try:                                    # your concepts, last: only when they earn it
                     model.concepts, cx_rep = self._cxg_learn(oof_p, yk, wk, [(ids[i] if ids[i] is not None else GONE + mfps[i - len(train)]) for i in keep], model.classes_)
                 except Exception:  # noqa: BLE001 — concepts are extra
-                    model.concepts, cx_rep = None, {}
+                    model.concepts, cx_rep = None, {"concepts": 0}
                 rep.update(cx_rep)
                 if model.concepts:
                     at = model.concepts.pop("at")
@@ -6890,6 +6895,8 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             path = model.save(self._tier_model_path())
             atomic.write_text(path.with_suffix(".json"), json.dumps(report, indent=2))
             self._tier_state = {"model": model, "report": report}
+            if report.get("concepts_waiting"):
+                self.highlights_warm()                  # reads the scenes for them; it trains once more by itself then
             self._log_gains(report)                     # the weekly health report's "is it worth it?"
             # the old predictions keep serving; the next page kicks a background re-score
             self._grades_since_train = 0

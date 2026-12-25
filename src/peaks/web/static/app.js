@@ -7673,7 +7673,7 @@ function cxGainText(rep) {
   if (rep.concepts_few) return " · your concepts can't help yet: too few graded scenes to test them on";
   if (rep.concepts_gain == null) return "";
   const g = rep.concepts_gain, sg = `${g >= 0 ? "+" : ""}${Math.round(g * 100)} pts`, top = rep.concepts_names || [];
-  return rep.use_concepts ? ` · your concepts ${W.gain(g)}${fig(sg)}${top.length ? `, most of all ${esc(top.slice(0, 3).join(", "))}` : ""}`
+  return rep.use_concepts ? ` · knowing your concepts ${W.gain(g)}${fig(sg)}${top.length ? `, most of all ${esc(top.slice(0, 3).join(", "))}` : ""}`
     : ` · your concepts not used yet — no clear help${fig(sg)}`;
 }
 // did performer/studio history earn its place in the model (measured, not assumed)?

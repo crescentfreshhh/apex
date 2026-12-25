@@ -3,6 +3,7 @@ only as much as your grades say, and only once they've proved to help."""
 
 import os
 import sys
+import threading
 
 import numpy as np
 import pytest
@@ -108,8 +109,11 @@ def graded(lib, monkeypatch):  # noqa: F811
     for i in range(480):
         v, liked = st[str(i)], s.has0[i] ^ (r.random() < .08)
         v["rating100"], v["o_counter"] = (None, 0) if i >= 400 else (100, 18) if liked else (20, 0)
-        v["performers"], v["fingerprint"] = [{"id": f"p{i % 90}", "name": f"N{i % 90}"}], f"fp{i}"
+        v["performers"], v["performers_detail"], v["fingerprint"] = [f"N{i % 90}"], [{"id": f"p{i % 90}", "name": f"N{i % 90}"}], f"fp{i}"
     s._catalogue_all(refresh=True)
+    s.asked = []
+    monkeypatch.setattr(type(s), "highlights_warm", lambda self, wait=False: self.asked.append("read"))
+    monkeypatch.setattr(type(s), "_train_tier_quietly", lambda self: self.asked.append("train") or setattr(self, "_tier_training", False))
     return s
 
 
@@ -127,11 +131,24 @@ def look(s, sids=None):
 def test_unreviewed_scenes_with_it_are_suggested_higher(graded, monkeypatch):
     s = graded
     rep = s.train_tier_model()
-    assert rep["trained"] and rep["concepts_waiting"] and not rep.get("use_concepts")
+    assert rep["trained"] and rep["concepts_waiting"] and not rep.get("use_concepts") and s.asked == ["read"]
     plain = look(s)
     assert s.concept_grades_run() and not s.concept_grades_run()             # worked out once, then only when something changed
     assert look(s) == plain                                                   # not learned from yet: suggestions exactly as before
+    for t in threading.enumerate():
+        if t.name == "peaks-tier-train":
+            t.join()
+    assert s.asked == ["read", "train"]                                       # trains by itself as soon as they can count
+    from peaks import concept_grade
+
+    seen, real = [], concept_grade.prove
+    monkeypatch.setattr(concept_grade, "prove", lambda P, A, y, groups, *a: seen.append(groups) or real(P, A, y, groups, *a))
     rep = s.train_tier_model()
+    assert set(seen[0]) == {f"p{i}" for i in range(90)}                       # tested by performer
+    s.concept_strict("P1", 1)
+    assert s.concept_grades_run() and s.asked == ["read", "train"]            # …once
+    s.concept_strict("P1", 0)
+    s.concept_grades_run()
     assert rep["use_concepts"] and rep["concepts_top"][0] == s._cx_slug_of("P0") and rep["concepts"] == 3
     assert s.tier_model_status()["report"]["concepts_names"][0] == "P0"
     now, new = look(s), [str(i) for i in range(400, 480)]
@@ -197,12 +214,22 @@ def test_frames_you_marked_do_not_count(graded):
 
 
 @flat
-def test_a_deleted_reject_can_still_teach(graded):
+def test_a_deleted_reject_can_still_teach(graded, monkeypatch):
     s = graded
     s.concept_grades_run()
     was, rej = s._cxg_table(), [r for r in s._catalogue_all() if r["tier"] == "rejected"][:30]
-    s._remember_rejects(rej)
     kept = s._cxg_keep_dir()
+    s._remember_rejects(rej)
+    s.catalogue(view="all")
+    assert not kept.is_dir()                                                 # nothing's put aside by a page or a retrain…
+    st = s._meta_client()
+    monkeypatch.setattr(type(st), "scene_details", lambda self, ids: {i: self.s[i] for i in ids}, raising=False)
+    monkeypatch.setattr(type(st), "destroy_scenes", lambda self, ids, **k: None, raising=False)
+    monkeypatch.setattr(type(s), "client", lambda self: st)
+    monkeypatch.setattr(type(s), "require_op", lambda self, op: None)
+    out = s.delete_scenes(None, [r["scene_id"] for r in rej], confirm=True)
+    assert out["deleted"] == 30, out                                    # …only by the delete itself
+    s._catalogue_all(refresh=True)
     assert len(list(kept.glob("*.npz"))) == 30 and not s._cxg_kept()          # still in the library: read from there
     for r in rej:
         del s._meta_client().s[r["scene_id"]]
