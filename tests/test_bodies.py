@@ -32,9 +32,9 @@ class Finder:
         k = img.getpixel((0, 0))[0]
         if k == 255:
             return np.zeros((0, 5), np.float32), np.zeros((0, 17, 3), np.float32)
-        j = SHAPES[k] + np.concatenate([np.random.default_rng(1).normal(0, 3, (17, 2)), np.zeros((17, 1))], 1).astype(np.float32)
+        j = SHAPES[k % 40] + np.concatenate([np.random.default_rng(1).normal(0, 3, (17, 2)), np.zeros((17, 1))], 1).astype(np.float32)
         x0, y0, x1, y1 = *j[:, :2].min(0), *j[:, :2].max(0)
-        return np.array([[x0, y0, x1, y1, .9]], np.float32), j[None]
+        return np.array([[x0, y0, x1, y1, .4 if k == 254 else .9]], np.float32), j[None]
 
 
 @pytest.fixture
@@ -57,19 +57,19 @@ def lib(tmp_path, monkeypatch):
     return s
 
 
-def put(s, kinds):
+def put(s, kinds, bank="acts"):
     """Batches of 16, each from its own scenes: 'same', 'mixed', 'nobody' or 'broken'."""
     groups, n = [], 0
     for g, kind in enumerate(kinds):
         items = []
         for i in range(16):
-            s.shows[f"/{n}.mp4"] = {"same": g % 40, "mixed": (g * 7 + i) % 40, "strays": 39 if i % 3 else (g + i) % 38, "nobody": 255, "broken": None}[kind]
+            s.shows[f"/{n}.mp4"] = {"same": g % 40, "mixed": (g * 7 + i) % 40, "strays": 39 if i % 3 else (g + i) % 38, "nobody": 255, "blurry": 254, "broken": None}[kind]
             items.append([f"k{n}", 4.0, str(n)])
             n += 1
         groups.append({"id": f"{kind}{g}", "items": items, "edge": [], "far": [], "centre": [1.0], "scenes": 16, "why": None, "names": [], "again": False, "place": 0.0})
     with s._cg_lock():
-        s._cg_state("acts").update(groups=groups)
-        s._cg_save("acts")
+        s._cg_state(bank).update(groups=groups)
+        s._cg_save(bank)
 
 
 def order(s):
@@ -135,7 +135,7 @@ def test_a_batch_named_meanwhile_stays_gone(lib):
 def test_places_alike_count_a_little():
     g = [{"id": "a", "bodies": .5, "place": .9}, {"id": "b", "bodies": .5, "place": .1}, {"id": "c", "bodies": .9, "place": .9}, {"id": "d", "bodies": .1, "place": .1}, {"id": "e"}]
     got = [x["id"] for x in bodies.in_order(g)]
-    assert got[0] == "c" and got.index("b") < got.index("a") and got[-1] == "d"
+    assert got[0] == "c" and got.index("b") < got.index("a") and got[-2:] == ["d", "e"]      # one not checked yet waits behind those that were
 
 
 def test_look_again_in_positions_starts_the_check(lib, monkeypatch):
@@ -148,10 +148,10 @@ def test_look_again_in_positions_starts_the_check(lib, monkeypatch):
     done = []
     monkeypatch.setattr(A, "Service", lambda *a, **k: lib, raising=False)
     monkeypatch.setattr(type(lib), "run_concept_groups", lambda self, job=None, wait_on=None, bank="", like=None, skip="": {"groups": 1})
-    monkeypatch.setattr(type(lib), "run_body_check", lambda self, job=None: done.append(1) or {})
+    monkeypatch.setattr(type(lib), "run_body_check", lambda self, job=None, first="acts": done.append(first) or {})
     app = A.create_app(lib.cfg)
     c = TestClient(app)
-    for bank, n in (("wear", 0), ("acts", 1), ("all", 2)):
+    for bank, n in (("", 0), ("wear", 1), ("acts", 2), ("body", 3), ("all", 4), ("wearvr", 4)):
         for _ in range(100):
             r = c.post("/api/concept-groups/find", json={"bank": bank})
             if r.status_code == 200:
@@ -162,6 +162,7 @@ def test_look_again_in_positions_starts_the_check(lib, monkeypatch):
                 break
             time.sleep(.05)
         assert len(done) == n
+    assert done == ["wear", "acts", "body", "acts"]                  # what you looked for comes first
 
 
 def test_strays_go_to_the_end_of_a_batch_and_nothing_is_lost(lib):
@@ -255,3 +256,69 @@ def test_undo_of_a_pass_still_works(lib):
     passed(lib, first)
     lib.concept_group_undo(bank="acts")
     assert lib.concept_groups(bank="acts")["group"]["id"] == first and lib._cg_state("acts")["later"] == []
+
+
+def test_a_blurry_backdrop_isnt_somebody(lib):
+    put(lib, ["blurry", "mixed", "mixed", "blurry"])
+    lib.run_body_check()
+    G = lib._cg_state("acts")["groups"]
+    assert [g["why"] for g in G] == [None, None, bodies.NOBODY, bodies.NOBODY]
+
+
+def one_picture(s, bank, gid, which):
+    idx, xs = s.index(), next(g for g in s._cg_state(bank)["groups"] if g["id"] == gid)["items"]
+    a, _ = idx._key_rows[xs[which[0]][0]]
+    for i in which[1:]:
+        b, _ = idx._key_rows[xs[i][0]]
+        idx.matrix[b + 2] = idx.matrix[a + 2]
+    return [xs[i] for i in which[1:]]
+
+
+@pytest.mark.parametrize("bank", ["wear", "body"])
+def test_outfits_and_attributes_lose_their_copies_and_empty_batches(lib, bank):
+    put(lib, ["nobody", "mixed", "same", "mixed", "blurry", "mixed"], bank)
+    copies = one_picture(lib, bank, "mixed3", [0, 2, 5])
+    one_picture(lib, bank, "mixed5", list(range(12)))
+    before = {g["id"]: [tuple(x) for x in g["items"]] for g in lib._cg_state(bank)["groups"]}
+    lib.run_body_check(first=bank)
+    G = lib._cg_state(bank)["groups"]
+    # the order they were found in, not by position; what's nothing to look at goes behind
+    assert [g["id"] for g in G] == ["mixed1", "same2", "mixed3", "nobody0", "blurry4", "mixed5"]
+    assert [g["why"] for g in G] == [None] * 3 + [bodies.NOBODY] * 2 + [bodies.COPIES]
+    assert {g["id"]: sorted(map(tuple, g["items"])) for g in G} == {k: sorted(v) for k, v in before.items()}      # nothing is lost
+    assert sorted(G[2]["items"][-2:]) == sorted(copies)
+    assert [tuple(x) for x in G[0]["items"]] == before["mixed1"]     # one without copies is as it was
+    n = len(lib.reads)
+    lib.run_body_check()
+    assert len(lib.reads) == n and [g["id"] for g in lib._cg_state(bank)["groups"]] == [g["id"] for g in G]
+
+
+@pytest.mark.parametrize("bank", ["wear", "body"])
+def test_an_outfit_you_passed_on_comes_back_once_if_it_was_mostly_copies(lib, bank, monkeypatch):
+    monkeypatch.setattr(bodies, "PAGE", 6)
+    put(lib, ["mixed", "mixed", "mixed"], bank)
+    one_picture(lib, bank, "mixed0", [0, 1, 2, 3])                   # four of the six you saw were one picture
+    for g in ("mixed0", "mixed1"):
+        lib.concept_group_later(g, bank=bank)
+    lib.run_body_check(first=bank)
+    G = {g["id"]: g for g in lib._cg_state(bank)["groups"]}
+    assert list(G) == ["mixed2", "mixed0", "mixed1"] or list(G) == ["mixed0", "mixed2", "mixed1"]
+    assert G["mixed0"]["second"] and not G["mixed0"]["again"] and G["mixed1"]["again"]
+    lib.concept_group_later("mixed0", bank=bank)
+    lib.run_body_check(first=bank)
+    assert {g["id"]: g["again"] for g in lib._cg_state(bank)["groups"]}["mixed0"]                 # that was the one chance
+
+
+def test_the_list_you_looked_at_is_done_first(lib):
+    put(lib, ["mixed"] * 3)
+    put(lib, ["mixed"] * 2, "wear")
+    said = []
+
+    class Job:
+        cancelled, log = False, staticmethod(lambda *_: None)
+
+        def __setattr__(self, k, v):
+            said.append(v.get("bank"))
+    lib.run_body_check(Job(), first="wear")
+    got = [b for b in said if b]
+    assert got[0] == "wear" and got[-1] == "acts"

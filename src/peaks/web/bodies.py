@@ -15,6 +15,10 @@ so stopping loses nothing and the next check is shorter.
 A copy of a picture (the same video twice, a studio's title card) is in the very same
 position, so only one of them counts and the others go to the end. Batches you passed on
 before they were ever tidied are tidied last, and come back if that made them good.
+
+Outfits and Body attributes get the same clean-up, but nothing there goes by position:
+copies go to the end of their batch, batches where hardly anyone shows go behind, and one
+you passed on comes back once when its first page was mostly copies.
 """
 
 from __future__ import annotations
@@ -28,6 +32,10 @@ from ..gpu import gpu_owned
 from ..pose import MIN_JOINTS, SURE
 
 BANK = "acts"
+PLAIN = ("wear", "body")   # these are cleaned up, not sorted by position …
+PAGE = 24                  # … by the pictures you'd see first
+FEWER = 1 / 3              # and may be tight close-ups: with anyone at all in fewer than this share, hardly anyone's there
+CLEAR = 0.5                # how sure it must be that somebody's there: a blurry backdrop gets about 0.5, people 0.9
 FEW, MORE = 6, 12          # pictures looked at in every batch, and in the better half
 BEST = 100                 # batches whose every picture is looked at
 CORE = 12                  # the pictures of a batch that agree most say what its position is
@@ -115,8 +123,8 @@ def _tidy(people, casts, spots) -> list[int]:
 
 
 def in_order(groups: list[dict]) -> list[dict]:
-    """Batches you asked for stay first, then the best checked ones. One that's not checked yet
-    is taken for a middling one; passed on and doubtful ones stay behind."""
+    """Batches you asked for stay first, then the best checked ones. Those not checked yet come after
+    them (a title screen may be among them), passed on and doubtful ones behind."""
     ok = [g for g in groups if g.get("bodies") is not None and not g.get("why")]
     if len(ok) < 2:
         return groups
@@ -136,7 +144,7 @@ def in_order(groups: list[dict]) -> list[dict]:
 
     def key(g):
         first = bool(g.get("like")) and not g.get("again")
-        return (not first, bool(g.get("again")), bool(g.get("why")), 0.0 if first or g.get("again") else PLACE * place(g) - body(g))
+        return (not first, bool(g.get("again")), bool(g.get("why")), not first and g.get("bodies") is None, 0.0 if first or g.get("again") else PLACE * place(g) - body(g))
     return sorted(groups, key=key)                     # (equal ones keep their places)
 
 
@@ -149,6 +157,14 @@ def bring_back(groups: list[dict]) -> None:
     for g in done:
         if g.get("again") and (g.get("gain") or 0) >= GAIN and g["bodies"] >= bar:
             g["again"], g["second"] = False, True
+
+
+def cleaned(items: list, before: int, one: np.ndarray, there: np.ndarray) -> dict:
+    """A batch of Outfits or Body attributes with the copies at its end. `one`: which pictures aren't
+    copies; `there`: whether anyone shows, in those that were looked at."""
+    on, off = np.flatnonzero(one).tolist(), np.flatnonzero(~one).tolist()
+    why = COPIES if one.mean() <= SHOWN else NOBODY if len(there) >= LEAST and there.mean() < FEWER else None
+    return {"order": on + off, "why": why, "gain": round(min(PAGE, len(on)) / max(1, int(one[:before].sum())), 3)}
 
 
 class BodyCheckMixin:
@@ -175,8 +191,9 @@ class BodyCheckMixin:
         with self._cg_lock():
             return sum(g.get("bodies") is None for g in self._cg_state(BANK)["groups"])
 
-    @gpu_owned("posecheck", "Sorting positions")
-    def run_body_check(self, job=None) -> dict:
+    @gpu_owned("posecheck", "Sorting batches")
+    def run_body_check(self, job=None, first: str = BANK) -> dict:
+        """Sorts Positions and cleans up Outfits and Body attributes, `first` first. Only what's new is looked at."""
         from .. import sampling
         from .hear import SenseRun
 
@@ -187,7 +204,7 @@ class BodyCheckMixin:
             if job is not None:
                 job.progress = p
         with self._cg_lock():
-            if not self._cg_state(BANK)["groups"]:
+            if not any(self._cg_state(b)["groups"] for b in (BANK, *PLAIN)):
                 return {"checked": 0}
         idx = self._hl_loaded(self._model_name())
         if idx is None or idx.size == 0:
@@ -205,7 +222,7 @@ class BodyCheckMixin:
             except Exception as exc:  # noqa: BLE001 — one bad picture: the others still count
                 return exc
 
-        def look(xs, grabs):
+        def look(xs, grabs, name=name):
             nonlocal finder, fresh
             from ..pose import main_people
 
@@ -223,14 +240,22 @@ class BodyCheckMixin:
                         raise RuntimeError(run.stopped) from img
                     continue                           # tried again next time
                 boxes, joints = finder.people(img)
-                p = main_people(boxes, joints, img.size)
+                clear = boxes[:, 4] >= CLEAR if len(boxes) else np.zeros(0, bool)
+                boxes, joints = boxes[clear], joints[clear]
+                if name is anyone:                     # a close-up counts too: whoever's biggest, however little of them shows
+                    p = joints[np.argsort(-((boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])))[:2]]
+                    p = p[(p[:, :, 2] > SURE).any(axis=1)]
+                else:
+                    p = main_people(boxes, joints, img.size)
                 if len(p):
                     keep[:len(p)] = p / np.array([img.width, img.width, 1], np.float32)
                 seen[name(x)] = keep
                 fresh += 1
                 run.ok()
 
-        def folk(x):
+        anyone = lambda x: name(x) + "~"  # noqa: E731
+
+        def folk(x, name=name):
             k = seen[name(x)]
             return k[(k[:, :, 2] > 0).any(axis=1)]
 
@@ -269,52 +294,108 @@ class BodyCheckMixin:
             if fresh:
                 self._bc_save(seen)
 
-        try:
-            with ThreadPoolExecutor(4) as grabs:
-                steps = ((FEW, "a quick look at every batch"), (MORE, "a closer look at the better half"), (None, "tidying the best batches"),
-                         (None, "a second look at those you passed on"))
-                for step, (n, what) in enumerate(steps):
-                    with self._cg_lock():
-                        line = [{k: g.get(k) for k in keep_of} for g in self._cg_state(BANK)["groups"]
-                                if n == FEW or not (g.get("why") or bool(g.get("again")) != (step == 3) or (g.get("like") and n is None))]
-                    if step == 3:                      # not the ones you passed on when they were tidy already
-                        line = sorted((g for g in line if g["few"] is None and not g["had"]), key=lambda g: -(g["bodies"] or 0.0))
-                    if n != FEW:                       # (they're in order by now)
-                        line = line[:(len(line) + 1) // 2 if n else BEST]
-                    todo = [g for g in line if (g["looked"] or 0) < min(n or len(g["items"]), len(g["items"]))]
-                    marks: dict = {}
-                    t0 = time.time()
-                    idle = 0.0
-                    for i, g in enumerate(todo):
-                        while sampling._watching() and not stopped():
-                            stage(stage="paused while you watch", done=i, total=len(todo))
-                            time.sleep(1.0)
-                            idle += 1.0
-                        if stopped():
-                            break
-                        xs = g["items"][:n]
-                        look(xs, grabs)
-                        order = gain = None
-                        if n is None:
-                            on = [k for k, x in enumerate(xs) if name(x) in seen]
-                            line_up = tidy([folk(xs[k]) for k in on], [who(xs[k]) for k in on], [(g["spots"] or range(len(xs)))[k] for k in on], looks([xs[k] for k in on]))
-                            order = (xs, [on[k] for k in line_up] + [k for k in range(len(xs)) if name(xs[k]) not in seen], g["spots"] or list(range(len(xs))))
-                            if step == 3:
-                                was, now = (judge(z[:MORE]) for z in (xs, [xs[k] for k in order[1]]))
-                                gain = round(now[0] / max(was[0], 0.01), 3) if was and now else None
-                        marks[g["id"]] = (len(xs), judge(xs), order, gain)
-                        checked += 1
-                        stage(stage=what, done=i + 1, total=len(todo), eta_s=round((time.time() - t0 - idle) / (i + 1) * (len(todo) - i - 1)))
-                        if len(marks) >= (EVERY if n else EVERY // 4):
-                            sort(marks)
-                            marks = {}
-                    sort(marks, back=step == 3)
+        def wait(i, n):
+            """Out of the way while you watch; how long that was."""
+            idle = 0.0
+            while sampling._watching() and not stopped():
+                stage(stage="paused while you watch", done=i, total=n)
+                time.sleep(1.0)
+                idle += 1.0
+            return idle
+
+        def clean(bank, grabs):
+            nonlocal checked
+            with self._cg_lock():
+                todo = [(g["id"], g["items"]) for g in self._cg_state(bank)["groups"] if g.get("looked") is None and not g.get("like")]
+            t0, idle, marks = time.time(), 0.0, {}
+
+            def save():
+                with self._cg_lock():
+                    st = self._cg_state(bank)
+                    for g in st["groups"]:
+                        got = marks.get(g["id"])
+                        if got is None or len(got["order"]) != len(g["items"]):
+                            continue
+                        g["items"], g["looked"], g["few"], g["gain"] = [g["items"][i] for i in got["order"]], PAGE, 1.0, got["gain"]
+                        g["why"] = g.get("why") or got["why"]
+                        if g.get("again") and not g.get("had") and got["gain"] >= GAIN and not g["why"]:
+                            g["again"], g["second"] = False, True
+                    st["groups"].sort(key=lambda g: (not (g.get("like") and not g.get("again")), bool(g.get("again")), bool(g.get("why"))))
+                    self._cg_save(bank)
+                if fresh:
+                    self._bc_save(seen)
+                marks.clear()
+            for i, (gid, xs) in enumerate(todo):
+                idle += wait(i, len(todo))
+                if stopped():
+                    break
+                L = looks(xs)
+                one = firsts([np.zeros((0, 17, 3), np.float32)] * len(xs), L)       # the very same look, all through
+                page = np.flatnonzero(one)[:PAGE]
+                look([xs[k] for k in page], grabs, anyone)
+                page = np.array([k for k in page if anyone(xs[k]) in seen], int)
+                if len(page):                          # and the same picture faded or cropped, on the page you'd see
+                    folks = [folk(xs[k], anyone) for k in page]
+                    new = firsts(folks, L[page])
+                    one[page[~new]] = False
+                    marks[gid] = cleaned(xs, PAGE, one, np.array([len(p) > 0 for p, n in zip(folks, new) if n]))
+                else:
+                    marks[gid] = cleaned(xs, PAGE, one, np.zeros(0, bool))
+                checked += 1
+                stage(stage="taking out copies and empty pictures", bank=bank, done=i + 1, total=len(todo), eta_s=round((time.time() - t0 - idle) / (i + 1) * (len(todo) - i - 1)))
+                if len(marks) >= EVERY // 2:
+                    save()
+            save()
+
+        def positions(grabs):
+            nonlocal checked
+            steps = ((FEW, "a quick look at every batch"), (MORE, "a closer look at the better half"), (None, "tidying the best batches"),
+                     (None, "a second look at those you passed on"))
+            for step, (n, what) in enumerate(steps):
+                with self._cg_lock():
+                    line = [{k: g.get(k) for k in keep_of} for g in self._cg_state(BANK)["groups"]
+                            if n == FEW or not (g.get("why") or bool(g.get("again")) != (step == 3) or (g.get("like") and n is None))]
+                if step == 3:                      # not the ones you passed on when they were tidy already
+                    line = sorted((g for g in line if g["few"] is None and not g["had"]), key=lambda g: -(g["bodies"] or 0.0))
+                if n != FEW:                       # (they're in order by now)
+                    line = line[:(len(line) + 1) // 2 if n else BEST]
+                todo = [g for g in line if (g["looked"] or 0) < min(n or len(g["items"]), len(g["items"]))]
+                marks: dict = {}
+                t0 = time.time()
+                idle = 0.0
+                for i, g in enumerate(todo):
+                    idle += wait(i, len(todo))
                     if stopped():
                         break
+                    xs = g["items"][:n]
+                    look(xs, grabs)
+                    order = gain = None
+                    if n is None:
+                        on = [k for k, x in enumerate(xs) if name(x) in seen]
+                        line_up = tidy([folk(xs[k]) for k in on], [who(xs[k]) for k in on], [(g["spots"] or range(len(xs)))[k] for k in on], looks([xs[k] for k in on]))
+                        order = (xs, [on[k] for k in line_up] + [k for k in range(len(xs)) if name(xs[k]) not in seen], g["spots"] or list(range(len(xs))))
+                        if step == 3:
+                            was, now = (judge(z[:MORE]) for z in (xs, [xs[k] for k in order[1]]))
+                            gain = round(now[0] / max(was[0], 0.01), 3) if was and now else None
+                    marks[g["id"]] = (len(xs), judge(xs), order, gain)
+                    checked += 1
+                    stage(stage=what, bank=BANK, done=i + 1, total=len(todo), eta_s=round((time.time() - t0 - idle) / (i + 1) * (len(todo) - i - 1)))
+                    if len(marks) >= (EVERY if n else EVERY // 4):
+                        sort(marks)
+                        marks = {}
+                sort(marks, back=step == 3)
+                if stopped():
+                    break
+
+        try:
+            with ThreadPoolExecutor(4) as grabs:
+                for bank in sorted((BANK, *PLAIN), key=lambda b: b != first):
+                    if not stopped():
+                        positions(grabs) if bank == BANK else clean(bank, grabs)
         finally:
             del finder
         if not stopped():                              # only what the batches there now show
             with self._cg_lock():
-                here = {name(x) for g in self._cg_state(BANK)["groups"] for x in g["items"]}
+                here = {n(x) for b, n in ((BANK, name), *((b, anyone) for b in PLAIN)) for g in self._cg_state(b)["groups"] for x in g["items"]}
             self._bc_save({k: v for k, v in seen.items() if k in here})
         return {"checked": checked, "pictures": fresh}

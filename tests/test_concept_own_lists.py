@@ -645,3 +645,37 @@ def test_a_position_you_passed_on_tidied_gets_no_second_chance(lib):
         s.pop("tidy", None)                                          # as passed on before Peaks kept that
     lib.run_concept_groups(bank=bank)
     assert sorted(bool(g.get("had")) for g in lib._cg_state(bank)["groups"] if g["again"]) == [False, True]
+
+
+def test_quiet_attributes_arent_drowned_out_by_loud_ones():
+    """60 things performers can have, the first ones far louder: batches must be about many of them, not a few."""
+    from peaks.web.cxtraits import TraitsMixin
+
+    r, P, T, D_ = np.random.default_rng(1), 1000, 60, 256
+    W = _unit(r.standard_normal((T, D_)))
+    has = r.random((P, T)) < r.uniform(.03, .2, T)
+    H = (has * r.uniform(.7, 1.3, (P, T)) * 4 * np.arange(1, T + 1) ** -.5) @ W + r.standard_normal((P, D_)) * .5 / np.sqrt(D_)
+    H = (H - H.mean(axis=0)).astype(np.float32)
+
+    def about(H):
+        U, found = _unit(H), set()
+        for _, x in TraitsMixin._cg_alike(H, U):
+            lift = has[np.argsort(-(U @ x["c"]))[:24]].mean(axis=0) - has.mean(axis=0)
+            if lift.max() >= .5:
+                found.add(int(lift.argmax()))
+        return len(found)
+    chance = (r.standard_normal((P, D_)) * .5 / np.sqrt(D_)).astype(np.float32)
+    assert about(H @ TraitsMixin._cg_level(H, chance)) >= 2 * about(H) >= 2
+
+
+def test_attributes_you_blacklisted_before_that_stay_gone(lib):
+    bank = "body" + lib.side
+    lib.run_concept_groups(bank=bank)
+    st = lib._cg_state(bank)
+    of = TRUTH["body"][0]
+    g = st["groups"][0]
+    kind = np.bincount([of(lib, x) for x in lib._cg_frames(g["items"][:24])]).argmax()
+    lib.concept_group_blacklist(g["id"], bank=bank)
+    st["even"] = False                                               # as one from before: seen in the old way
+    lib.run_concept_groups(bank=bank)
+    assert st["even"] and kind not in clear(lib, bank, of)

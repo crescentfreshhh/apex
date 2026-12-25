@@ -279,7 +279,13 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             got = self._cg_people(idx, everyone, spans, pool, sids, stopped, stage)
             if got is None:
                 return {"groups": 0}
-            X, at, which, whom, traits = got
+            X, at, which, whom, traits, even = got
+            if not state.get("even"):                  # what you named or blacklisted, and passed on, before the traits were on equal footing
+                with self._cg_lock():
+                    for s in [*state["seen"], *state["later"], *state["groups"]]:
+                        if len(s["centre"]) == len(even):
+                            s["centre"] = [round(float(x), 5) for x in _unit(np.asarray(s["centre"], np.float32) @ even)]
+                    state["even"] = True
             self._cg_by_marks(state, X, which, spans)
             if like is not None:
                 q = _unit(X[int(np.flatnonzero(which == next(i for i, s in enumerate(spans) if s[2] == idx.sid_key[str(like[0])]))[0])])
@@ -497,7 +503,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             passed = state["later"][:]
         for f in found:
             f["again"] = self._cg_is_seen(f["centre"], passed, mean, OWN_SAME.get(own, SAME))
-            if f["again"] and own == "acts":           # you passed on it tidied: no second chance
+            if f["again"] and own:           # you passed on it tidied: no second chance
                 f["had"] = self._cg_is_seen(f["centre"], [s for s in passed if s.get("tidy")], mean, OWN_SAME[own])
         # new ones first, then those you passed on; the clearest patterns in the most scenes
         # first, the doubtful ones behind them, and what a concept already covers at the back

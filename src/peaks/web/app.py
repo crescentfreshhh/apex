@@ -26,7 +26,7 @@ JOB_LABELS = {"embed": "Embedding", "ingest": "Ingest", "score": "Writing marker
               "library": "Updating Stash", "dupes": "Finding duplicates", "train": "Training taste",
               "taste-measure": "Measuring taste", "warmup": "Starting up", "backup": "Backing up",
               "restore": "Restoring", "perf-photos": "Performer photos", "hear": "Hearing", "motion": "Motion",
-              "zoom": "Moment zoom", "pickmarkers": "Pick markers", "lab": "Model trial", "faces": "Faces", "posetest": "Pose test", "posecheck": "Sorting positions", "discover": "Discover", "cxgroups": "Finding patterns", "perf-grab": "Her 4K scenes", "picture": "Picture quality",
+              "zoom": "Moment zoom", "pickmarkers": "Pick markers", "lab": "Model trial", "faces": "Faces", "posetest": "Pose test", "posecheck": "Sorting batches", "discover": "Discover", "cxgroups": "Finding patterns", "perf-grab": "Her 4K scenes", "picture": "Picture quality",
               "picture-dupes": "Picture: duplicates", "upgrades": "Upgrades search", "seedbox": "Seedbox"}
 JOB_FAMILY = {"pickmarkers": "stash", "ingest": "ingest", "embed": "embed", "fix": "embed", "warmup": "embed", "hear": "hear",
               "motion": "motion", "zoom": "zoom", "faces": "picture", "discover": "upgrades", "cxgroups": "taste", "perf-grab": "upgrades", "lab": "zoom", "posetest": "zoom", "posecheck": "taste", "library": "stash", "dupes": "stash",
@@ -3120,11 +3120,11 @@ def create_app(cfg=None):
                                                "error": job.error, "started": job.started,
                                                "bank": (job.args or {}).get("bank", "")}
         j = jobs.running("posecheck")
-        out["sorting"] = {k: (j.progress or {}).get(k) for k in ("stage", "done", "total", "eta_s")} if j is not None and bank in ("acts", "all") else None
+        out["sorting"] = {k: (j.progress or {}).get(k) for k in ("stage", "bank", "done", "total", "eta_s")} if j is not None and bank in (((j.progress or {}).get("bank") or bank), "all") and not bank.endswith("vr") else None
         return out
 
-    def check_bodies(j):
-        """New Positions batches: sort them by how the people in them are placed, on its own time."""
+    def check_bodies(j, first):
+        """New batches: copies and empty pictures out of the way, and Positions sorted by how the people are placed, on its own time."""
         import time as _t
 
         old = jobs.running("posecheck")                # still on the batches that were there before
@@ -3134,9 +3134,9 @@ def create_app(cfg=None):
             while old.status == "running" and _t.time() - t0 < 60:
                 _t.sleep(0.1)
         try:
-            _bg_run("posecheck", service.run_body_check)
+            _bg_run("posecheck", lambda job: service.run_body_check(job, first=first))
         except HTTPException as exc:                   # the batches are there either way
-            j.log(f"the batches aren't sorted by position: {exc.detail}")
+            j.log(f"the batches aren't sorted: {exc.detail}")
 
     @app.post("/api/concept-groups/find")
     def concept_groups_find(body: dict = Body(default={})):
@@ -3148,8 +3148,8 @@ def create_app(cfg=None):
 
         def find(j):
             out = service.run_concept_groups(j, wait_on=busy, bank=bank)
-            if bank in ("acts", "all") and not j.cancelled:
-                check_bodies(j)
+            if bank in ("acts", "wear", "body", "all") and not j.cancelled:
+                check_bodies(j, "acts" if bank == "all" else bank)
             return out
 
         try:

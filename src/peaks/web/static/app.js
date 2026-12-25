@@ -6835,9 +6835,10 @@ function cgTook(t) {
   const tip = (t.lists || [t]).map((x) => `${x.what ? x.what[0].toUpperCase() + x.what.slice(1) + ", " : ""}${cgMin(x.s)}, on ${plural(x.cores, "core")}\n${steps(x)}`).join("\n");
   return `, <span class="cg-took" title="${esc(tip)}">took ${cgMin(t.s)}</span>`;
 }
-// Positions, after a look: which batches really show one position is worked out in the background
+// after a look: copies and empty pictures are taken out in the background, and Positions sorted by how people are placed
 function cgSorting(x) {
   if (!x) return "";
+  if (x.bank === "wear" || x.bank === "body") return `, <span class="cg-took" title="Copies of the same picture go to the end of their batch, and batches where hardly anyone shows go to the back. You can go through them meanwhile.">taking out copies${x.total ? ` (${x.done} of ${x.total})` : ""}</span>`;
   return `, <span class="cg-took" title="Peaks is looking at how the people in each batch are placed. Batches where it's the same come first. You can go through them meanwhile.">sorting by position${x.total ? ` (${x.done} of ${x.total})` : ""}</span>`;
 }
 function cgHead() {
