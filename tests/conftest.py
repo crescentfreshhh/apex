@@ -51,3 +51,18 @@ def _reset_tier_state():
     set_retired(())
     yield
     set_retired(())
+
+
+@pytest.fixture(autouse=True)
+def _no_leftover_concept_pass(monkeypatch):
+    """A mark on a concept starts a background pass a minute later. The state folder comes from
+    the environment, so one left by an earlier test would write into a later test's folder."""
+    import threading
+
+    yield
+    for t in threading.enumerate():
+        if isinstance(t, threading.Timer) and getattr(t.function, "__name__", "") == "highlights_warm":
+            t.cancel()
+    for t in threading.enumerate():
+        if t.name == "peaks-highlights-warm":
+            t.join(30)
