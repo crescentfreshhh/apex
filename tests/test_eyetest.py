@@ -97,6 +97,17 @@ def test_marks_that_mean_nothing_hardly_ever_make_a_winner():
     assert won <= 6, won
 
 
+def test_five_concepts_are_enough_for_a_big_difference():
+    r, rows = np.random.default_rng(0), []
+    for c in range(5):                                                    # one far better on all, by more on some; the rest differ by a mark or two
+        y, hit = np.repeat([1, 0], 25), {"today": np.arange(50) % 5 > 0}
+        hit |= {f"o{i}": hit["today"] ^ (np.arange(50) == r.integers(50)) for i in range(6)}
+        hit["far"] = hit["today"] | (np.arange(50) % 10 < 5) | (np.arange(50) < 10 * c)
+        rows.append({"y": y, "scene": np.array([f"{c}-{i}" for i in range(50)]), "hit": hit, "above": dict.fromkeys(hit, .9),
+                     "right": {o: float((h[:25].mean() + h[25:].mean()) / 2) for o, h in hit.items()}})
+    assert E.judge(rows, {})["best"] == "far"
+
+
 def test_what_it_takes_to_win():
     rows = rows_of(2.0)
     few = E.judge(rows[:4], {})

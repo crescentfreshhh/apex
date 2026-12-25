@@ -105,7 +105,6 @@ def luck(rows: list[dict]) -> dict[str, float]:
     out = np.zeros(len(opts))
     for by in ways:
         D = np.stack(list(by.values()))
-        D = D / np.maximum(np.sqrt((D ** 2).sum(axis=0)), 1e-12)          # evened out: one that varies more isn't ahead more
         n = len(D)
         flips = (np.arange(2 ** n)[:, None] >> np.arange(n) & 1) if n <= 14 else np.random.default_rng(0).integers(0, 2, (20000, n))
         most = np.concatenate([((flips * 2 - 1) @ D).max(axis=1), [np.inf] * (n > 14)])      # (at random: today's own case counts too)
