@@ -1876,10 +1876,14 @@ function fdTop() {                                                      // what 
   document.querySelector("#explore > .head").hidden = !!c;
   el.hidden = !(c || s?.kind === "frame"); if (el.hidden) { el.innerHTML = ""; el.of = null; return; }
   if (c) {
-    el.of = null;
+    const is = JSON.stringify([c.slug, c.name, c.yes, c.no, c.accuracy, c.scenes, c.checks, c.trained, (c.frames || []).map((f) => f.thumb)]);
+    if (el.of === is) return;                                           // nothing new to show: a slider you're holding stays yours
+    el.of = is;
     el.innerHTML = `<div class="fd-c" data-cx="${esc(c.slug)}"><div class="fd-c-t"><h1>${esc(c.name)}${cxTag(c)}</h1><div class="cx-meter">${cxMeter(c)}<span class="faint">${c.yes} yes, ${c.no} no</span></div>
         <div class="row"><button class="btn pri" data-fd-teach>Teach</button><button class="btn" data-cx-yesses>Yes frames</button>
-          <a class="btn" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank">Megaboard</a>${cxStrictRow(c)}</div></div><div class="cx-strip">${cxStrip(c)}</div></div>`;
+          <a class="btn" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank">Megaboard</a></div>${cxStrictRow(c)}</div>
+        <div class="fd-side"><span class="fd-cap faint small"></span><div class="cx-strip fd-yes">${cxStrip(c)}</div><div class="cx-strip fd-edge" hidden></div></div></div>`;
+    fdEdge(el.firstElementChild, null);
     return;
   }
   if (el.of !== s) {
@@ -1889,6 +1893,13 @@ function fdTop() {                                                      // what 
     el.firstElementChild.fdh = s.h;
   } else if (s.h.side && !el.querySelector(".cxf")) el.querySelector("p").insertAdjacentHTML("afterend", fdRow);
   fdPaint(el.firstElementChild);
+}
+// while you move the strictness slider: the last ones that still count, where your yes frames were
+function fdEdge(top, edge) {
+  const e = top.querySelector(".fd-edge"), yes = top.querySelector(".fd-yes"), cap = top.querySelector(".fd-cap");
+  e.hidden = !edge; yes.hidden = !!edge;
+  cap.textContent = !edge ? (yes.childElementCount ? "Frames you said yes to" : "") : edge.length ? "The last ones that still count" : "Nothing left at this setting";
+  e.innerHTML = (edge || []).map((f) => `<img data-lsrc="${esc(f.thumb)}&size=640" alt="" />`).join("");
 }
 function fdBar() {                                                      // where your Yes and No go, and what to do with them
   const el = $("#fd-bar"), s = fdStep(); if (!el) return;
@@ -6262,10 +6273,10 @@ function cxPaint() {
   if (c) {
     // (reaching further down is progress, even when it's a few % lower)
     const d = cxT.from == null || c.accuracy == null ? 0 : cxPc(c.accuracy) - cxPc(cxT.from[0]), n = cxT.from == null || c.scenes == null ? 0 : c.scenes - cxT.from[1], h = $("#cx-count").offsetHeight;
-    $("#cx-count").innerHTML = `<div class="cx-meter">${cxMeter(c)}
+    $("#cx-count").innerHTML = `<div class="cx-cl"><div class="cx-meter">${cxMeter(c)}
         <span class="faint">${cxYesBtn(c)}, ${c.no} no marks</span>${n > 0 && cxPc(c.accuracy) >= CX_GOAL ? `<span class="ok">trusted on ${n.toLocaleString()} more scene${n > 1 ? "s" : ""} this session</span>`
         : d ? `<span class="${d > 0 ? "ok" : "faint"}">${d > 0 ? "up" : "down"} ${Math.abs(d)} this session</span>` : ""}</div>
-      <div class="cx-meter"><span>${cxNextUp(c)}</span>${cxEyes(c)}${cxStrictRow(c)}</div>`;
+      <div class="cx-meter"><span>${cxNextUp(c)}</span>${cxEyes(c)}</div></div>${cxStrictRow(c)}`;
     if (h && h !== $("#cx-count").offsetHeight) cxRefit();      // the words took another line: make room
   }
   document.querySelectorAll("#cx-teach .cx-cell").forEach((el, i) => {
@@ -6433,22 +6444,38 @@ async function cxStrictShow(row) {
   let d; try { d = await cxStrictLook(slug); } catch (e) { n.textContent = e.message; return; }
   if (!row.isConnected) return;
   const v = -row.querySelector("input").value, s = d.steps.find((x) => x.v === v), mid = d.steps.find((x) => x.v === 0);
-  n.innerHTML = `<b>${plural(s.scenes, "scene")}</b>${v ? ` <span class="faint">(${mid.scenes.toLocaleString()} in the middle)</span>` : ""}${s.edge.length ? '<br><span class="faint">The last ones that still count:</span>' : ""}`;
+  const top = row.closest(".fd-c"), still = top || row.closest("#cx-count") && innerWidth > 800;      // there it has its own place, so nothing moves
+  n.innerHTML = `<b>${plural(s.scenes, "scene")}</b>${v ? ` <span class="faint">(${mid.scenes.toLocaleString()} in the middle)</span>` : ""}${s.edge.length && !still ? '<br><span class="faint">The last ones that still count:</span>' : ""}`;
+  if (top) { if (cxS.moving === slug) fdEdge(top, s.edge); return; }
   row.querySelector(".cx-str-f").innerHTML = s.edge.map((f) => `<img data-lsrc="${esc(f.thumb)}&size=480" alt="" />`).join("");
-  if (row.closest("#cx-count")) cxRefit();               // while teaching nothing should need scrolling
+  if (row.closest("#cx-count") && !still) cxRefit();     // while teaching nothing should need scrolling
 }
-document.addEventListener("input", (e) => { const row = e.target.closest?.("[data-cx-str]"); if (row) cxStrictShow(row); });
+document.addEventListener("input", (e) => { const row = e.target.closest?.("[data-cx-str]"); if (row) { cxS.moving = row.dataset.cxStr; cxStrictShow(row); } });
+function cxStrictRest(row) {                             // you've let go: your yes frames come back
+  cxS.moving = null;
+  const top = row.closest(".fd-c"); if (top?.isConnected && !top.querySelector(".fd-edge").hidden) fdEdge(top, null);
+}
+document.addEventListener("pointerup", () => {           // back where it started: nothing changed, so nothing is saved
+  const row = cxS.moving && document.querySelector(`.fd-c [data-cx-str="${CSS.escape(cxS.moving)}"]`); if (!row) return;
+  setTimeout(() => { if (cxS.moving && !cxS.busy) cxStrictRest(row); }, 600);
+});
 document.addEventListener("pointerdown", (e) => { const row = e.target.closest?.("[data-cx-str]"); if (row && e.target.matches("input")) cxStrictShow(row); });
 document.addEventListener("change", async (e) => {
   const row = e.target.closest?.("[data-cx-str]"); if (!row) return;
   const slug = row.dataset.cxStr, value = -e.target.value || 0, c = cxList.find((x) => x.slug === slug);
-  const n = (cxS.n[slug] = (cxS.n[slug] || 0) + 1);
+  const n = (cxS.n[slug] = (cxS.n[slug] || 0) + 1), last = () => cxS.n[slug] === n;
+  cxS.busy = (cxS.busy || 0) + 1; cxS.moving = null;     // (moved again meanwhile: "input" says so)
   try {
-    await (cxS.saves = (cxS.saves || Promise.resolve()).catch(() => {}).then(() => cxS.n[slug] === n && api(`/api/concepts/${encodeURIComponent(slug)}/strict`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }) })));      // one at a time, so the last one wins
+    await (cxS.saves = (cxS.saves || Promise.resolve()).catch(() => {}).then(() => last() && api(`/api/concepts/${encodeURIComponent(slug)}/strict`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }) })));      // one at a time, so the last one wins
     if (c) c.strict = value;
     hl.facetCache.clear(); hl.facetsFor = null;
     for (const v of [$("#rv-v"), $("#viewer-v")]) if (v && cxlOn && cxlW.get(v)) cxlGet(v, true).catch(() => {});
-  } catch (err) { toast(err.message, true); if (c) e.target.value = -(c.strict || 0); }
+    const s = fdStep();                                  // its own page: the results follow
+    if (last() && curView === "explore" && s?.kind === "concept" && s.slug === slug) await fdRun(true);
+    else if (s?.kind === "concept" && s.slug === slug) s.items = null;
+  } catch (err) { toast(err.message, true); if (c && last()) { e.target.value = -(c.strict || 0); cxStrictShow(row); } }
+  cxS.busy--;
+  if (last() && !cxS.moving) cxStrictRest(row);
 });
 
 // --- the check-up: marks that don't fit, concepts that are the same thing. It asks; you answer ---------------
