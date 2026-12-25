@@ -23,7 +23,7 @@ WORD_GATE = 0.3          # |effect size| a term needs between two tiers to be sh
 WORD_MIN_N = 5           # graded scenes per tier before words are tried at all
 CLUSTER_MIN_N = 5        # scenes sharing a trait before its disagreement rate counts
 GROUP_NAMES = {"look": "Look", "file": "File", "who": "Performers / studio", "picture": "Picture",
-               "sound": "Sound", "motion": "Motion", "criteria": "Your criteria"}
+               "sound": "Sound", "motion": "Motion", "criteria": "Your criteria", "concepts": "Your concepts"}
 
 
 def _tier(c: str) -> str:
@@ -73,6 +73,7 @@ class ArbiterMixin:
         ex = m.explain(a, b, feats[0], feats[1], who=who_of(row),
                        own=None if honest else mine, pic=picture_features(pics.get(sid)),
                        senses={k: v[0] for k, v in sen.items()})
+        ex = self._cxg_explain(sid, a, b, ex)
         facts = self._arb_facts(row, a, b, rows, pics, names)
         try:                                   # your criteria: Peaks' read, in your words
             from .criteria import WORDS
@@ -80,6 +81,7 @@ class ArbiterMixin:
             facts["criteria"] = [f"{WORDS[k]} {v['band']}" for k, v in self.criteria_read(sid).items()]
         except Exception:  # noqa: BLE001
             pass
+        facts["concepts"] = [f["name"] for g in ex["groups"] if g["group"] == "concepts" for f in g["features"] if f["push"] > 0]
         for g in ex["groups"]:
             g["label"] = GROUP_NAMES.get(g["group"], g["group"])
             g["facts"] = facts.get(g["group"], [])
@@ -349,6 +351,7 @@ class ArbiterMixin:
                 ex = m.explain(a, b, f[0], f[1], who=who_of(r), own=r["tier"],
                                pic=picture_features(pics.get(r["scene_id"])),
                                senses={k: v[0] for k, v in sen.items()})
+                ex = self._cxg_explain(str(r["scene_id"]), a, b, ex, honest=False)
                 for g in ex["groups"]:
                     tot[g["group"]] = tot.get(g["group"], 0.0) + abs(g["push"])
                 n += 1

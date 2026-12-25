@@ -7647,7 +7647,7 @@ function renderCatTriage() {
     const pts = (g) => `${g >= 0 ? "+" : ""}${Math.round(g * 100)} pts`;
     const qg = rep.quality_gain || 0;
     txt = `Tier guesses are <b>${W.accuracy(rep.cv.exact)}</b>${fig(pct(rep.cv.exact) + " exact")} and ${W.withinOne(rep.cv.within_one)}${fig(pct(rep.cv.within_one))}` +
-      ` · file quality ${qg > 0 ? W.gain(qg) : "no clear help"}${fig(pts(qg))}` + whoGainText(rep) + picGainText(rep) +
+      ` · file quality ${qg > 0 ? W.gain(qg) : "no clear help"}${fig(pts(qg))}` + whoGainText(rep) + picGainText(rep) + cxGainText(rep) +
       ` · learned from ${rep.n.toLocaleString()} graded scenes (${esc(rep.trained_at)})` +
       (m.grades_since_train ? ` · ${m.grades_since_train} grades since` : "") +
       (rep.remembered_rejects ? ` · incl. ${plural(rep.remembered_rejects, "deleted reject")} remembered` : "");
@@ -7666,6 +7666,15 @@ function picGainText(rep) {
   const g = rep.picture_gain, sg = `${g >= 0 ? "+" : ""}${Math.round(g * 100)} pts`;
   return rep.use_picture ? ` · picture quality ${W.gain(g)}${fig(sg)}`
     : ` · picture quality not used yet — no clear help${fig(sg)}`;
+}
+// did your concepts earn their place?
+function cxGainText(rep) {
+  if (rep.concepts_waiting) return " · your concepts are still being read, so they don't count yet";
+  if (rep.concepts_few) return " · your concepts can't help yet: too few graded scenes to test them on";
+  if (rep.concepts_gain == null) return "";
+  const g = rep.concepts_gain, sg = `${g >= 0 ? "+" : ""}${Math.round(g * 100)} pts`, top = rep.concepts_names || [];
+  return rep.use_concepts ? ` · your concepts ${W.gain(g)}${fig(sg)}${top.length ? `, most of all ${esc(top.slice(0, 3).join(", "))}` : ""}`
+    : ` · your concepts not used yet — no clear help${fig(sg)}`;
 }
 // did performer/studio history earn its place in the model (measured, not assumed)?
 function whoGainText(rep) {

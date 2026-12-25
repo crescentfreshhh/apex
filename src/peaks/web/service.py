@@ -52,6 +52,7 @@ from .settle import FAST_RETRAIN, SettleMixin
 from .hear import HearMixin
 from .motion import MotionMixin
 from .faces import FacesMixin
+from .cxgrade import GONE, ConceptGradeMixin
 from .eyetest import EyeTestMixin
 from .posetrial import PoseTrialMixin
 from .bodies import BodyCheckMixin
@@ -83,7 +84,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
               VerdictMixin, SeedboxMixin, PerfReviewMixin, FindMixin, StudiosMixin,
               PictureMixin, UpgradesMixin, SeedJobsMixin, OrphansMixin,
               ArbiterMixin, MomentCheckMixin, TrendMixin, ConceptsMixin, ConceptGroupsMixin, ZoomMixin, LabMixin, SettleMixin,
-              HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, PoseTrialMixin, EyeTestMixin, BodyCheckMixin, DiscoverMixin, PerfGrabMixin, TimelineMixin, CriteriaMixin,
+              HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, PoseTrialMixin, EyeTestMixin, ConceptGradeMixin, BodyCheckMixin, DiscoverMixin, PerfGrabMixin, TimelineMixin, CriteriaMixin,
               PickMarkersMixin, HeadsetMixin, HighlightsMixin, RecipesMixin, FindingsMixin, CheckupMixin, ConceptViewsMixin):
     @property
     def gpu(self) -> GpuLease:
@@ -6476,17 +6477,26 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 head = self._quick_head = QuickHead(m)
             if not head.learn(X[pos], cls):
                 return None
-            rows = {r["scene_id"]: r for r in self._catalogue_all()}
-            open_ = [i for i, s in enumerate(sids) if s in rows and not train_class(rows[s]["tier"])]
             key, preds = held
-            new = dict(preds)                        # a new dict: the views (keyed on its id) recompute
-            if open_:
-                for i, summ in zip(open_, m.summarize(head.proba(X[open_]))):
-                    new[sids[i]] = {**summ, "quick": True}
-            self._tier_preds = (key, new)
-            return {"rescored": len(open_)}
+            quick = self._quick_guesses(m, {r["scene_id"]: r for r in self._catalogue_all()})
+            self._tier_preds = (key, {**preds, **quick})     # a new dict: the views (keyed on its id) recompute
+            return {"rescored": len(quick)}
         except Exception:  # noqa: BLE001 — a quick guess is extra, never in the way of a grade
             return None
+
+    def _quick_guesses(self, m, rows: dict[str, dict]) -> dict[str, dict]:
+        """The ungraded scenes by what your grades since the last training taught, if any did."""
+        from ..tier_model import train_class
+
+        head, held = self.__dict__.get("_quick_head"), self.__dict__.get("_tier_X")
+        if head is None or head.model is not m or not head.updates or not held or held[0] is not m:
+            return {}
+        _, sids, X = held
+        open_ = [i for i, s in enumerate(sids) if s in rows and not train_class(rows[s]["tier"])]
+        if not open_:
+            return {}
+        P = self._cxg_apply(m, [sids[i] for i in open_], head.proba(X[open_]))
+        return {sids[i]: {**summ, "quick": True} for i, summ in zip(open_, m.summarize(P))}
 
     def _note_grade(self) -> None:
         """Count grades since the last triage training; retrain in the background
@@ -6856,6 +6866,16 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 model, rep = fit_best(Xv, Xq, yk, who=wk, pic=pk, senses=sk)
                 # honest verdicts: each graded scene judged by the fold model that never saw its grade
                 model.folds, oof_p, fold_of = fit_folds(model, Xv, Xq, yk, who=wk, pic=pk, senses=sk)
+                try:                                    # your concepts, last: only when they earn it
+                    model.concepts, cx_rep = self._cxg_learn(oof_p, yk, wk, [(ids[i] if ids[i] is not None else GONE + mfps[i - len(train)]) for i in keep], model.classes_)
+                except Exception:  # noqa: BLE001 — concepts are extra
+                    model.concepts, cx_rep = None, {}
+                rep.update(cx_rep)
+                if model.concepts:
+                    at = model.concepts.pop("at")
+                    oof_p = np.array(oof_p, float)
+                    oof_p[at] = model.concepts.pop("P")
+                    model.concepts["fold_of"] = {ids[keep[i]]: int(f) for i, f in zip(at, model.concepts["fold_of"]) if ids[keep[i]] is not None}
                 model.oof = {}
                 for i, summ in zip(range(len(keep)), model.summarize(oof_p)):
                     sid = ids[keep[i]]
@@ -6891,7 +6911,11 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
 
     def tier_model_status(self) -> dict:
         st = self._tier_model_state()
-        return {"report": st["report"], "trained": st["model"] is not None,
+        rep = st["report"]
+        if rep and rep.get("concepts_top"):              # by the names they go by now
+            reg = self._cx_reg()
+            rep = {**rep, "concepts_names": [reg[s].get("name", s) for s in rep["concepts_top"] if s in reg]}
+        return {"report": rep, "trained": st["model"] is not None,
                 "grades_since_train": getattr(self, "_grades_since_train", 0),
                 "training": getattr(self, "_tier_training", False)}
 
@@ -6926,7 +6950,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             return cached[1]
         # valid for this model + this index build (new embeds → new index → re-score)
         pics = self._picture_entries()
-        key = (id(st["model"]), getattr(self.index(self._model_name()), 'gen', 0), len(rows), id(pics))
+        key = (id(st["model"]), getattr(self.index(self._model_name()), 'gen', 0), len(rows), id(pics), self._cxg_ver(st["model"]))
         if cached is not None and cached[0] == key:
             return cached[1]
         if cached is not None:
@@ -6951,7 +6975,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                     return
                 with self.__dict__.setdefault("_preds_lock", threading.Lock()):
                     pics = self._picture_entries()
-                    key = (id(st["model"]), getattr(self.index(self._model_name()), 'gen', 0), len(rows), id(pics))
+                    key = (id(st["model"]), getattr(self.index(self._model_name()), 'gen', 0), len(rows), id(pics), self._cxg_ver(st["model"]))
                     cached = getattr(self, "_tier_preds", None)
                     if cached is None or cached[0] != key:
                         self._tier_predictions_compute(rows, st, pics, key)
@@ -6979,7 +7003,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             X = model.design_row(Xv, Xq, who=who, own=own, pic=pic, senses=sen)
             if keep_rows:                            # the feature rows quick guesses re-score (peaks.quick_head)
                 self._tier_X = (model, list(sids), X)
-            for s, summ in zip(sids, model.summarize(model._clf.predict_proba(X))):
+            for s, summ in zip(sids, model.summarize(self._cxg_apply(model, sids, model._clf.predict_proba(X)))):
                 if source:
                     summ["from"] = source
                 preds[s] = summ
@@ -6998,12 +7022,12 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         for sid, summ in (getattr(m, "oof", None) or {}).items():
             if sid in preds and train_class(by_id[sid]["tier"]):
                 preds[sid] = {k: v for k, v in summ.items() if k not in ("fold", "graded")}
-        self._tier_preds = (key, preds)
+        self._tier_preds = (key, {**preds, **self._quick_guesses(m, by_id)})     # (what's kept on disk is the honest ones)
         sig = self._preds_disk_sig(rows, st)
         if sig is not None:
             threading.Thread(target=self._preds_disk_save, args=(sig, preds), daemon=True,
                              name="peaks-preds-save").start()
-        return preds
+        return self._tier_preds[1]
 
     # --- the Review queue's predictions, kept on disk across restarts --------------------
 
@@ -7020,7 +7044,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         from .. import index_snapshot as snap
         from ..cache import EmbeddingCache
 
-        memo_key = (id(rows), len(rows), self.__dict__.get("_cat_edit_seq", 0), id(st.get("model")))
+        memo_key = (id(rows), len(rows), self.__dict__.get("_cat_edit_seq", 0), id(st.get("model")), self._cxg_ver(st.get("model")))
         memo = self.__dict__.get("_preds_sig_memo")
         if memo is not None and memo[0] == memo_key:
             return memo[1]
@@ -7029,6 +7053,8 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             man = snap.snap_dir(EmbeddingCache(self.cfg.embedding.cache_dir), self._model_name()) / "manifest.json"
             i = os.stat(man)
             h = hashlib.sha1(repr((m.st_size, m.st_mtime_ns, i.st_size, i.st_mtime_ns, self._model_name())).encode())
+            if memo_key[-1] is not None:
+                h.update(repr(memo_key[-1]).encode())
             for r in rows:
                 q = r.get("quality") or {}
                 h.update(repr((r["scene_id"], r.get("tier"), r.get("vr"), r.get("no_learn"), q.get("res"), q.get("mbps"),

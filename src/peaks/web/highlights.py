@@ -265,6 +265,7 @@ class HighlightsMixin:
                 self.checkups_run()                      # marks to look over, and concepts that are the same thing
                 self.arrivals_run()                      # new scenes that match your concepts and recipes
                 self.findings_run()                      # what makes a Légendaire, when that changed
+                self.concept_grades_run()                # how much of each concept every scene shows, for suggested grades
             except Exception:  # noqa: BLE001 — the next warm carries on
                 pass
             finally:
