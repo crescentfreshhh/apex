@@ -51,6 +51,9 @@ def _sigmoid(x):
 LOOKS, NO_LOOKS = 4, 8         # a concept taught from several batches keeps their looks apart
 STRIPS, SHOWN = 12, 0.6        # in the player: this many concepts of a scene, where it's at least this sure
 VR_END = "--vr"                # a VR concept's slug
+BUCKETS = ("looks", "outfit", "action")        # what kind of thing a concept is, when you've said: the performer, what's worn, what happens
+OF_MOST = ("looks", "outfit")                  # …these are about the scene as a whole: a badge in the player, and how much of it counts too
+BADGE_FRAMES, BADGE_SHARE, BADGE_SURE = 3, 0.15, 0.8       # a badge takes this many frames, and they're this much of the scene or this sure (measured: 1 wrong frame in 20 gets past SHOWN, about 1 in 1,000 past 0.8)
 APART = 0.65                   # frames less alike than this (1 - cosine) are different looks
 GOAL, SCORE_FROM, SCORE_LAST = 0.85, 12, 24    # "taught well": right this often on its surest scenes, from this many checks; over the last …
 KEEP_CHECKS, CHECKS_FRESH = 60, 40             # …of those answered lately: older ones tested what it knew then
@@ -60,6 +63,15 @@ EYES_FROM, EYES_AGAIN = 20, 12 # marks before "both" is put to the test, and new
 EYES_WIN = 0.05                # …and how much better another choice must be to replace the one in use
 CLOSE = 4.0                    # seconds: the two models' frames of one moment
 LOAD_AGAIN = 600.0             # no room to load the text-search frames: how long before trying again
+
+
+def _badge(times: np.ndarray, p: np.ndarray) -> dict | None:
+    """How much of the scene shows it, and its clearest frame; None when that could be a few unlucky frames."""
+    on = p >= SHOWN
+    n, share = int(on.sum()), float(on.mean()) if len(p) else 0.0
+    if n < BADGE_FRAMES or (share < BADGE_SHARE and (p >= BADGE_SURE).sum() < BADGE_FRAMES):
+        return None
+    return {"share": round(share, 3), "t": round(float(times[int(np.argmax(p))]), 2)}
 
 
 def _stretches(times: np.ndarray, p: np.ndarray) -> list:
@@ -371,7 +383,7 @@ class ConceptsMixin:
                     seen.setdefault(x.scene_id or x.key, x)
             rep = v.get("report") or {}
             out.append({"slug": slug, "name": v.get("name", slug), "kind": "visual", "vr": self._cx_is_vr(slug), "yes": pos, "no": neg,
-                        "strict": self._cx_strict(slug, reg), "fix": fix.get(slug, 0),
+                        "bucket": v.get("bucket"), "strict": self._cx_strict(slug, reg), "fix": fix.get(slug, 0),
                         "trained": bool(rep.get("trained")), **self._cx_standing(v, pos, neg),
                         "trained_at": rep.get("at"),
                         "last": max([x.ts or 0.0 for x in mine] + [v.get("created", 0) or 0]),
@@ -859,10 +871,10 @@ class ConceptsMixin:
 
     def scene_concepts(self, scene_id: str) -> dict:
         """What the player shows: where this scene has your concepts (the strongest
-        few, as stretches), and the times of its frames, for marking one while you
-        watch. Reads this scene's frames only; nothing is loaded, built or written."""
+        few, as stretches), the looks and outfits in it as badges, and the times of its
+        frames, for marking one while you watch. Reads this scene's frames only; nothing is loaded, built or written."""
         sid, idx = str(scene_id), self._hl_loaded(self._model_name())
-        out = {"ready": idx is not None, "vr": sid in self._cx_vr_scenes(), "key": None, "times": [], "strips": []}
+        out = {"ready": idx is not None, "vr": sid in self._cx_vr_scenes(), "key": None, "times": [], "strips": [], "badges": []}
         key = idx.sid_key.get(sid) if idx is not None else None
         a, b = idx._key_rows.get(key, (0, 0)) if key else (0, 0)
         if b <= a:
@@ -882,15 +894,19 @@ class ConceptsMixin:
                 if len(seen):
                     p[seen] = X[seen] @ more["ws"] + np.stack([D[i] for i in seen]) @ more["wd"] + more["b"]
             p = shown(_sigmoid(p), c["strict"])
-            spans = _stretches(times, p)
+            badge = _badge(times, p) if c["bucket"] in OF_MOST else None
+            if badge:
+                out["badges"].append({"slug": c["slug"], "name": c["name"], "bucket": c["bucket"], **badge})
+            spans = _stretches(times, p) if c["bucket"] != "looks" else None      # a look is there throughout: no line of its own
             if spans:
                 top = np.sort(p)[-max(1, len(p) // 10):]
                 out["strips"].append({"slug": c["slug"], "name": c["name"], "score": round(float(top.mean()), 3), "spans": spans})
-        if out["strips"]:                                 # the ones that turn up more in your Légendaires, as last worked out
+        if out["strips"] or out["badges"]:                # the ones that turn up more in your Légendaires, as last worked out
             best = {c["concepts"][0] for c in self._fnd_read().get("more") or [] if len(c["concepts"]) == 1}
-            for s in out["strips"]:
+            for s in out["strips"] + out["badges"]:
                 s["best"] = s["slug"] in best
         out["strips"] = sorted(out["strips"], key=lambda s: -s["score"])[:STRIPS]
+        out["badges"].sort(key=lambda s: (not s["best"], -s["share"]))
         return out
 
     def scene_concept_mark(self, scene_id: str, name: str, t: float, label: int) -> dict:

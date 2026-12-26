@@ -126,7 +126,11 @@ def test_a_frame_you_point_at_starts_a_batch_from_other_scenes(lib, src):
     lib.run_concept_groups(bank=bank)
     assert lib.concept_groups(bank=bank)["group"]["id"] == g["id"]                               # still first
     lib.concept_group_name(g["id"], "pointed at", bank=bank)
-    assert [c["name"] for c in lib.concepts()] == ["pointed at"]
+    assert [(c["name"], c["bucket"]) for c in lib.concepts()] == [("pointed at", {"acts": "action", "wear": "outfit", "body": "looks"}[src])]
+    lib.concept_bucket("pointed at", None)                                                        # one you have already keeps what you said
+    g = lib.concept_groups(bank=bank)["group"]
+    lib.concept_group_name(g["id"], "pointed at", bank=bank)
+    assert lib.concepts()[0]["bucket"] is None
 
 
 def test_every_frame_of_every_scene_and_every_moment_counts(lib, monkeypatch):

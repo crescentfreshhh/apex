@@ -259,6 +259,10 @@ class ConceptViewsMixin:
                     continue
                 x["thumb"] = f"/api/frame?key={best[0][0]}&t={best[0][2][0]:g}"
             out["strong"].append(x)
+        reg, order = self._cx_reg(), {"looks": 0, "outfit": 1}
+        for x in out["strong"]:
+            x["bucket"] = (reg.get(x["slug"]) or {}).get("bucket")
+        out["strong"].sort(key=lambda x: order.get(x["bucket"], 2))      # what they look like, what they wear, then what happens
         if len(tab["concepts"]) >= MIX_LEAST:
             Z = np.clip(tab["z"], -3, 3)
             n = np.linalg.norm(Z, axis=1)

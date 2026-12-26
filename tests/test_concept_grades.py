@@ -66,6 +66,26 @@ def test_more_of_a_concept_never_lowers_a_scene():
     assert np.allclose(was.sum(axis=1), 1)
 
 
+def test_a_look_counts_by_how_much_of_the_scene_shows_it_when_that_says_more():
+    """c0 goes with your grades by its share of the scene, c1 by its strongest moments."""
+    P, A, y, who, slugs = world(1, real=False)
+    g, r = np.array([list(NAMES).index(v) for v in y]), np.random.default_rng(8)
+    B = r.beta(.8, 3, A.shape)[:, :10]
+    B[:, 0], A[:, 1] = np.clip(B[:, 0] * .5 + .18 * g, 0, 1), np.clip(A[:, 1] * .6 + .2 * g, 0, 1)
+    cols = slugs + [s + G.WHOLE for s in slugs[:10]]
+    got, rep = G.prove(P, np.hstack([A, B]), y, who, cols, CLASSES)
+    w = dict(zip(cols, got["step"].w))
+    assert w["c0" + G.WHOLE] > 1 > .5 > w["c0"] and w["c1"] > 1 > .5 > w["c1" + G.WHOLE] and min(w.values()) >= 0
+    assert set(rep["concepts_top"][:2]) == {"c0", "c1"} and rep["concepts_gain"] > G.prove(P, A, y, who, slugs, CLASSES)[1]["concepts_gain"]
+
+
+def test_shares_that_mean_nothing_are_not_used():
+    for by in (False, True):
+        P, A, y, who, slugs = world(3, real=False, by_performer=by)
+        B = np.clip(A * .4 + .1 * np.random.default_rng(5).standard_normal(A.shape), 0, 1)
+        assert not G.prove(P, np.hstack([A, B]), y, who, slugs + [s + G.WHOLE for s in slugs], CLASSES)[1]["use_concepts"]
+
+
 def test_unknown_is_left_alone():
     P, A, y, who, slugs = world()
     step = G.fit(P, A, y, who, slugs, CLASSES)
@@ -259,6 +279,39 @@ def test_a_concept_you_delete_or_make_stricter(graded):
     s.concept_delete("P2")
     assert s.concept_grades_run() and len(s._cxg_table()["slugs"]) == 2
     look(s)
+
+
+@flat
+def test_sorting_a_concept_offers_its_share_too(graded, monkeypatch):
+    s, slug = graded, graded._cx_slug_of("P0")
+    s.concept_grades_run()
+    t, asked = s._cxg_table(), []
+    assert t["B"].shape == t["A"].shape and (np.nan_to_num(t["B"]) <= np.nan_to_num(t["A"]) + 1e-6).all()
+    monkeypatch.setattr(G, "prove", lambda P, A, y, who, cols, classes: asked.append((A, cols)) or (None, {}))
+    s.train_tier_model()
+    s.concept_bucket("P0", "looks")
+    s.concept_bucket("P1", "action")
+    assert not s.concept_grades_run()                                     # nothing to score again
+    s.train_tier_model()
+    assert asked[0][1] == t["slugs"] and asked[1][1] == t["slugs"] + [slug + G.WHOLE]
+    assert np.array_equal(asked[0][0], asked[1][0][:, :-1], equal_nan=True) and np.isfinite(asked[1][0][:, -1]).any()
+
+
+@flat
+def test_a_table_from_before_shares_still_reads_and_is_made_again(graded):
+    s = graded
+    s.concept_grades_run()
+    s.concept_bucket("P0", "looks")
+    t = s._cxg_table()
+    with np.load(s._cxg_path()) as z:
+        old = {k: z[k] for k in z.files if k != "B"}
+    np.savez(s._cxg_path(), **old)
+    s.__dict__.pop("_cxg_mem")
+    s.train_tier_model()
+    look(s)
+    assert s._cxg_table()["B"] is None and np.isnan(s._cxg_rows([t["slugs"][0] + G.WHOLE], ["0"])).all()
+    assert s.concept_grades_run() and np.array_equal(s._cxg_table()["B"], t["B"], equal_nan=True)
+    assert np.array_equal(s._cxg_table()["A"], t["A"], equal_nan=True)
 
 
 @pytest.mark.parametrize("lib", ["vr"], indirect=True)

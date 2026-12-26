@@ -8,6 +8,9 @@ concept from would look richer in it than any new scene can.
 A deleted reject has no frames left, so before it goes the numbers of up to KEEP of its frames
 are put aside (models/reject_frames/…, no pictures). Concepts can then learn from it like from
 any other scene, the ones you make later included.
+
+Each concept has two numbers a scene: its strongest tenth of frames (`A`) and all of them (`B`).
+The second is offered for the ones you've sorted as looks or outfits.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ import zipfile
 
 import numpy as np
 
+from ..concept_grade import WHOLE
 from .cxcheckup import shown
 from .recipes import NEAR
 
@@ -34,6 +38,13 @@ def strongest(p: np.ndarray, skip: np.ndarray | None = None) -> float:
     return float(np.partition(p, len(p) - n)[-n:].mean())
 
 
+def both(p: np.ndarray, skip: np.ndarray | None = None) -> tuple[float, float]:
+    """`strongest`, and how much the whole scene shows it: the average of all its frames."""
+    if skip is not None and skip.any():
+        p = p[~skip]
+    return strongest(p), float(p.mean()) if len(p) else np.nan
+
+
 class ConceptGradeMixin:
     def _cxg_path(self):
         return self._state_dir() / "concept_grades.npz"
@@ -46,7 +57,7 @@ class ConceptGradeMixin:
             return None
 
     def _cxg_table(self) -> dict | None:
-        """{"slugs", "sigs", "rows": {scene: row}, "A": scene × concept (nan: not known)}, read again only when it changed."""
+        """{"slugs", "sigs", "rows": {scene: row}, "A", "B": scene × concept (nan: not known)}, read again only when it changed."""
         sig = self._cxg_stamp()
         if sig is None:
             return None
@@ -55,7 +66,7 @@ class ConceptGradeMixin:
             try:
                 with np.load(self._cxg_path()) as z:
                     d = {"slugs": [str(x) for x in z["slugs"]], "sigs": [str(x) for x in z["sigs"]], "model": str(z["model"]),
-                         "of": str(z["of"]), "A": z["A"], "rows": {str(x): i for i, x in enumerate(z["scenes"])}}
+                         "of": str(z["of"]), "A": z["A"], "B": z["B"] if "B" in z.files else None, "rows": {str(x): i for i, x in enumerate(z["scenes"])}}
             except (OSError, ValueError, KeyError, zipfile.BadZipFile):
                 d = None
             hit = self._cxg_mem = (sig, d)
@@ -67,13 +78,15 @@ class ConceptGradeMixin:
         return self._cxg_stamp() if getattr(model, "concepts", None) else None
 
     def _cxg_rows(self, slugs: list[str], scenes: list) -> np.ndarray:
-        """Scene × `slugs` for these scenes; nan where it isn't known."""
+        """Scene × `slugs` (+ WHOLE: of the whole scene) for these scenes; nan where it isn't known."""
         out, t = np.full((len(scenes), len(slugs)), np.nan, np.float32), self._cxg_table()
         if t is not None:
-            col = {s: i for i, s in enumerate(t["slugs"])}
-            r, c = [t["rows"].get(str(s), -1) for s in scenes], [col.get(s, -1) for s in slugs]
-            if len(t["A"]) and t["slugs"]:
-                out = np.where((np.array(r)[:, None] >= 0) & (np.array(c)[None] >= 0), t["A"][np.ix_(r, c)], np.nan).astype(np.float32)
+            col, r = {s: i for i, s in enumerate(t["slugs"])}, np.array([t["rows"].get(str(s), -1) for s in scenes], int)
+            for whole in (False, True):
+                T = t["B" if whole else "A"]
+                js = [j for j, s in enumerate(slugs) if s.endswith(WHOLE) == whole and s.removesuffix(WHOLE) in col]
+                if js and T is not None and len(T):
+                    out[:, js] = np.where(r[:, None] >= 0, T[np.ix_(r, [col[slugs[j].removesuffix(WHOLE)] for j in js])], np.nan)
         return out
 
     def _cxg_concepts(self) -> list[str]:
@@ -97,15 +110,15 @@ class ConceptGradeMixin:
         gone = self._cxg_kept()
         scenes = [str(idx.key_meta[k]["scene_id"]) for k, _, _ in keys] + [GONE + fp for fp in gone]
         of = self._hl_hash(self._hl_index_sig(self._model_name()), scenes)
-        A, sigs, todo = np.full((len(scenes), len(cs)), np.nan, np.float32), [], []
+        A, B, sigs, todo = *(np.full((len(scenes), len(cs)), np.nan, np.float32) for _ in "AB"), [], []
         old = {} if was is None else {s: i for i, s in enumerate(was["slugs"])}
         for j, slug in enumerate(cs):
             sig = self._hl_concept_sig(slug)
             marks = sorted((x.key, round(float(x.time), 2)) for x in store.for_profile(slug))
             sig = None if sig is None else self._hl_hash(sig, self._cx_strict(slug, reg), marks)
             i = old.get(slug)
-            if i is not None and (sig is None or (was["of"] == of and was["sigs"][i] == sig)):      # the same, or can't be scored just now
-                A[:, j] = was["A"][:, i] if was["of"] == of else self._cxg_rows([slug], scenes)[:, 0]
+            if i is not None and (sig is None or (was["B"] is not None and was["of"] == of and was["sigs"][i] == sig)):      # the same, or can't be scored just now
+                A[:, j], B[:, j] = self._cxg_rows([slug, slug + WHOLE], scenes).T
                 sigs.append(was["sigs"][i] if was["of"] == of else "")
             elif sig is None:
                 sigs.append("")
@@ -120,12 +133,12 @@ class ConceptGradeMixin:
                 near.setdefault(x.key, []).append(float(x.time))
             for i, (k, a, b) in enumerate(keys):
                 skip = None if k not in near else (np.abs(np.asarray(idx.times[a:b], np.float64)[:, None] - np.array(near[k])) <= NEAR).any(axis=1)
-                A[i, j] = strongest(p[a:b], skip)
-        self._cxg_gone(gone, [cs[j] for j in todo], todo, A[len(keys):], store, reg)
+                A[i, j], B[i, j] = both(p[a:b], skip)
+        self._cxg_gone(gone, [cs[j] for j in todo], todo, A[len(keys):], B[len(keys):], store, reg)
         p = self._cxg_path()
         p.parent.mkdir(parents=True, exist_ok=True)
         with atomic.temp_for(p) as tmp, open(tmp, "wb") as fh:
-            np.savez(fh, slugs=np.array(cs, dtype=str), sigs=np.array(sigs, dtype=str), scenes=np.array(scenes, dtype=str), model=np.array(self._model_name()), of=np.array(of), A=A)
+            np.savez(fh, slugs=np.array(cs, dtype=str), sigs=np.array(sigs, dtype=str), scenes=np.array(scenes, dtype=str), model=np.array(self._model_name()), of=np.array(of), A=A, B=B)
         rep = self._tier_model_state()["report"] or {}
         if cs and all(sigs) and "concepts" not in rep:       # the first time they can count: no need to wait for more grades
             self._retrain_soon()
@@ -176,8 +189,8 @@ class ConceptGradeMixin:
                 p.unlink(missing_ok=True)
         return n
 
-    def _cxg_gone(self, gone: dict, slugs: list[str], cols: list[int], A: np.ndarray, store, reg) -> None:
-        """The same for deleted rejects, from the frames put aside, into `A`."""
+    def _cxg_gone(self, gone: dict, slugs: list[str], cols: list[int], A: np.ndarray, B: np.ndarray, store, reg) -> None:
+        """The same for deleted rejects, from the frames put aside, into `A` and `B`."""
         if not gone or not slugs:
             return
         its = [(j, self._cx_strict(s, reg), self._cx_probe(s), self._cx_more(s), store.for_profile(s)) for s, j in zip(slugs, cols)]
@@ -195,7 +208,7 @@ class ConceptGradeMixin:
                 if more is not None:
                     s[seen] = X[seen] @ more["ws"] + (Y[seen] @ more["wd"] if seen.any() else 0.0) + more["b"]
                 near = [float(x.time) for x in marks if x.key == key]
-                A[i, j] = strongest(shown(1.0 / (1.0 + np.exp(-s)), strict), (np.abs(t[:, None] - np.array(near)) <= NEAR).any(axis=1) if near else None)
+                A[i, j], B[i, j] = both(shown(1.0 / (1.0 + np.exp(-s)), strict), (np.abs(t[:, None] - np.array(near)) <= NEAR).any(axis=1) if near else None)
 
     # --- learned with the grades, and counted in ------------------------------------------------
 
@@ -203,18 +216,21 @@ class ConceptGradeMixin:
         """What each concept is worth, from the graded scenes (→ see `concept_grade.prove`; "at":
         which rows it used). `P`: verdicts that never saw the grade, `scenes`: ids, or GONE + fingerprint."""
         from ..concept_grade import prove
+        from .concepts import OF_MOST
 
         t = self._cxg_table()
         if t is None or not t["slugs"]:
             return None, {"concepts_waiting": bool(self._cxg_concepts())}
-        A = self._cxg_rows(t["slugs"], scenes)
+        reg = self._cx_reg()
+        cols = t["slugs"] + [s + WHOLE for s in t["slugs"] if t["B"] is not None and (reg.get(s) or {}).get("bucket") in OF_MOST]
+        A = self._cxg_rows(cols, scenes)
         at = np.flatnonzero(np.isfinite(A).any(axis=1))
         many: dict[str, int] = {}
         for i in at:
             for p in (who[i] or {}).get("performers") or []:
                 many[p] = many.get(p, 0) + 1
         voice = [max((who[i] or {}).get("performers") or [], key=lambda p: (many[p], p), default=f"scene {scenes[i]}") for i in at]
-        got, rep = prove(P[at], A[at], [y[i] for i in at], np.array(voice, dtype=str), t["slugs"], classes)
+        got, rep = prove(P[at], A[at], [y[i] for i in at], np.array(voice, dtype=str), cols, classes)
         return (None if got is None else {**got, "at": at}), {**rep, "concepts": len(t["slugs"])}
 
     def _cxg_apply(self, model, sids: list, P: np.ndarray) -> np.ndarray:
@@ -235,8 +251,10 @@ class ConceptGradeMixin:
         A = self._cxg_rows(step.slugs, [sid])
         if not np.isfinite(d) or not np.isfinite(A).any():
             return ex
-        parts, reg = step.parts(A)[0] * d, self._cx_reg()
-        top = [j for j in np.argsort(-np.abs(parts))[:4] if abs(parts[j]) >= 0.01]
-        g = {"group": "concepts", "push": round(float(parts.sum()), 4),
-             "features": [{"name": (reg.get(step.slugs[j]) or {}).get("name", step.slugs[j]), "push": round(float(parts[j]), 4)} for j in top]}
+        parts, reg = {}, self._cx_reg()
+        for s, x in zip(step.slugs, step.parts(A)[0] * d):
+            parts[s.removesuffix(WHOLE)] = parts.get(s.removesuffix(WHOLE), 0.0) + float(x)
+        top = [s for s in sorted(parts, key=lambda s: -abs(parts[s]))[:4] if abs(parts[s]) >= 0.01]
+        g = {"group": "concepts", "push": round(sum(parts.values()), 4),
+             "features": [{"name": (reg.get(s) or {}).get("name", s), "push": round(parts[s], 4)} for s in top]}
         return {**ex, "gap": round(ex["gap"] + g["push"], 4), "groups": [*ex["groups"], g]}

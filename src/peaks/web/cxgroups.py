@@ -65,6 +65,7 @@ OWN = {"acts": (100, 1000), "wear": (100, 250), "body": (0, 0)}        # lists w
 SCENES_PER_MORE = {"acts": 10, "wear": 25}      # …one for every this many scenes in between (measured: beyond these it's mostly repeats and muddle)
 OWN_SAME = {"acts": 0.75, "wear": 0.72, "body": 0.55}     # two groups this alike there are the same pattern: they sit closer than whole looks do
 BANKS = ("", "vr", "love", "lovevr", "moments", "momentsvr", *(b + v for b in OWN for v in ("", "vr")), "all", "allvr")     # patterns in flat scenes and in VR ones; the same, from your Légendaires; from your moments; four lists taking turns
+KIND = {"acts": "action", "wear": "outfit", "body": "looks"}       # what a new concept named there is (`concept_bucket`)
 MIX = {"acts": "positions", "wear": "outfits", "": "whole looks", "body": "body attributes"}       # … these
 LOVE_MIN = 40              # "What I love" needs this many Légendaires, and as many others to compare with
 LOVE_REST = 1200           # …of which it reads at most this many
@@ -1289,6 +1290,8 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             new = self._cx_find(name, bank.endswith("vr")) is None
             out, was = self._cg_mark(name, items, bank)
             slug = out["slug"]
+            if new and bank.removesuffix("vr") in KIND:
+                self.concept_bucket(slug, KIND[bank.removesuffix("vr")])
             st["groups"].pop(i)
             st["seen"].append({"id": gid, "centre": g["centre"], "slug": slug, "at": time.time()})
             st["last"] = {"kind": "name", "label": f"“{out['name']}”", "group": g, "slug": slug, "new": new, "was": was}

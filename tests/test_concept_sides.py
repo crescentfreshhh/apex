@@ -232,7 +232,61 @@ def test_a_scenes_strips_show_where_its_concepts_are(svc, monkeypatch):
         assert abs(frm - look * 20) <= 6 and abs(to - (look + 1) * 20) <= 6 and frm <= best <= to and sure > 0.6
     assert _files(svc._state_dir()) == before
     svc._index = {}
-    assert svc.scene_concepts("f20") == {"ready": False, "vr": False, "key": None, "times": [], "strips": []}
+    assert svc.scene_concepts("f20") == {"ready": False, "vr": False, "key": None, "times": [], "strips": [], "badges": []}
+
+
+def test_looks_are_badges_outfits_are_both(svc, monkeypatch):
+    a, b, c = (_teach(svc, n, False, look) for n, look in (("Neon hair", 1), ("Corset", 2), ("From above", 1)))
+    v = _teach(svc, "Freckles", True, 1)
+    was, all_ = svc.scene_concepts("f20"), {x["slug"]: x for x in svc.concepts()}
+    assert was["badges"] == [] and all_[a]["bucket"] is None
+    svc.concept_bucket(a, "looks"), svc.concept_bucket("Corset", "outfit"), svc.concept_bucket(c, "action"), svc.concept_bucket(v, "looks")
+    before = _files(svc._state_dir())
+    d = svc.scene_concepts("f20")
+    assert [s for s in was["strips"] if s["slug"] != a] == d["strips"] and {s["slug"] for s in d["strips"]} == {b, c}
+    assert {(x["slug"], x["bucket"]) for x in d["badges"]} == {(a, "looks"), (b, "outfit")} and [x["slug"] for x in svc.scene_concepts("v20")["badges"]] == [v]
+    x = next(x for x in d["badges"] if x["slug"] == a)
+    assert .15 < x["share"] < .5 and 20 <= x["t"] < 40 and x["t"] in d["times"] and not x["best"]
+    assert _files(svc._state_dir()) == before
+    monkeypatch.setattr(type(svc), "_fnd_read", lambda self: {"more": [{"concepts": [b]}]})
+    assert [(x["slug"], x["best"]) for x in svc.scene_concepts("f20")["badges"]] == [(b, True), (a, False)]       # those in your Légendaires first
+    now = {x["slug"]: x for x in svc.concepts()}                       # sorting changes nothing else
+    assert all({**now[s], "bucket": None} == all_[s] for s in all_)
+    for i in range(14):
+        _teach(svc, f"Look {i}", False, 1)
+        svc.concept_bucket(f"Look {i}", "looks")
+    assert len(svc.scene_concepts("f20")["strips"]) == 2 and len(svc.scene_concepts("f20")["badges"]) == 16       # they take no line from the rest
+
+
+def test_a_bucket_stays_with_the_concept(svc):
+    a, b = _teach(svc, "Neon hair", False, 1), _teach(svc, "Bright hair", False, 1)
+    svc.concept_bucket(a, "looks")
+    svc.concept_rename(a, "Neon")
+    svc.concept_train(a)
+    svc.concept_strict(a, 1)
+    of = lambda: {x["slug"]: x["bucket"] for x in svc.concepts()}  # noqa: E731
+    assert of() == {a: "looks", b: None}
+    svc.concept_bucket(a, None)
+    assert of()[a] is None and "bucket" not in svc._cx_reg()[a]
+    with pytest.raises(ValueError):
+        svc.concept_bucket(a, "hair")
+    with pytest.raises(LookupError):
+        svc.concept_bucket("nothing like it", "looks")
+
+
+def test_a_few_unlucky_frames_are_no_badge():
+    from peaks.web.concepts import _badge
+
+    t, p = np.arange(100) * 8.0, np.full(100, .1)
+    p[[4, 5, 50, 51, 70]] = .7                                         # 1 in 20 gets past on an ordinary scene
+    assert _badge(t, p) is None
+    p[[4, 5]] = .95
+    assert _badge(t, p) is None
+    p[70] = .97                                                        # three it's really sure of: shows now and then
+    assert _badge(t, p) == {"share": .05, "t": 560.0}
+    p[:] = .1
+    p[:16] = .65
+    assert _badge(t, p)["share"] == .16 and _badge(t[:2], np.ones(2)) is None and _badge(t[:0], p[:0]) is None
 
 
 def test_only_the_strongest_and_none_that_need_more_examples(svc, monkeypatch):

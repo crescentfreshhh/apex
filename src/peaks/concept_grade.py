@@ -6,6 +6,10 @@ graded: one that's as common in your rejects as in your Légendaires is worth no
 
     P(grade | scene)  ×  exp(how high the grade is × Σ weight × (shown − usual)),  weight ≥ 0
 
+A look or an outfit can come with a second column (its name + WHOLE): how much of the whole
+scene shows it, next to its strongest moments. Those are used only when they do better on
+scenes held back than going without.
+
 It learns from the grade model's verdicts on scenes it hadn't seen, and it's used only when
 it gets clearly more grades right on scenes held back, a performer's scenes always together:
 otherwise "she's in it" would pass for a concept. A scene whose concepts aren't known is left
@@ -18,6 +22,7 @@ import numpy as np
 
 from .tier_model import WHO_MARGIN, live_ordinal
 
+WHOLE = "|whole"           # ends a column that's about the whole scene
 LEAST = 20                 # graded scenes a grade needs before it's learned from here
 MOVE = 0.05                # a concept that differs less than this between scenes isn't stretched up to count like the rest
 HOLD = (0.5, 1.0, 2.0, 4.0)    # how tightly the weights are held to zero, tried in turn (× 1/√scenes)
@@ -106,14 +111,18 @@ def fit(P: np.ndarray, A: np.ndarray, y: list[str], groups: np.ndarray, slugs: l
     size = np.maximum(np.sqrt((S ** 2 * share[:, None]).sum(axis=0)), MOVE)
     S = S / size
     holds = [x / np.sqrt(len(y)) for x in HOLD]
-    lost, folds = np.zeros(len(holds) + 1), _split(yi, groups, 4, 1)
+    first = np.array([not s.endswith(WHOLE) for s in slugs], bool)
+    tries = [(None, 0.0)] + [(c, hold) for c in ([slice(None)] if first.all() else [first, slice(None)]) for hold in holds]
+    lost, folds = np.zeros(len(tries)), _split(yi, groups, 4, 1)
     for tr, te in folds:
-        lost[-1] += _loss(L[te], np.zeros(len(te)), yi[te], h, share[te])
-        for i, hold in enumerate(holds):
-            w = _weights(L[tr], S[tr], yi[tr], h, share[tr] / share[tr].sum(), hold)
-            lost[i] += _loss(L[te], S[te] @ w, yi[te], h, share[te])
-    best = int(np.argmin(lost))
-    w = np.zeros(A.shape[1]) if best == len(holds) else _weights(L, S, yi, h, share, holds[best])
+        for i, (cols, hold) in enumerate(tries):
+            s = np.zeros(len(te)) if cols is None else S[te][:, cols] @ _weights(L[tr], S[tr][:, cols], yi[tr], h, share[tr] / share[tr].sum(), hold)
+            lost[i] += _loss(L[te], s, yi[te], h, share[te])
+    # on a tie the first wins: the extra columns have to do better
+    cols, hold = tries[min(range(len(tries)), key=lambda i: (lost[i], i or len(tries)))]
+    w = np.zeros(A.shape[1])
+    if cols is not None:
+        w[cols] = _weights(L, S[:, cols], yi, h, share, hold)
     return ConceptStep(slugs, w / size, usual, classes, on)
 
 
@@ -149,6 +158,6 @@ def prove(P: np.ndarray, A: np.ndarray, y: list[str], groups: np.ndarray, slugs:
         return None, rep
     step = fit(P, A, y, groups, slugs, classes)
     reach = np.nanstd(A, axis=0) * step.w                 # how much it really moves scenes
-    rep["concepts_top"] = [slugs[i] for i in np.argsort(-reach)[:5] if reach[i] > 0]
-    rep["concepts_used"] = int((step.w > 0).sum())
+    rep["concepts_top"] = list(dict.fromkeys(slugs[i].removesuffix(WHOLE) for i in np.argsort(-reach) if reach[i] > 0))[:5]
+    rep["concepts_used"] = len({s.removesuffix(WHOLE) for s, w in zip(slugs, step.w) if w > 0})
     return {"step": step, "folds": steps, "fold_of": fold_of, "P": Q}, rep

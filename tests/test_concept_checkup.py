@@ -166,10 +166,11 @@ def test_merge_and_apart_again(two):
     s, p = two
     s.recipe_save("Mix", ["b"], [])
     s.recipe_save("Both", ["a", "b"], [])
+    s.concept_bucket("a", "looks"), s.concept_bucket("b", "outfit")
     a, b, reg, rcp = _of(s, "a"), _of(s, "b"), s._cx_reg()["b"], s._rcp_all()
     dates = {(x.key, x.time): x.ts for x in s._cx_store().for_profile("b")}
     r = s.concept_merge("a", "b")
-    assert _of(s, "a") == {**b, **a} and "b" not in s._cx_reg() and not _of(s, "b")
+    assert s._cx_reg()["a"]["bucket"] == "looks" and _of(s, "a") == {**b, **a} and "b" not in s._cx_reg() and not _of(s, "b")
     assert [[q["slug"] for q in x["with"]] for x in s._rcp_all().values()] == [["a"], ["a"]]
     s.concept_unmerge(r["undo"])
     assert _of(s, "a") == a and _of(s, "b") == b and s._rcp_all() == rcp

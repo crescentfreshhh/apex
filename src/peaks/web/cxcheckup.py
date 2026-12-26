@@ -101,6 +101,21 @@ class CheckupMixin:
             self._cx_save_reg(reg)
         return {"slug": slug, "strict": value}
 
+    def concept_bucket(self, name_or_slug: str, value: str | None) -> dict:
+        """Say what kind of thing it is (None: not sorted). Nothing it learned changes."""
+        from .concepts import BUCKETS
+
+        if value and value not in BUCKETS:
+            raise ValueError("a concept is a look, an outfit or an action")
+        with self._cx_lock():
+            slug, reg = self._cx_slug_of(name_or_slug), self._cx_reg()
+            if value:
+                reg[slug]["bucket"] = value
+            else:
+                reg[slug].pop("bucket", None)
+            self._cx_save_reg(reg)
+        return {"slug": slug, "bucket": value or None}
+
     def concept_strict_look(self, name_or_slug: str) -> dict:
         """What each notch would show: how many scenes, and the last few that still make it."""
         slug = self._cx_slug_of(name_or_slug)

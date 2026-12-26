@@ -5556,6 +5556,7 @@ function pickTick(v) {
 // One strip each under the video. The frame a mark is saved on is one Peaks looked at (about every 8 s), so
 // the box shows that frame, with the ones before and after an arrow away.
 let cxlOn = (() => { try { return localStorage.getItem("peaks.cxStrips") !== "0"; } catch { return true; } })();
+const CXL_MUCH = 0.4;                          // a look or outfit in this much of the scene: a solid badge, else an outlined one
 const cxlW = new WeakMap();                    // video → {sid, d, p, el}
 const cxlEl = (v) => $(v.id === "rv-v" ? "#rv-cxl" : "#viewer-cxl");
 const cxlShow = (v) => cxlOn || (v.id === "rv-v" && rvWide());            // Review's side panel always has them
@@ -5584,12 +5585,14 @@ function cxlSetup(v, sid) {
 }
 function cxlDraw(v) {
   const el = cxlEl(v), st = cxlW.get(v), d = st?.d; if (!el || !d || !cxlShow(v)) return;
-  const side = v.id === "rv-v" && rvWide(), list = d.strips.map((s, i) => [s, i]);
-  if (side) { list.sort((a, b) => !!b[0].best - !!a[0].best); $("#rv-cx-key").hidden = !d.strips.some((s) => s.best); } else list.splice(5);
+  const side = v.id === "rv-v" && rvWide(), badges = d.badges || [], list = d.strips.map((s, i) => [s, i]);
+  if (side) { list.sort((a, b) => !!b[0].best - !!a[0].best); $("#rv-cx-key").hidden = ![...d.strips, ...badges].some((s) => s.best); } else list.splice(5);
   const dur = v.duration || (d.times.length ? d.times[d.times.length - 1] + 8 : 0);
-  el.innerHTML = !d.strips.length || !dur ? `<div class="cxl-none">${!d.ready ? (side ? "Peaks is still starting. They show in a minute." : "") : !d.times.length ? "Peaks hasn't looked at this scene yet." : "None of your concepts here. Press C to teach one."}</div>`
-    : list.map(([s, i]) => `<div class="cxl-r" data-s="${i}"><button class="cxl-n" title="${esc(s.name)}: go to its strongest moment${side && s.best ? ". It turns up more in your Légendaires" : ""}">${side && s.best ? "<i>★</i> " : ""}${esc(s.name)}</button>
-      <div class="cxl-t">${s.spans.map(([a, b, t, p]) => `<i data-at="${a}" style="left:${(100 * a / dur).toFixed(2)}%;width:${(100 * (Math.min(b, dur) - a) / dur).toFixed(2)}%;opacity:${(0.35 + 0.65 * Math.max(0, (p - 0.5) * 2)).toFixed(2)}" title="${esc(s.name)} ${fmt(a)}–${fmt(Math.min(b, dur))}"></i>`).join("")}</div></div>`).join("") + `<div class="cxl-ph"><i></i></div>`;
+  el.innerHTML = (!d.strips.length && !badges.length) || !dur ? `<div class="cxl-none">${!d.ready ? (side ? "Peaks is still starting. They show in a minute." : "") : !d.times.length ? "Peaks hasn't looked at this scene yet." : "None of your concepts here. Press C to teach one."}</div>`
+    : (badges.length ? `<div class="cxl-bs">${badges.map((b, i) => { const pc = Math.max(1, Math.round(100 * b.share));
+      return `<button class="cxl-b ${b.share >= CXL_MUCH ? "much" : ""}" data-b="${i}" title="${esc(b.name)}: in ${pc}% of the scene${b.best ? ". It turns up more in your Légendaires" : ""}. Click to check it">${b.best ? "<i>★</i> " : ""}${esc(b.name)}</button>`; }).join("")}</div>` : "")
+      + `<div class="cxl-rows">` + list.map(([s, i]) => `<div class="cxl-r" data-s="${i}"><button class="cxl-n" title="${esc(s.name)}: go to its strongest moment${side && s.best ? ". It turns up more in your Légendaires" : ""}">${side && s.best ? "<i>★</i> " : ""}${esc(s.name)}</button>
+      <div class="cxl-t">${s.spans.map(([a, b, t, p]) => `<i data-at="${a}" style="left:${(100 * a / dur).toFixed(2)}%;width:${(100 * (Math.min(b, dur) - a) / dur).toFixed(2)}%;opacity:${(0.35 + 0.65 * Math.max(0, (p - 0.5) * 2)).toFixed(2)}" title="${esc(s.name)} ${fmt(a)}–${fmt(Math.min(b, dur))}"></i>`).join("")}</div></div>`).join("") + `${list.length ? '<div class="cxl-ph"><i></i></div>' : ""}</div>`;
   cxlHead(v);
 }
 function cxlHead(v) { const i = cxlShow(v) && cxlEl(v)?.querySelector(".cxl-ph i"); if (i && v.duration) i.style.left = (100 * v.currentTime / v.duration).toFixed(2) + "%"; }
@@ -5602,6 +5605,13 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (e.target.closest(".cxm-open")) { const v = cxlVideo(); e.target.closest("button").blur(); return cxM.v ? cxmClose() : cxmOpen(v); }
+  const badge = e.target.closest(".cxl-b");
+  if (badge) {                                             // its clearest frame, with the box to say yes or no
+    const v = badge.closest("#viewer-cxl") ? $("#viewer-v") : $("#rv-v"), b = cxlW.get(v)?.d?.badges?.[+badge.dataset.b]; if (!b || cxM.busy) return;
+    badge.blur(); const play = cxM.v ? cxM.play : !v.paused; if (cxM.v) cxmClose(false);
+    v.pause(); rv.touched = true; v.currentTime = b.t; if (v.id === "rv-v") rvLanded(b.t);
+    return cxmOpen(v, { t: b.t, name: b.name, play });
+  }
   const row = e.target.closest(".cxl-r"); if (!row) return;
   const v = row.closest("#viewer-cxl") ? $("#viewer-v") : $("#rv-v"), s = cxlW.get(v)?.d?.strips[+row.dataset.s]; if (!s) return;
   if (e.target.closest(".cxl-n")) { e.target.blur(); return cxlGo(v, s.spans.reduce((a, b) => (b[3] > a[3] ? b : a))[2]); }
@@ -5614,14 +5624,14 @@ document.addEventListener("fullscreenchange", () => {        // full screen show
   el.classList.toggle("over", full); full ? box.append(el) : box.after(el);
 });
 const cxM = { v: null, el: null, i: 0, at: 0, name: "", last: null, busy: false, play: false };
-async function cxmOpen(v) {
+async function cxmOpen(v, to = null) {                       // `to`: {t, name, play} a frame and the concept to ask about
   const st = v && cxlW.get(v); if (!st) return;
-  const at = v.currentTime, play = !v.paused; v.pause();
+  const at = to ? to.t : v.currentTime, play = to ? to.play : !v.paused; v.pause();
   let d; try { d = st.d || await cxlGet(v); } catch (e) { if (play) v.play().catch(() => {}); return toast(e.message, true); }
   if (cxlW.get(v) !== st || cxM.v) return;                   // you moved on meanwhile
   if (!d.times.length) { st.p = st.d = null; if (play) v.play().catch(() => {}); return toast(d.ready ? "Peaks hasn't looked at this scene yet" : "Peaks is still starting. Try again in a minute", true); }
   const near = d.times.reduce((b, t, i) => (Math.abs(t - at) < Math.abs(d.times[b] - at) ? i : b), 0);
-  Object.assign(cxM, { v, i: near, at, play, last: null, busy: false });
+  Object.assign(cxM, { v, i: near, at, play, last: null, busy: false }, to ? { name: to.name } : {});
   const el = cxM.el = document.createElement("div"); el.className = "cxm"; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Teach a concept");
   (v.id === "rv-v" ? v.parentElement : $(".viewer-video")).append(el);
   cxmDraw();
@@ -6460,6 +6470,7 @@ async function loadConcepts(render = false) {
   if (ps) { const cur = ps.value; ps.querySelectorAll("option[data-cx]").forEach((o) => o.remove());
     for (const c of cxList) if (c.trained && !c.vr && (c.kind || "visual") === "visual") ps.insertAdjacentHTML("beforeend", `<option data-cx value="cx:${esc(c.slug)}">Most “${esc(c.name)}”</option>`);
     if ([...ps.options].some((o) => o.value === cur)) ps.value = cur; }
+  cxBkRoom();
   if (render) renderConcepts();
   fdTop(); fdBar();
 }
@@ -6510,6 +6521,53 @@ const CX_BY = {
   need: (a, b) => a.trained - b.trained || (a.accuracy ?? 0) - (b.accuracy ?? 0) || a.yes + a.no - b.yes - b.no,
   az: (a, b) => a.name.localeCompare(b.name),
 };
+// what kind of thing each one is. Only you say: nothing is guessed from the name
+const CX_BK = { looks: ["Looks", "The performer: hair, body, face, piercings, tattoos"], outfit: ["Outfit", "What's worn"], action: ["Action", "Acts, positions and shots"] };
+const cxBk = (c) => `<div class="seg cx-bk" role="group" aria-label="What kind of thing ${esc(c.name)} is">${Object.entries(CX_BK).map(([k, [n, t]]) => `<button data-bk="${k}" class="${c.bucket === k ? "on" : ""}" aria-pressed="${c.bucket === k}" title="${t}${c.bucket === k ? ". Click again to clear it" : ""}">${n}</button>`).join("")}</div>`;
+const cxBkRoom = () => document.body.classList.toggle("cxl-bk", cxList.some((c) => c.bucket === "looks" || c.bucket === "outfit"));      // a line for badges under the player, once there can be any
+let cxBkOnly = "";                                         // the list shows: "" all, a bucket, or "none"
+async function cxSetBk(slug, to) {                         // (the last click wins, whatever order the answers come in)
+  const c = cxList.find((x) => x.slug === slug); if (!c) return;
+  const was = c.bucket, seq = c._bk = (c._bk || 0) + 1; c.bucket = to; cxBkRoom();
+  try { await api(`/api/concepts/${encodeURIComponent(slug)}/bucket`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bucket: to }) }); }
+  catch (e) { if (c._bk === seq) { c.bucket = was; cxBkRoom(); } toast(e.message, true); return false; }
+  for (const v of [$("#rv-v"), $("#viewer-v")]) if (v && cxlShow(v) && cxlW.get(v)?.d) cxlGet(v, true).catch(() => {});       // the badges follow
+  return true;
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("#cx-list [data-bk]"); if (!b) return;
+  const slug = b.closest("[data-cx]").dataset.cx, c = cxList.find((x) => x.slug === slug); if (!c) return;
+  const p = cxSetBk(slug, c.bucket === b.dataset.bk ? null : b.dataset.bk); renderConcepts();
+  p.then((ok) => { if (ok === false) renderConcepts(); });
+});
+// all the unsorted ones in one list: a click each, or 1, 2, 3 on the keyboard
+function cxSortAll() {
+  if ($("#cxo")) return;
+  const slugs = cxSorted().filter((c) => !c.bucket).map((c) => c.slug), dlg = document.createElement("dialog"); if (!slugs.length) return;
+  dlg.id = "cxo"; dlg.className = "dlg"; dlg.setAttribute("aria-label", "Sort your concepts");
+  const get = (s) => cxList.find((c) => c.slug === s), rows = slugs.map(get);
+  dlg.innerHTML = `<div class="cxk-h"><h2>Sort your concepts</h2><button class="btn ghost" data-x>Done</button></div>
+    <p class="dim small"><b>Looks</b>: the performer. <b>Outfit</b>: what's worn. <b>Action</b>: acts, positions and shots.${isPhone() ? "" : " Press 1, 2 or 3 for the lit row; ↑ ↓ to move."}</p>
+    <p class="small" id="cxo-n" aria-live="polite"></p>
+    <div class="cxo-l">${rows.map((c) => `<div class="cxo-r" data-cxo="${esc(c.slug)}"><span class="cxo-p">${cxStrip({ frames: (c.frames || []).slice(0, 2) })}</span><b>${esc(c.name)}</b><span data-at></span></div>`).join("")}</div>`;
+  document.body.append(dlg);
+  let at = 0;
+  const els = [...dlg.querySelectorAll(".cxo-r")];
+  const draw = (i) => { const c = get(slugs[i]); if (c) els[i].querySelector("[data-at]").innerHTML = cxBk(c); };
+  const count = () => { const left = slugs.filter((s) => get(s) && !get(s).bucket).length; dlg.querySelector("#cxo-n").textContent = left ? `${left} left` : "All sorted."; dlg.querySelector("[data-x]").classList.toggle("pri", !left); };
+  const go = (i) => { at = Math.max(0, Math.min(els.length - 1, i)); els.forEach((x, k) => x.classList.toggle("on", k === at)); els[at].scrollIntoView({ block: "nearest" }); };
+  const set = (i, k, next) => { const c = get(slugs[i]); if (!c) return; const p = cxSetBk(c.slug, !next && c.bucket === k ? null : k); draw(i); count(); go(next ? i + 1 : i); p.then((ok) => { if (ok === false) { draw(i); count(); } }); };
+  els.forEach((_, i) => draw(i)); count(); dlg.showModal(); go(0); dlg.querySelector(".cxo-l").scrollTop = 0;
+  dlg.addEventListener("click", (e) => { if (e.target.closest("[data-x]")) return dlg.close(); const b = e.target.closest("[data-bk]"), r = e.target.closest(".cxo-r"); if (b) { set(els.indexOf(r), b.dataset.bk, false); els[at].querySelector(`[data-bk="${b.dataset.bk}"]`)?.focus({ preventScroll: true }); } else if (r) go(els.indexOf(r)); });
+  dlg.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const k = Object.keys(CX_BK)[+e.key - 1], by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!k && !by) return void (e.key !== "Escape" && e.stopPropagation());
+    e.preventDefault(); e.stopPropagation(); if (k) { if (!e.repeat) set(at, k, true); } else go(at + by);
+  });
+  dlg.addEventListener("close", () => { dlg.remove(); renderConcepts(); });
+}
+$("#cx-kinds")?.addEventListener("click", (e) => { if (e.target.closest("[data-sortall]")) return cxSortAll(); const b = e.target.closest("[data-k]"); if (b) { cxBkOnly = b.dataset.k; renderConcepts(); } });
 const cxSorted = () => cxVisual().sort(CX_BY[cxOrder] || CX_BY.last);
 const cxRel = (r) => `<span class="cx-rel ${r === "taught well" ? "ok" : r === "getting there" || r === "checking" ? "mid" : ""}">${esc(r)}</span>`;
 const cxStrip = (c) => (c.frames || []).map((f) => `<img data-lsrc="${f.thumb}&size=640" alt="" />`).join("");
@@ -6529,11 +6587,15 @@ const cxRow = (c) => { const on = c.slug === cxRowOpen, go = c.trained ? "data-c
     <button class="cx-row-p" ${go} aria-label="${c.trained ? "Open" : "Teach"} ${esc(c.name)}">${cxStrip({ frames: (c.frames || []).slice(0, 1) })}</button>
     <button class="cx-row-t" ${go}><b>${esc(c.name)}${cxTag(c)}</b><span>${cxShort(c)}</span><span class="faint">${c.yes} yes, ${c.no} no${c.fix ? ` · ${c.fix} to look over` : ""}</span></button>
     <button class="btn pri" data-cx-teach>Teach</button><button class="btn ghost" data-cx-row aria-expanded="${on}" aria-label="More for ${esc(c.name)}">⋯</button>
-    ${on ? `<div class="cx-row-m">${cxStrictRow(c)}<div class="row"><button class="btn" data-cx-yesses>Yes frames</button>${c.trained ? `<button class="btn" data-cx-cat>Catalogue</button><a class="btn" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank">Megaboard</a>` : ""}${c.new ? `<button class="btn" data-new="concept" data-id="${esc(c.slug)}">Play ${plural(c.new, "new scene")}</button>` : ""}${c.fix ? '<button class="btn" data-cx-check>Look over</button>' : ""}<button class="btn" data-cx-ren>Rename</button><button class="btn danger" data-cx-del>Forget</button></div></div>` : ""}</div>`; };
+    ${on ? `<div class="cx-row-m">${cxBk(c)}${cxStrictRow(c)}<div class="row"><button class="btn" data-cx-yesses>Yes frames</button>${c.trained ? `<button class="btn" data-cx-cat>Catalogue</button><a class="btn" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank">Megaboard</a>` : ""}${c.new ? `<button class="btn" data-new="concept" data-id="${esc(c.slug)}">Play ${plural(c.new, "new scene")}</button>` : ""}${c.fix ? '<button class="btn" data-cx-check>Look over</button>' : ""}<button class="btn" data-cx-ren>Rename</button><button class="btn danger" data-cx-del>Forget</button></div></div>` : ""}</div>`; };
 $("#cx-list")?.addEventListener("click", (e) => { const b = e.target.closest("[data-cx-row]"); if (b) { const s = b.closest("[data-cx]").dataset.cx; cxRowOpen = cxRowOpen === s ? "" : s; renderConcepts(); } });
 function renderConcepts() {
   const box = $("#cx-list"); if (!box) return;
-  const all = cxSorted(), q = ($("#cx-find").value || "").trim().toLowerCase(), vis = all.filter((c) => c.name.toLowerCase().includes(q));
+  const all = cxSorted(), q = ($("#cx-find").value || "").trim().toLowerCase(), of = (k) => all.filter((c) => (c.bucket || "none") === k);
+  if (cxBkOnly && !of(cxBkOnly).length) cxBkOnly = "";      // you sorted the last one: back to all
+  const vis = (cxBkOnly ? of(cxBkOnly) : all).filter((c) => c.name.toLowerCase().includes(q)), un = of("none").length;
+  $("#cx-kinds").hidden = !all.length;
+  $("#cx-kinds").innerHTML = `<div class="seg">${[["", "All", all.length], ...Object.entries(CX_BK).map(([k, [n]]) => [k, n, of(k).length]), ["none", "Not sorted", un]].map(([k, n, m]) => `<button data-k="${k}" class="${k === cxBkOnly ? "on" : ""}" aria-pressed="${k === cxBkOnly}" ${m ? "" : "disabled"}>${n} <span class="n">${m}</span></button>`).join("")}</div>${un ? `<button class="btn sm pri" data-sortall>Sort ${plural(un, "concept")}</button>` : ""}`;
   $("#cx-tools").hidden = all.length < 2;
   const fix = all.filter((c) => c.fix).length; $("#cx-check").innerHTML = `Check-up${fix ? ` <span class="n">${fix}</span>` : ""}`;
   document.querySelectorAll("#cx-order [data-o]").forEach((x) => x.classList.toggle("on", x.dataset.o === cxOrder));
@@ -6542,7 +6604,7 @@ function renderConcepts() {
       <button class="cx-yes" ${c.trained ? "data-cx-find" : "data-cx-teach"} aria-label="${c.trained ? "Open" : "Teach"} ${esc(c.name)}">${cxStrip(c)}<i>No yes frames yet</i></button>
       <div class="cx-body"><b ${c.trained ? "data-cx-find" : "data-cx-teach"}>${esc(c.name)}${cxTag(c)}</b>
         <div class="small">${cxRel(c.reliability)} <span class="faint">· ${cxYesBtn(c)} · ${c.no} no</span></div>
-        <div class="cx-meter">${cxMeter(c)}</div><div class="small">${cxNextUp(c)}</div>${cxEyes(c)}${cxStrictRow(c)}
+        <div class="cx-meter">${cxMeter(c)}</div><div class="small">${cxNextUp(c)}</div>${cxEyes(c)}${cxBk(c)}${cxStrictRow(c)}
           ${c.new ? `<button class="btn sm ghost cx-fix" data-new="concept" data-id="${esc(c.slug)}" title="Added in the last two weeks, not graded yet">Play ${plural(c.new, "new scene")}</button>` : ""}${c.fix ? `<button class="btn sm ghost cx-fix" data-cx-check>${plural(c.fix, "thing")} to look over</button>` : ""}
         <div class="cx-acts"><button class="btn sm pri" data-cx-teach>Teach</button>
           ${c.trained ? `<button class="btn sm ghost" data-cx-find title="The moments that show it">Results</button><button class="btn sm ghost" data-cx-cat title="The Catalogue, most of this first">Catalogue</button>
@@ -6551,7 +6613,7 @@ function renderConcepts() {
     : `<p class="faint small">${all.length ? "No concept by that name." : cxVr ? "No VR concepts yet. Teach one here, or name a pattern in Discover." : "No concepts yet."}</p>`;
 }
 document.addEventListener("error", (e) => {              // a yes frame whose scene has gone: the next one takes its place
-  if (e.target.tagName === "IMG" && e.target.closest(".cx-yes, .cx-strip")) e.target.remove();
+  if (e.target.tagName === "IMG" && e.target.closest(".cx-yes, .cx-strip, .cxo-p")) e.target.remove();
   if (e.target.tagName === "IMG" && e.target.closest("#fd-got")) e.target.style.visibility = "hidden";
 }, true);
 $("#cx-find")?.addEventListener("input", renderConcepts);
@@ -6596,7 +6658,7 @@ function cxpDraw() {
   cxP.rows = rows.map((c) => c.name);
   const name = (n) => { const k = q ? n.toLowerCase().indexOf(q) : -1; return k < 0 ? esc(n) : `${esc(n.slice(0, k))}<b>${esc(n.slice(k, k + q.length))}</b>${esc(n.slice(k + q.length))}`; };
   const row = (k, cls, html) => `<div class="cxp-r ${cls}" role="option" id="cxp-${k}" data-cxp="${k}" aria-selected="${k === cxP.at}">${html}</div>`;
-  let html = rows.map((c, k) => row(k, "", `<span class="cxp-n">${name(c.name)}${!q && maybe.includes(c.slug) ? '<i>fits this batch</i>' : ""}</span>${cxShort(c)}<span class="cxp-m">${c.yes} yes · ${c.no} no</span>`)).join("");
+  let html = rows.map((c, k) => row(k, "", `<span class="cxp-n">${name(c.name)}${!q && maybe.includes(c.slug) ? '<i>fits this batch</i>' : c.bucket ? `<i>${CX_BK[c.bucket][0]}</i>` : ""}</span>${cxShort(c)}<span class="cxp-m">${c.yes} yes · ${c.no} no</span>`)).join("");
   if (s && i.id !== "rcp-add" && !cxNamed(i.value, i.id)) { html += row(rows.length, "new", `<span class="cxp-n">New concept: “${esc(i.value.trim())}”</span>`); cxP.rows.push(i.value.trim()); }
   if (!html) return cxpClose();
   cxP.at = Math.min(cxP.at, cxP.rows.length - 1);

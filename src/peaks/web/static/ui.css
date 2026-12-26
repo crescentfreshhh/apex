@@ -1145,6 +1145,13 @@ body.picks-off .pick-chip, body.picks-off .pick-mk { display: none !important; }
 .cx-ren-f:not([hidden]) { display: flex; flex-direction: column; min-height: 0; } .cx-ren-f p { margin: 0 0 10px; } .cx-ren-g { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(46%, 200px), 1fr)); gap: 8px; grid-auto-rows: max-content; align-content: start; overflow-y: auto; overscroll-behavior: contain; min-height: 0; padding: 2px; } .cx-ren-g .cx-cell { aspect-ratio: 16 / 9; }
 @media (min-width: 3000px) { #cx-ren { width: 1900px; font-size: 18px; } #cx-ren input { font-size: 22px; height: 54px; } .cx-ren-g { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); } #cx-ren .btn { font-size: 17px; height: 44px; } }
 .cx-tools { gap: 12px; margin: 16px 0 0; flex-wrap: wrap; align-items: center; } #cx-find { width: 260px; } #cx-order span { cursor: pointer; }
+.cx-kinds .btn { margin: 0; } .seg.cx-bk > button, .cx-kinds .seg > button { padding: 5px 11px; border: 0; border-radius: 99px; background: none; color: var(--dim); font: inherit; font-size: 13px; cursor: pointer; } .seg.cx-bk > button:hover, .cx-kinds .seg > button:hover:not(:disabled) { color: var(--fg); }
+.seg.cx-bk > button.on, .cx-kinds .seg > button.on { background: var(--fg); color: #0b0b0e; } .cx-kinds .seg > button:disabled { opacity: .4; cursor: default; } .cx-kinds .n { opacity: .7; font-variant-numeric: tabular-nums; }
+.seg.cx-bk { align-self: flex-start; margin: 4px 0; } .cx-kinds { gap: 12px; margin-top: 12px; flex-wrap: wrap; align-items: center; } .cx-kinds[hidden] { display: none; }
+#cxo { width: min(820px, calc(100vw - 32px)); height: min(860px, calc(100dvh - 32px)); box-sizing: border-box; overflow: hidden; } #cxo[open] { display: flex; flex-direction: column; } #cxo p { margin: 6px 0; }
+.cxo-l { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; } .cxo-r { display: grid; grid-template-columns: 206px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 6px 8px; border-top: 1px solid var(--line); border-radius: 10px; } .cxo-r.on { background: rgba(255, 255, 255, .08); } .cxo-r > b { overflow-wrap: anywhere; }
+.cxo-p { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; border-radius: 8px; overflow: hidden; background: var(--panel); min-height: 57px; } .cxo-p img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+@media (max-width: 800px) { #cxo { width: calc(100vw - 12px); height: calc(100dvh - 12px); } .cxo-r { grid-template-columns: 96px minmax(0, 1fr); gap: 4px 12px; } .cxo-p { grid-template-columns: 1fr; grid-row: span 2; } .cxo-p img:nth-child(2) { display: none; } .cxo-r .cx-bk { margin: 0; display: flex; } .cx-bk > button { flex: 1; } .seg.cx-bk > button { min-height: 40px; } .cx-row-m .cx-bk { width: 100%; box-sizing: border-box; } .cx-kinds .seg > button { min-height: 40px; } }
 .cx-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 16px; margin: 14px 0 4px; }
 .cx-card { border: 1px solid var(--line); border-radius: 14px; background: var(--panel2); overflow: hidden; display: flex; flex-direction: column; }
 .cx-yes { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 0; border: 0; background: #000; cursor: pointer; aspect-ratio: 16/9; overflow: hidden; color: var(--dim); font: inherit; }
@@ -2055,8 +2062,13 @@ body.kiosk #range.active { height: 100vh; border-radius: 0; }
 
 /* your concepts under the player: a strip each, for the few this scene shows most */
 .cxl { display: none; }
-body.cxl-on { --cxl: 94px; }                              /* its room is kept, so the player doesn't change size between scenes */
-body.cxl-on .cxl { display: block; position: relative; height: 90px; padding-top: 8px; font-size: 12px; color: var(--dim); }
+body.cxl-on { --cxl: 94px; } body.cxl-on.cxl-bk { --cxl: 122px; }                              /* its room is kept, so the player doesn't change size between scenes */
+body.cxl-on .cxl { display: block; position: relative; height: 90px; padding-top: 8px; font-size: 12px; color: var(--dim); } body.cxl-on.cxl-bk .cxl { height: 118px; }
+.cxl-rows { position: relative; }
+/* looks and outfits: about the scene as a whole, so they come first and stand out */
+.cxl-bs { display: flex; gap: 6px; height: 22px; margin-bottom: 6px; overflow-x: auto; scrollbar-width: none; } .cxl-bs::-webkit-scrollbar { display: none; }
+.cxl-b { flex: none; max-width: 260px; height: 22px; padding: 0 10px; border: 1px solid var(--accent); border-radius: 99px; background: rgba(var(--accent-rgb), .14); color: var(--fg); font: inherit; font-weight: 600; line-height: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; } .cxl-b i { font-style: normal; color: var(--leg); }
+.cxl-b.much { background: var(--accent); color: var(--accent-ink); } .cxl-b.much i { color: inherit; } .cxl-b:hover { border-color: #fff; } .cxl-b:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
 @media (min-width: 1401px) {                              /* right under the player, however tall the rails beside it are */
   #review.hl .hl-stage { grid-template-rows: auto 1fr; } #review.hl .hl-stage .cxl { grid-column: 3; grid-row: 2; }
   #hl-left { grid-column: 1; grid-row: 1 / span 2; } #review.hl .hl-grip[data-side="l"] { grid-column: 2; grid-row: 1 / span 2; }
@@ -2069,13 +2081,13 @@ body.cxl-on .cxl { display: block; position: relative; height: 90px; padding-top
 .cxl-t { position: relative; height: 10px; border-radius: 5px; background: rgba(255, 255, 255, .06); overflow: hidden; cursor: pointer; }
 .cxl-t i { position: absolute; top: 0; bottom: 0; min-width: 3px; border-radius: 3px; background: var(--accent); }
 .cxl-t i:hover { box-shadow: inset 0 0 0 1px #fff; }
-.cxl-ph { position: absolute; top: 8px; bottom: 2px; left: 140px; right: 0; pointer-events: none; }
+.cxl-ph { position: absolute; top: 0; bottom: 0; left: 140px; right: 0; pointer-events: none; }
 .cxl-ph i { position: absolute; top: 0; bottom: 0; width: 1px; background: #fff; opacity: .8; }
 .cxl-none { padding-left: 140px; line-height: 16px; color: var(--faint); }
 .cxl.over { position: absolute !important; left: 16px; right: 16px; bottom: 66px; z-index: 4; padding: 8px 12px 8px 0; height: auto !important; border-radius: 10px; background: rgba(10, 10, 14, .82); opacity: 0; pointer-events: none; transition: opacity .15s; }
 .cxl.over:empty, .cxl.over:has(.cxl-none) { display: none !important; }
 .rv-scrub:hover ~ .cxl.over, .cxl.over:hover { opacity: 1; pointer-events: auto; }
-.cxl.over .cxl-ph { right: 12px; bottom: 8px; }
+.cxl.over .cxl-bs { padding-left: 12px; }
 .cxl-toggle, .cxm-open { white-space: nowrap; } .cxl-toggle:not(.on) { opacity: .6; } #viewer .cxl-toggle, #viewer .cxm-open { font-size: 14px; }
 /* teaching a concept from the player */
 .cxm { position: absolute; right: 16px; bottom: 76px; z-index: 6; width: min(420px, calc(100% - 32px)); max-height: calc(100% - 92px); overflow-y: auto; padding: 14px; border-radius: 14px; border: 1px solid var(--line2); background: rgba(14, 14, 18, .96); box-shadow: 0 18px 50px rgba(0, 0, 0, .6); font-size: 14px; color: var(--fg); text-align: left; cursor: default; }
@@ -2098,7 +2110,9 @@ body.cxl-on .cxl { display: block; position: relative; height: 90px; padding-top
   #review .cxm, #viewer .cxm { position: fixed; left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); width: auto; max-height: calc(100dvh - 80px); z-index: 60; }
 }
 @media (min-width: 3000px) {
-  body.cxl-on { --cxl: 134px; } body.cxl-on .cxl { height: 130px; font-size: 17px; }
+  body.cxl-on { --cxl: 134px; } body.cxl-on .cxl { height: 130px; font-size: 17px; } body.cxl-on.cxl-bk { --cxl: 174px; } body.cxl-on.cxl-bk .cxl { height: 170px; }
+  .cxl-bs, .cxl-b { height: 32px; } .cxl-bs { gap: 8px; margin-bottom: 8px; } .cxl-b { padding: 0 14px; max-width: 420px; } .cx-bk button, .cx-kinds .seg button { font-size: 16px; padding: 7px 14px; }
+  #cxo { width: 1400px; height: min(1600px, calc(100dvh - 64px)); font-size: 18px; } #cxo h2 { font-size: 32px; } #cxo .small { font-size: 17px; } .cxo-r { grid-template-columns: 330px minmax(0, 1fr) auto; font-size: 21px; } #cxo .btn { font-size: 17px; height: 42px; }
   .cxl-r { grid-template-columns: 220px minmax(0, 1fr); gap: 14px; height: 24px; } .cxl-t { height: 15px; border-radius: 8px; } .cxl-ph { left: 234px; } .cxl-none { padding-left: 234px; line-height: 24px; }
   .cxm { width: 640px; padding: 20px; font-size: 18px; } .cxm-cap { font-size: 16px; } .cxm .btn, .cxm input { font-size: 17px; height: 42px; } .cxm-ans .btn { height: 54px; } .cxm-pic button { width: 56px; height: 72px; }
 }
@@ -2133,12 +2147,12 @@ body.cxl-on .cxl { display: block; position: relative; height: 90px; padding-top
 .rv.wide .rv-settle { margin: 0; } #rv-s-settle:not(:has(> .rv-settle:not([hidden]))), #rv-s-crit:has(> .crit:empty) { display: none; }
 .rv.wide .rv-crit { margin: 0; justify-content: flex-start; } .rv.wide .crit-h { flex: 1 1 100%; margin-bottom: 2px; font-size: 14px; font-weight: 600; color: var(--fg); }
 #rv-s-cx h3 small { font-weight: 400; font-size: 12px; color: var(--dim); margin-left: 6px; } #rv-s-cx i { font-style: normal; } #rv-s-cx h3 i, #rv-s-cx .cxl-n i { color: var(--leg); }
-#rv-s-cx .cxl { display: block; position: relative; height: auto; min-height: 72px; padding: 0; font-size: 13px; color: var(--dim); }
-#rv-s-cx .cxl-r { height: 24px; grid-template-columns: 40% minmax(0, 1fr); } #rv-s-cx .cxl-n { text-align: left; color: var(--fg); } #rv-s-cx .cxl-ph { top: 4px; bottom: 4px; left: calc(40% + 10px); } #rv-s-cx .cxl-none { padding: 0; line-height: 1.5; color: var(--dim); }
+#rv-s-cx .cxl { display: block; position: relative; height: auto !important; min-height: 72px; padding: 0; font-size: 13px; color: var(--dim); }
+#rv-s-cx .cxl-r { height: 24px; grid-template-columns: 40% minmax(0, 1fr); } #rv-s-cx .cxl-n { text-align: left; color: var(--fg); } #rv-s-cx .cxl-bs { flex-wrap: wrap; height: auto; margin-bottom: 10px; overflow: visible; } #rv-s-cx .cxl-b { height: 28px; max-width: 100%; padding: 0 12px; font-size: 14px; } #rv-s-cx .cxl-ph { top: 4px; bottom: 4px; left: calc(40% + 10px); } #rv-s-cx .cxl-none { padding: 0; line-height: 1.5; color: var(--dim); }
 .rv-tools { align-self: end; min-width: 0; } .rv-tools .head { margin: 0; min-height: 48px; gap: 6px; justify-content: flex-end; flex-wrap: nowrap; } .rv-tools .head .grow, .rv-tools .cxl-toggle { display: none; } .rv-tools .rv-vol { margin-right: auto; } .rv-tools .rv-vol { min-width: 0; flex: 0 1 auto; gap: 4px; } .rv-tools .rv-vol input { width: 60px; min-width: 0; } .rv-tools .btn { padding: 0 10px; } .rv-tools .chip-live { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .rv-tools .btn { white-space: nowrap; } .rv-tools #rv-exit { font-size: 0; gap: 0; } .rv-tools #rv-exit::before { content: "✕"; font-size: 13px; } .rv-tools .btn kbd { display: none; }
 @media (min-width: 3000px) {
   .rv-bar { height: 62px; } .rv-bar .rv-grades .n { font-size: 20px; } .rv-bar .rv-grades .k, .rv-bar .rv-grades .d { font-size: 15px; } .rv-bar #rv-file, .rv-bar .rv-nav-b b { font-size: 17px; }
-  .rv-id h1 { font-size: 26px; } .rv-id #rv-sub, #rv-list, .rv.wide .facts, #rv-s-cx .cxl, .rv.wide .rv-side .small, .rv.wide .cat-whorec, .rv.wide .pb, .rv.wide .qi, .rv.wide .crit-c, .rv.wide .crit-b { font-size: 16px; } .rv.wide .rv-side h3 { font-size: 18px; } #rv-s-cx .cxl-r { height: 30px; } #rv-lists button { font-size: 16px; }
+  .rv-id h1 { font-size: 26px; } .rv-id #rv-sub, #rv-list, .rv.wide .facts, #rv-s-cx .cxl, .rv.wide .rv-side .small, .rv.wide .cat-whorec, .rv.wide .pb, .rv.wide .qi, .rv.wide .crit-c, .rv.wide .crit-b { font-size: 16px; } .rv.wide .rv-side h3 { font-size: 18px; } #rv-s-cx .cxl-r { height: 30px; } #rv-s-cx .cxl-b { height: 36px; font-size: 18px; } #rv-lists button { font-size: 16px; }
 }
 
 /* ⋯ on a picture: find more like it */
