@@ -226,3 +226,40 @@ def test_over_http(two, monkeypatch):
         assert c.get("/api/concepts/nothing/closer").status_code == 404
         assert c.post(f"/api/concepts/{s.d0}/closer", json={"on": False}).json()["state"] == "off"
         assert "aside" not in c.get("/api/search/text", params={"q": "D0", "concept": s.d0, "top_k": 500}).json()["found"]
+
+
+def test_starts_by_itself_when_nothing_else_runs(monkeypatch):
+    from peaks.web import app as A
+
+    class Jobs:
+        busy, stopped, started = set(), False, []
+        running = lambda self, k: k in self.busy or None  # noqa: E731
+        stopped_by_you = lambda self, k: self.stopped  # noqa: E731
+        paused_snapshot = lambda self: {}  # noqa: E731
+        pause_pop = lambda self, k: None  # noqa: E731
+
+        def start(self, kind, fn, blockers=()):
+            assert {"embed", "ingest", "secondlook", "faces"} <= set(blockers) and kind not in blockers
+            self.started.append(kind)
+            return kind
+
+    class S:
+        due, _cl_error, run_closer = True, None, None
+        index_loaded = lambda self: True  # noqa: E731
+        closer_due = lambda self: self.due  # noqa: E731
+    j, s, now = Jobs(), S(), [1e9]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    monkeypatch.setattr(A, "_closer_next", {"at": 0.0})
+    for busy in ("embed", "faces", "zoom", "ingest"):                          # library work and the rest of the lane first
+        j.busy = {busy}
+        assert A._start_closer(s, j) is None
+    j.busy, j.stopped = set(), True
+    assert A._start_closer(s, j) is None
+    j.stopped = False
+    assert A._start_closer(s, j) == "closer" and A._start_closer(s, j) is None  # not again for ten minutes
+    now[0] += 601
+    s.due = False
+    assert A._start_closer(s, j) is None
+    s.due, s._cl_error = True, "no"
+    now[0] += 601
+    assert A._start_closer(s, j) == "closer" and A._closer_next["at"] == now[0] + 3600
