@@ -8601,7 +8601,7 @@ function showDeleteDialog({ title, summary, note, items, total, goLabel, capable
   $("#del-title").textContent = title;
   $("#del-note").textContent = note || "";
   $("#del-list").innerHTML = items.map((r) => `<div class="hist-row"><span class="hist-what" title="${esc(r.path || "")}">${esc(r.title || r.path)}</span>
-    <span class="dim">${r.size ? fmtBytes(r.size) : ""}</span></div>${(r.more || []).map((p) => `<div class="hist-row"><span class="hist-what dim" title="${esc(p)}">+ ${esc(p)}</span></div>`).join("")}`).join("") +
+    <span class="dim">${r.size ? fmtBytes(r.size) : ""}</span></div>${(r.more || []).map((p) => `<div class="hist-row"><span class="hist-what dim del-more" title="${esc(p)}">+ ${esc(p)}</span></div>`).join("")}`).join("") +
     (total > items.length ? `<div class="dim">…and ${total - items.length} more</div>` : "");
   const ack = $("#del-ack"), go = $("#btn-del-go"), cancel = $("#btn-del-cancel");
   ack.checked = true; cancel.disabled = false;
