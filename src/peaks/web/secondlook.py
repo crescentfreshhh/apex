@@ -40,7 +40,8 @@ WIN, SURE = 0.03, 0.05     # what it takes: this much more often right, this unl
 KEPT, REMOVED = 0.95, 0.25             # …this many of the right finds still there, this many of the wrong ones gone,
 FINE, HARM = 0.85, 0.03                # …and no concept that's fine today clearly worse
 HELPS = 0.02               # a concept uses it when it's this much better while learning
-LOSE = 0.03                # of the right finds, the share the cut may cost while learning
+LOSE = 0.01                # of the right finds, the share the cut may cost while learning
+SQUARES, TURNS, HOLD = 3, 8, 0.3       # a frame goes by this many squares; how it learns which
 FINDS = 500                # a concept's best finds, for the estimate
 
 
@@ -51,8 +52,26 @@ def balanced(right: np.ndarray, y: np.ndarray) -> float:
 
 
 def look_for(maps: list, y: np.ndarray):
-    """Learn which squares give a concept away → fn(maps) = how sure, frame by frame."""
-    raise NotImplementedError
+    """Learn which squares give a concept away → fn(maps) = how sure, frame by frame.
+
+    A frame goes by its few squares that look most like it. Which those are depends on what's
+    been learned, and the other way round: so it starts from the whole frame, and takes turns."""
+    from sklearn.linear_model import LogisticRegression
+
+    def few(ms, w):
+        out = np.empty((len(ms), len(w)), np.float32)
+        for i, m in enumerate(ms):
+            n = min(SQUARES, len(m))
+            out[i] = m[np.argpartition(m @ w, -n)[-n:]].mean(axis=0)
+        return out
+
+    def fit(X):
+        c = LogisticRegression(C=HOLD, class_weight="balanced", max_iter=2000).fit(X * 3, y)
+        return (c.coef_[0] * 3).astype(np.float32), float(c.intercept_[0])
+    w, b = fit(np.stack([m.mean(axis=0) for m in maps]) * 3)
+    for _ in range(TURNS):
+        w, b = fit(few(maps, w))
+    return lambda ms: few(ms, w) @ w + b
 
 
 def today(Xs, Xd, y, groups, eyes: str | None = None):
@@ -242,7 +261,9 @@ class SecondLookMixin:
         n = len(frames)
         for i in rng.permutation(len(pool))[:RANDOM]:
             k, a, b = pool[i]
-            frames.append([k, round(float(idx.times[rng.integers(a, b)]), 2), str(idx.key_meta[k]["scene_id"])])
+            t = round(float(idx.times[rng.integers(a, b)]), 2)
+            if (k, t) not in at:                       # never one you marked
+                frames.append([k, t, str(idx.key_meta[k]["scene_id"])])
         return {"frames": frames, "marked": n, "concepts": cx, "paths": {s: paths[s] for s in {f[2] for f in frames}}, "model": self._model_name(), "clip": self._cx_clip_name()}
 
     def _sl_run(self, job) -> dict:
