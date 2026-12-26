@@ -5,6 +5,23 @@ so tests can assert the exact sequence of writes Peaks makes."""
 from types import SimpleNamespace
 
 
+def on_disk(stash, root):
+    """The stand-in's scenes as real (empty, sparse) files under `root`, at the sizes it says."""
+    def make(path, size):
+        p = root / str(path).lstrip("/")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "wb") as fh:
+            fh.truncate(int(size or 0))
+        return str(p)
+    for sid, v in stash.s.items():
+        if v.get("files"):
+            for f in v["files"]:
+                f["path"] = make(f["path"], f["size"])
+        else:
+            v["path"] = make(v.get("path") or f"/data/{sid}.mp4", v.get("size"))
+    return stash
+
+
 class FakeStash:
     def __init__(self, scenes: dict, tags: dict | None = None):
         self.s = scenes              # sid -> {rating100, o_counter, tag_ids, organized, ...}

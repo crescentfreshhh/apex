@@ -197,3 +197,75 @@ def test_restore_with_grades_uses_the_grade_file_from_the_snapshots_time_and_dro
     svc.backup_restore(None, snap, confirm=True, grades=True)
     assert applied == ["grades-backup-20260101.json"]          # never the newer one
     assert "_vd_mem" not in svc.__dict__                        # the next save can't write the old state back
+
+
+def test_a_damaged_snapshot_changes_nothing(env):
+    svc, conf, data = env
+    snap = svc.run_backup()["name"]
+    (conf / "labels.json").write_text('{"labels": ["today"]}')
+    d = _snap_dir(svc, snap)
+    f = d / "models" / "tier_model.pkl"                                   # comes after the labels in the restore
+    f.unlink()
+    f.write_bytes(b"rot")
+    with pytest.raises(RuntimeError, match="nothing was changed"):
+        svc.backup_restore(None, snap, confirm=True)
+    assert (conf / "labels.json").read_text() == '{"labels": ["today"]}'
+
+
+def test_a_restore_that_stops_halfway_still_reloads(env, monkeypatch):
+    svc, conf, data = env
+    snap = svc.run_backup()["name"]
+    svc._hidden_set = {"9"}
+
+    def full(self, d, man, sources):
+        raise OSError("no space left")
+    monkeypatch.setattr(Service, "_put_back", full)
+    with pytest.raises(OSError):
+        svc.backup_restore(None, snap, confirm=True)
+    assert "_hidden_set" not in svc.__dict__
+
+
+def test_a_small_backup_restores_without_the_embeddings(env):
+    svc, conf, data = env
+    snap = svc.run_backup()["name"]
+    new = svc.import_small_backup(svc.export_small_backup(snap).read_bytes())["name"]
+    (conf / "labels.json").write_text("{}")
+    svc.backup_restore(None, new, confirm=True)
+    assert (conf / "labels.json").read_text() == '{"labels": [1, 2, 3]}'
+
+
+def test_a_restore_runs_alone():
+    import threading
+
+    from peaks.web.jobs import Busy, JobManager
+
+    jobs, go = JobManager(), threading.Event()
+    a = jobs.start("seed-pull", lambda j: go.wait(5) and None)
+    b = jobs.start("zoom", lambda j: go.wait(5) and None)
+    with pytest.raises(Busy, match="seed-pull"):
+        jobs.start("restore", lambda j: None, alone_but=("zoom",))
+    go.set()
+    t0 = time.time()
+    while (a.status == "running" or b.status == "running") and time.time() - t0 < 5:
+        time.sleep(0.01)
+    hold = threading.Event()
+    r = jobs.start("restore", lambda j: hold.wait(5) and None, alone_but=("zoom",))
+    with pytest.raises(Busy, match="restore"):
+        jobs.start("picture", lambda j: None)
+    hold.set()
+    t0 = time.time()
+    while r.status == "running" and time.time() - t0 < 5:
+        time.sleep(0.01)
+
+
+def test_an_emptied_stash_never_pushes_out_the_last_good_grades(tmp_path):
+    from peaks.ledger import list_backups, write_backup
+
+    rows = lambda n: [{"scene_id": str(i), "fingerprint": f"f{i}", "rating100": 100, "o_counter": 17} for i in range(n)]  # noqa: E731
+    for d in range(1, 21):
+        write_backup(tmp_path, rows(100 if d <= 5 else 1), stamp=f"202501{d:02d}", keep=14)
+    left = list_backups(tmp_path)
+    assert max(b["count"] for b in left) == 100 and len(left) == 15
+    for d in range(1, 16):                                                # back to normal: the usual fourteen
+        write_backup(tmp_path, rows(110), stamp=f"202502{d:02d}", keep=14)
+    assert len(list_backups(tmp_path)) == 14

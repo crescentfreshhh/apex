@@ -352,9 +352,47 @@ class BackupMixin:
         d = self._snapshot_dir(name)
         man = json.loads((d / "manifest.json").read_text())
         log = job.log if job else (lambda *_: None)
+        log("checking the snapshot…")                   # all of it, before anything is replaced
+        bad = self._damaged_files(d, man, job)
+        if bad:
+            raise RuntimeError(f"the snapshot is damaged ({len(bad)} file{'s' if len(bad) != 1 else ''}, e.g. {bad[0]}) — nothing was changed")
         log("safety snapshot of the current state first…")
         safety = self.run_backup(job=None, label="before restore", prune=False)["name"]
         sources = self._part_sources()
+        try:
+            restored = self._put_back(d, man, sources)
+        finally:                                        # also when it stopped halfway: what's in memory is outdated either way
+            self._reload_after_restore()
+        log(f"restored {restored:,} files from {name}")
+        out = {"restored": restored, "safety": safety, "name": name}
+        if grades:
+            g = self._grade_file_for(man.get("created"))
+            if g:
+                log(f"re-applying grades from {g['name']} (the grade backup from that snapshot's time)")
+                out["grades"] = self.backup_restore_apply(job, g["name"], confirm=True)
+            else:
+                log("no grade backup from before that snapshot — grades in Stash left as they are")
+        return out
+
+    @staticmethod
+    def _damaged_files(d: Path, man: dict, job=None) -> list[str]:
+        """The snapshot's files that are missing or not what was saved."""
+        bad, sums = [], man.get("sha256") or {}
+        if not (d / "embeddings").is_dir():                # a small backup: made without them
+            sums = {k: v for k, v in sums.items() if not k.startswith("embeddings/")}
+        for i, (rel, want) in enumerate(sums.items()):
+            if job is not None and job.cancelled:
+                raise InterruptedError("stopped")
+            if job is not None and i % 100 == 0:
+                job.progress = {"stage": "checking", "done": i, "total": len(sums)}
+            try:
+                if _sha(d / rel) != want:
+                    bad.append(rel)
+            except OSError:
+                bad.append(rel)
+        return bad
+
+    def _put_back(self, d: Path, man: dict, sources: dict) -> int:
         self.store().close()                            # the WAL folds into the file; nothing stale is replayed later
         restored = 0
         for part in PARTS:
@@ -388,17 +426,7 @@ class BackupMixin:
             if part in ("models", "collections"):
                 for rel in have:
                     (base / rel).unlink(missing_ok=True)
-        log(f"restored {restored:,} files from {name}")
-        self._reload_after_restore()
-        out = {"restored": restored, "safety": safety, "name": name}
-        if grades:
-            g = self._grade_file_for(man.get("created"))
-            if g:
-                log(f"re-applying grades from {g['name']} (the grade backup from that snapshot's time)")
-                out["grades"] = self.backup_restore_apply(job, g["name"], confirm=True)
-            else:
-                log("no grade backup from before that snapshot — grades in Stash left as they are")
-        return out
+        return restored
 
     def _reload_after_restore(self) -> None:
         """Forget everything read from disk so the restored files take effect."""
@@ -421,7 +449,7 @@ class BackupMixin:
         for attr in ("_tier_state", "_tier_preds", "_cat_cache", "_who_cache", "_perf_dir_cache",
                      "_perf_by_id", "_exposure", "_scale_cache", "_vis_feat_cache",
                      # in-memory copies of state files: else the next save writes the old state back
-                     "_vd_mem", "_vd_touched", "_action_log", "_dq_mem", "_orph_mem", "_watch_mem",
+                     "_hidden_set", "_vd_mem", "_vd_touched", "_action_log", "_dq_mem", "_orph_mem", "_watch_mem",
                      "_motion_span_memo", "_motion_bank_cache",
                      "_zoom_model_cache", "_hear_keys_cache", "_sound_vec_memo", "_motion_vec_memo"):
             self.__dict__.pop(attr, None)

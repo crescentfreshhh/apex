@@ -600,3 +600,52 @@ def test_the_range_says_how_long_a_step_has_left(env):
     assert (e["state"], e["done"], e["total"], e["eta"]) == ("running", 40, 100, 720)
     assert st["other"] == ["hear"] and "eta" not in st["stations"]["ingest"]           # work without a step still counts
     assert "Secret" not in repr(st)
+
+
+# --- a new release under an old name ----------------------------------------------------
+
+def test_the_purge_wants_the_size_to_match_too(env):
+    t = [{**_t("a", "1"), "completion_on": 50}]
+    files, done = {"a": [{"name": "A/a.mp4", "size": 900}]}, {"1": {"A/a.mp4"}}
+    plan = lambda **kw: sj.purge_plan(t, files, done, BASE, ("1",), "", **kw)[0]  # noqa: E731
+    assert plan(sizes={"1": {"A/a.mp4": 900}}, sizes_since=10)["delete"]
+    d = plan(sizes={"1": {"A/a.mp4": 500}}, sizes_since=10)
+    assert not d["delete"] and "different version" in d["why"]
+    d = plan(sizes={}, sizes_since=10)                                   # finished since sizes are kept, yet has none
+    assert not d["delete"] and "can't be confirmed" in d["why"]
+    assert plan(sizes={}, sizes_since=100)["delete"]                      # older than that: as before
+
+
+def test_a_new_release_under_an_old_name_comes_home_before_its_torrent_goes(env):
+    svc, box, lib = env["svc"], env["box"], env["lib"]
+    q = _purge_env(env)
+    svc._settings()["seedjobs"]["purge_dry_until"] = time.time() - 1
+    (env["state"] / "1.done").write_text("")
+    svc.run_seed_pull()
+    home = lib / "norating" / "Show A" / "a.mp4"
+    assert home.stat().st_size == 1000
+    (box / "1" / "Show A" / "a.mp4").write_bytes(b"y" * 2500)             # the re-release
+    q._f["h1"] = [{"name": "Show A/a.mp4", "size": 2500}]
+    assert svc.run_seed_pull()["pulled"] == 0 and home.stat().st_size == 1000        # yours is still there: never overwritten
+    svc.run_seed_pull()
+    assert sum("same name" in a["text"] for a in svc._sj_load()["alerts"]) == 1      # said once
+    svc.run_seed_purge(client=q)
+    assert q.deleted == []
+    home.unlink()                                                        # graded and moved since
+    assert svc.run_seed_pull()["pulled"] == 1 and home.stat().st_size == 2500
+    svc.run_seed_purge(client=q)
+    assert q.deleted == [(["h1"], True)]
+
+
+def test_a_failed_delete_is_said_and_waits_for_tomorrow(env):
+    from peaks.seedbox import QbtError
+
+    svc, q = env["svc"], _purge_env(env)
+    svc._settings()["seedjobs"]["purge_dry_until"] = time.time() - 1
+
+    def no(*a, **k):
+        raise QbtError("HTTP 500")
+    q.delete_torrents = no
+    with pytest.raises(RuntimeError):
+        svc.run_seed_purge(client=q)
+    assert any("couldn't delete" in a["text"] for a in svc._sj_load()["alerts"]) and svc._sj_load()["last"]["purge"] > time.time() - 60

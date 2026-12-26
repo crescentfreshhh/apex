@@ -26,7 +26,8 @@ def main(argv):
             return 3
         for d, _, files in os.walk(root):
             for f in files:
-                print(os.path.relpath(os.path.join(d, f), root))
+                p = os.path.join(d, f)
+                print((f"{os.path.getsize(p)};" if "sp" in argv else "") + os.path.relpath(p, root))
         return 0
     if cmd == "copyto":
         src, dst = local(argv[1]), argv[2]

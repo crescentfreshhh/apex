@@ -599,6 +599,22 @@ class LibraryMixin:
                 "files": sum(len(p["delete"]) for p in plans),
                 "bytes": sum(p["size"] * len(p["delete"]) for p in plans)}
 
+    @staticmethod
+    def _not_on_disk(path, size=None) -> str | None:
+        """Why the file to keep can't be relied on (None: it's there, all of it). Asked
+        right before its copies are deleted: Stash can list a file that's gone."""
+        if not path:
+            return "Stash doesn't say where the file to keep is"
+        try:
+            on_disk = Path(path).stat().st_size if Path(path).is_file() else None
+        except OSError as exc:
+            return f"couldn't check the file to keep, {path} ({exc})"
+        if on_disk is None:
+            return f"the file to keep, {path}, isn't on disk where Peaks can see it"
+        if size and int(size) != on_disk:
+            return f"the file to keep, {path}, isn't the size Stash says"
+        return None
+
     def remove_file_copies(self, apply: bool = False, log=None) -> dict:
         """Find (and with `apply`, delete) the extra identical files."""
         import os
@@ -613,6 +629,9 @@ class LibraryMixin:
             root = Path(self._cleanup_root()).resolve()
             for p in found["plans"]:
                 try:
+                    why_not = self._not_on_disk(p["keep"]["path"], p["size"])
+                    if why_not:
+                        raise RuntimeError(f"nothing deleted: {why_not}. Run Clean in Stash, then try again")
                     if not p["keep"]["primary"]:           # never leave the scene pointing at a deleted file
                         client.set_primary_file(p["scene_id"], p["keep"]["id"])
                     if via_stash:
@@ -779,11 +798,18 @@ class LibraryMixin:
         if scene_ids is not None:
             want = {str(s) for s in scene_ids}
             rows = [r for r in rows if r["scene_id"] in want]
-        return {"count": len(rows), "bytes": sum(int(r.get("size") or 0) for r in rows),
+        return {"count": len(rows), "bytes": sum(self._all_bytes(r) for r in rows),
+                "files": sum(1 + len(r.get("more_files") or []) for r in rows),
                 "ids": [r["scene_id"] for r in rows],       # exactly what a confirm deletes
                 "capable": bool(self.capabilities()["ops"].get("scenesDestroy")),
-                "items": [{k: r.get(k) for k in ("scene_id", "title", "path", "size")}
-                          for r in rows[:300]]}
+                "items": [{**{k: r.get(k) for k in ("scene_id", "title", "path")}, "size": self._all_bytes(r),
+                           "more": [f["path"] for f in r.get("more_files") or []]}
+                          for r in sorted(rows, key=lambda r: not r.get("more_files"))[:300]]}   # several files: listed first
+
+    @staticmethod
+    def _all_bytes(r: dict) -> int:
+        """What deleting this scene removes: every file attached to it."""
+        return int(r.get("size") or 0) + sum(int(f.get("size") or 0) for f in r.get("more_files") or [])
 
     def _drop_local(self, rows: list[dict]) -> None:
         """Forget deleted scenes everywhere in Peaks: embedding cache (every
@@ -888,15 +914,16 @@ class LibraryMixin:
                 continue
             for r in ok_rows:
                 if delete_file:
-                    freed += int(r.get("size") or 0)
+                    freed += self._all_bytes(r)
                 deleted.append(r["scene_id"])
-                self._log_scene("delete", r, reason=reason, size=r.get("size"), file_deleted=bool(delete_file),
+                self._log_scene("delete", r, reason=reason, size=self._all_bytes(r), file_deleted=bool(delete_file),
+                                **({"more_files": [f["path"] for f in r["more_files"]]} if r.get("more_files") else {}),
                                 before={"rating100": r["rating100"], "o_counter": r["o_counter"],
                                         "tier": r["tier"]},
                                 detail=(f"file deleted ({reason})" if delete_file
                                         else f"removed from Stash, file kept ({reason})"))
                 if job is not None:
-                    job.log(("deleted " if delete_file else "removed from Stash (file kept) ") + str(r["path"]))
+                    job.log(("deleted " if delete_file else "removed from Stash (file kept) ") + ", ".join([str(r["path"]), *(f["path"] for f in r.get("more_files") or [])]))
             self._drop_local(ok_rows)
             if job is not None:
                 job.progress = {"done": min(i + CHUNK, len(ids)), "total": len(ids)}
@@ -1025,7 +1052,7 @@ class LibraryMixin:
         """One duplicate group as the page shows it: the copies (each with a
         stream to watch it), the recommended copy and why, what deleting the
         others frees, and each copy's picture."""
-        size = {r["scene_id"]: int(r.get("size") or 0) for r in rows}
+        size = {r["scene_id"]: self._all_bytes(r) for r in rows}
         best = self.dupe_best_grade(rows)
         rejected = [r["scene_id"] for r in rows if r.get("tier") == "rejected"]
         action = "keep"
@@ -1185,6 +1212,9 @@ class LibraryMixin:
         if keep_id not in fresh:
             raise LookupError(f"the copy to keep (scene {keep_id}) is no longer in Stash")
         rows = {s: self._cat_row(s, m) for s, m in fresh.items()}
+        why_not = self._not_on_disk(fresh[keep_id].get("path"), fresh[keep_id].get("size")) if delete_file else None
+        if why_not:
+            raise RuntimeError(f"nothing deleted: {why_not}")
         best, best_from = self.dupe_best_tier(list(rows.values()))
         order = ["merveilleuse", "exceptionnelle", "legendaire"]
         kept_tier = tier_of(fresh[keep_id].get("rating100"), fresh[keep_id].get("o_counter"),

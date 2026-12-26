@@ -199,12 +199,18 @@ class JobManager:
             return self._running_locked(kind)
 
     def start(self, kind: str, target: Callable[[Job], dict | None], args: dict | None = None,
-              blockers: tuple[str, ...] = ()) -> Job:
+              blockers: tuple[str, ...] = (), alone_but: tuple[str, ...] | None = None) -> Job:
         """Start `target(job)` in a thread. Raises if a job of `kind` is live — or,
-        atomically with that check, if any of `blockers` is (Busy, naming it)."""
+        atomically with that check, if any of `blockers` is (Busy, naming it). With
+        `alone_but`, any live job but those kinds blocks it. Nothing starts during a restore."""
         with self._lock:
             if self._running_locked(kind) is not None:
                 raise RuntimeError(f"a '{kind}' job is already running")
+            live = [j.kind for j in self._jobs.values() if j.status == "running"]
+            if "restore" in live:
+                raise Busy("restore")
+            if alone_but is not None:
+                blockers = (*blockers, *(k for k in live if k not in alone_but))
             for b in blockers:
                 if self._running_locked(b) is not None:
                     raise Busy(b)

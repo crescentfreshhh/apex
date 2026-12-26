@@ -716,7 +716,12 @@ async function poll(id, statusEl, logEl, btn, stopBtn) {
     done();
     if (j.status === "error") toast("Job failed: " + j.error, true);
     else if (j.status === "cancelled") { toast("Stopped."); refreshDashboard(); }
-    else { toast("Done: " + JSON.stringify(j.result || {})); refreshDashboard(); }
+    else {
+      if (j.kind === "sync") syncHeld = j.result?.held_back || 0;
+      if (j.kind === "sync" && syncHeld) toast(`${plural(syncHeld, "scene")} vanished from Stash at once. Nothing was removed: if you deleted them, press Sync again to confirm.`, true);
+      else toast("Done: " + JSON.stringify(j.result || {}));
+      refreshDashboard();
+    }
   } catch (e) { done(); toast(e.message, true); }
 }
 
@@ -1162,9 +1167,11 @@ async function startEmbed() {
   return job;
 }
 wireJob($("#btn-embed"), $("#embed-status"), $("#embed-log"), startEmbed, $("#btn-embed-stop"));
+let syncHeld = 0;           // scenes the last Sync wouldn't forget without asking
 wireJob($("#btn-sync"), $("#sync-status"), $("#sync-log"), () => {
-  const prune = $("#sync-prune").checked;
-  return api("/api/sync?prune=" + (prune ? "true" : "false"), { method: "POST" });
+  const prune = $("#sync-prune").checked, force = prune && syncHeld > 0
+    && confirm(`Last time ${plural(syncHeld, "scene")} had disappeared from Stash at once, so nothing was removed.\n\nOK: you deleted them, remove what Peaks stored for them.\nCancel: sync, but keep it (a disk may be missing).`);
+  return api("/api/sync?prune=" + (prune ? "true" : "false") + (force ? "&force=true" : ""), { method: "POST" });
 });
 wireJob($("#btn-fix"), $("#fix-status"), $("#fix-log"), () => api("/api/fix", { method: "POST" }), $("#btn-fix-stop"));
 $("#btn-fail-list").addEventListener("click", async () => {
@@ -8588,7 +8595,7 @@ function showDeleteDialog({ title, summary, note, items, total, goLabel, capable
   $("#del-title").textContent = title;
   $("#del-note").textContent = note || "";
   $("#del-list").innerHTML = items.map((r) => `<div class="hist-row"><span class="hist-what" title="${esc(r.path || "")}">${esc(r.title || r.path)}</span>
-    <span class="dim">${r.size ? fmtBytes(r.size) : ""}</span></div>`).join("") +
+    <span class="dim">${r.size ? fmtBytes(r.size) : ""}</span></div>${(r.more || []).map((p) => `<div class="hist-row"><span class="hist-what dim" title="${esc(p)}">+ ${esc(p)}</span></div>`).join("")}`).join("") +
     (total > items.length ? `<div class="dim">…and ${total - items.length} more</div>` : "");
   const ack = $("#del-ack"), go = $("#btn-del-go"), cancel = $("#btn-del-cancel");
   ack.checked = true; cancel.disabled = false;
@@ -8624,13 +8631,13 @@ async function openDeleteDialog(ids) {
   showDeleteDialog({
     title: ids ? "Delete selected rejects" : "Delete all rejected scenes",
     summary: (df) => df
-      ? `<b>${plural(d.count, "scene")}</b> · <b>${fmtBytes(d.bytes)}</b> will be deleted from Stash, with their files.`
+      ? `<b>${plural(d.count, "scene")}</b> · <b>${fmtBytes(d.bytes)}</b> will be deleted from Stash, with their files.${d.files > d.count ? ` <b>Some have more than one file: ${plural(d.files, "file")} in all</b>, listed first.` : ""}`
       : `<b>${plural(d.count, "scene")}</b> will be removed from Stash — the files (${fmtBytes(d.bytes)}) stay on disk.`,
     note: "Each scene is re-checked right before deletion — anything no longer rated 1★ is skipped. " +
       "Every deleted file is recorded in Settings → History. Peaks remembers what the rejects looked like, " +
       "so keeper triage keeps learning from them.",
     items: d.items, total: d.count, capable: d.capable,
-    goLabel: (df) => df ? `Delete ${plural(d.count, "file")}` : `Remove ${plural(d.count, "scene")} from Stash`,
+    goLabel: (df) => df ? `Delete ${plural(d.files || d.count, "file")}` : `Remove ${plural(d.count, "scene")} from Stash`,
     run: async (status, deleteFile) => {
       const job = await api("/api/catalogue/delete", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -8676,6 +8683,7 @@ function dupeCopyHTML(r, g) {
       <div class="dupe-q"><b>${esc(q.res || "?")}</b>${q.w ? ` <span class="muted">${q.w}×${q.h}</span>` : ""} · <b>${q.mbps != null ? q.mbps + " Mbps" : "? Mbps"}</b> · ${esc((q.codec || "").toUpperCase())} ${q.fps ? Math.round(q.fps) + "fps" : ""}</div>
       <div class="dim">${r.size ? fmtBytes(r.size) : "size ?"} · ${r.duration ? fmt(r.duration) : "?"}${added ? " · added " + esc(added) : ""}</div>
       <div class="dim dupe-path" title="${esc(r.path)}">${esc(r.path)}</div>
+      ${(r.more_files || []).map((f) => `<div class="dim dupe-path" title="${esc(f.path)}">+ ${esc(f.path)} (${fmtBytes(f.size)}), goes with it</div>`).join("")}
     </div>
     <button class="${rec ? "primary" : "ghost"} dupe-keep">${g.action === "delete_all" ? "Keep this (stays rejected)"
       : `Keep this, delete ${g.scenes.length === 2 ? "the other" : "the others"}`}</button>
@@ -8857,6 +8865,8 @@ async function measureDupeGroup(g, btn) {
 async function dupeKeep(g, keep) {                 // keep null: delete every copy
   const others = g.scenes.filter((r) => r.scene_id !== keep).map((r) => r.scene_id);
   const df = dupeDeleteFiles();
+  const more = df ? g.scenes.filter((r) => r.scene_id !== keep).flatMap((r) => (r.more_files || []).map((f) => f.path)) : [];
+  if (more.length && !confirm(`A copy you're deleting has more than one file. These go too:\n\n${more.join("\n")}`)) return;
   dupe.data.groups = dupe.data.groups.filter((x) => x !== g);
   dupe.data.reclaim -= g.reclaim;
   renderDupes();
@@ -9039,11 +9049,11 @@ $("#btn-dupe-all")?.addEventListener("click", async () => {
   try {
     const r = await api("/api/duplicates/queue/recommended?delete_file=" + df, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ keys: gs.map((g) => g.scenes.map((s) => s.scene_id).sort().join(",")) }),
+      body: JSON.stringify({ confirm: true, keys: gs.map((g) => g.scenes.map((s) => s.scene_id).sort().join(",")) }),
     });
     const d = await api("/api/duplicates"); if (d.groups) { dupe.data = d; renderDupes(); }
     renderDupeQueue(r);
-    toast(`Queued ${plural(r.added, "group")}${r.skipped ? ` · ${r.skipped} skipped (already queued)` : ""}`);
+    toast(`Queued ${plural(r.added, "group")}${r.skipped ? ` · ${r.skipped} skipped (already queued)` : ""}${r.several_files ? ` · ${r.several_files} left for you: a copy there has more than one file` : ""}`);
   } catch (err) { toast(err.message, true); }
 });
 $("#btn-cat-delete")?.addEventListener("click", () => openDeleteDialog(null));

@@ -156,7 +156,8 @@ def graded(row: dict) -> bool:
 def write_backup(folder: str | Path, rows: list[dict], stamp: str | None = None,
                  keep: int = BACKUP_KEEP) -> Path:
     """Snapshot every graded row with a fingerprint → grades-backup-<stamp>.json
-    (atomic), then prune to the newest `keep` files."""
+    (atomic), then prune to the newest `keep` files. An older one stays when it holds
+    many more grades than any of those: it may be the last good one."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     stamp = stamp or time.strftime("%Y%m%d")
@@ -169,7 +170,11 @@ def write_backup(folder: str | Path, rows: list[dict], stamp: str | None = None,
         "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "count": len(scenes), "scenes": scenes,
     }, ensure_ascii=False, indent=1))
-    for old in list_backups(folder)[keep:]:
+    kept = list_backups(folder)
+    most = max((b["count"] for b in kept[:keep]), default=0)
+    for old in kept[keep:]:
+        if old["count"] > most * 1.25:               # far more grades than any since: Stash was emptied or rebuilt
+            continue
         try:
             (folder / old["name"]).unlink()
         except OSError:

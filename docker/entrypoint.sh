@@ -20,7 +20,7 @@ fi
 export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
 
 # seed config.toml on first run, and refresh it when the bundled defaults change
-# (backs up the old file, keeps your [stash] connection block)
+# (backs up the old file, keeps everything you set yourself)
 python3 /opt/peaks/refresh_config.py || echo "config: refresh skipped"
 
 cp -f /opt/peaks/webapp/index.html \

@@ -618,6 +618,24 @@ def create_app(cfg=None):
         resp.set_cookie("peaks_session", _new_token(ttl), max_age=int(ttl),
                         httponly=True, samesite="lax", path="/")
 
+    def _foreign(request) -> bool:
+        """A change asked for by another website open in the same browser. Browsers send
+        the asking page's address with every such request; no address: not a web page."""
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return False
+        origin = request.headers.get("origin")
+        if not origin or request.headers.get("sec-fetch-site") == "same-origin":
+            return False
+        from urllib.parse import urlsplit
+
+        host = lambda h: (urlsplit(f"//{(h or '').split(',')[0].strip()}").hostname or "").lower()  # noqa: E731
+        try:
+            asking = (urlsplit(origin).hostname or "").lower()
+            mine = {host(request.headers.get("host")), host(request.headers.get("x-forwarded-host"))}
+        except ValueError:
+            return True
+        return not asking or asking not in mine
+
     # the install bits (app manifest, service worker, icons) hold nothing private,
     # and Chrome fetches the manifest without cookies
     _PUBLIC = ("/manifest.webmanifest", "/sw.js", "/static/icons/")
@@ -625,6 +643,8 @@ def create_app(cfg=None):
     @app.middleware("http")
     async def _auth_gate(request: Request, call_next):
         p = request.url.path
+        if _foreign(request):
+            return JSONResponse({"detail": "refused: another website asked for this change"}, status_code=403)
         if not _auth_on or p == "/api/login" or p.startswith(_PUBLIC):
             return await call_next(request)
         token = request.cookies.get("peaks_session")
@@ -968,9 +988,9 @@ def create_app(cfg=None):
         return FileResponse(path, media_type="video/mp4", filename=name)
 
     @app.post("/api/sync")
-    def start_sync(prune: bool = True):
+    def start_sync(prune: bool = True, force: bool = False):
         try:
-            job = jobs.start("sync", _way_then(jobs, "Sync", lambda j: service.run_sync(j, prune=prune)),
+            job = jobs.start("sync", _way_then(jobs, "Sync", lambda j: service.run_sync(j, prune=prune, force=force)),
                              blockers=("ingest", "embed", "fix", "restore"))
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))
@@ -2425,6 +2445,9 @@ def create_app(cfg=None):
 
     @app.post("/api/duplicates/queue/recommended")
     def dupe_queue_recommended(delete_file: bool = True, body: dict | None = Body(None)):
+        """{keys, confirm}: the recommended keep for the groups you were shown."""
+        if (body or {}).get("confirm") is not True:
+            raise HTTPException(409, "this deletes the other copies: confirm first")
         caps = service.capabilities()
         if not caps["ops"].get("scenesDestroy"):
             raise HTTPException(501, caps["reason"] or "this Stash version can't delete scenes")
@@ -3688,7 +3711,7 @@ def create_app(cfg=None):
             service.backup_restore_snapshot_preview(name)          # exists?
             return jobs.start("restore", _way_then(jobs, "Restore", lambda j: service.backup_restore(
                 j, name, confirm=confirm, grades=grades)),
-                blockers=("ingest", "embed", "fix", "warmup", "sync", "backup", "library")).as_dict()
+                alone_but=PAUSABLE).as_dict()
         except (ValueError, FileNotFoundError) as exc:
             raise HTTPException(404, str(exc))
         except RuntimeError as exc:

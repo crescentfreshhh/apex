@@ -1727,15 +1727,19 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         total["passes"] = passes
         return total
 
-    def run_sync(self, job=None, prune: bool = True, all_models: bool = True) -> dict:
+    SYNC_FEW, SYNC_SHARE = 20, 0.05       # more than this gone at once looks like an outage, not deletes
+
+    def run_sync(self, job=None, prune: bool = True, all_models: bool = True, force: bool = False) -> dict:
         """Reconcile the cache with Stash: refresh moved scenes' stored paths
         and (optionally) prune entries for scenes deleted from Stash.
 
         Fetches the WHOLE library (unscoped) so a scene that moved out of the
         embed scope isn't mistaken for a deletion. A safety guard refuses to
         prune when Stash returns nothing but the cache is non-empty (an
-        unreachable/empty response must never wipe the cache)."""
-        from ..pipeline import sync_cache
+        unreachable/empty response must never wipe the cache), or when a good part
+        of it is suddenly gone (a disk was missing when Stash cleaned up) — unless
+        you said so (`force`); `held_back` says how many scenes that was."""
+        from ..pipeline import scene_key, sync_cache
 
         log = (job.log if job else print)
         cache = EmbeddingCache(self.cfg.embedding.cache_dir)
@@ -1748,6 +1752,17 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         if prune and not scenes and any(cache.keys(m) for m in models):
             log("  ! Stash returned no scenes — skipping prune (cache left intact)")
             safe_prune = False
+        if safe_prune and not force:
+            here = {scene_key(s) for s in scenes}
+            for m in models:
+                keys = [] if m.endswith("@performers") else list(cache.keys(m))
+                gone = sum(k not in here for k in keys)
+                if gone > max(self.SYNC_FEW, self.SYNC_SHARE * len(keys)):
+                    total["held_back"] = max(gone, total.get("held_back", 0))
+            if total.get("held_back"):
+                safe_prune = False
+                log(f"  ! {total['held_back']} scenes are gone from Stash all at once. That can mean a missing disk, so "
+                    "nothing was removed from the cache. If you did delete them, run Sync again and confirm")
         changed = False
         for model in models:
             log(f"sync: model {model} ({len(scenes)} live scenes)")
@@ -5379,6 +5394,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             "organized": bool(m.get("organized")),
             "created_at": m.get("created_at") or "",
             "size": m.get("size"),
+            **({"more_files": m["more_files"]} if m.get("more_files") else {}),   # (deleting the scene deletes these too)
             "fingerprint": m.get("fingerprint"),
             "no_learn": tier == "rejected" and self._is_no_learn(sid, m.get("fingerprint")),
             "phash": m.get("phash"),

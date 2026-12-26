@@ -9,7 +9,7 @@ import pytest
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from fakestash import FakeStash  # noqa: E402
+from fakestash import FakeStash, on_disk  # noqa: E402
 from peaks.config import Config  # noqa: E402
 
 
@@ -35,6 +35,7 @@ def stash():
 def svc(tmp_path, stash, monkeypatch):
     import peaks.web.service as svc_mod
 
+    on_disk(stash, tmp_path)
     cfg = Config()
     cfg.embedding.cache_dir = str(tmp_path / "cache")
     cfg.modeling.dir = str(tmp_path / "models")
@@ -428,3 +429,36 @@ def test_on_a_tie_the_higher_grade_wins(svc):
                             _copy("b", "anomaly", 3840, 2160, 40, 4.95e9)]) == "b"
     assert svc.dupe_keeper([_copy("a", "merveilleuse", 3840, 2160, 40, 5e9),
                             _copy("b", "legendaire", 3840, 2160, 40, 4.95e9)]) == "b"
+
+
+# --- never the last copy, never a file you weren't shown --------------------------------
+
+def test_the_copies_stay_when_the_kept_file_isnt_on_disk(svc, stash):
+    import os
+
+    os.remove(stash.s["1"]["path"])
+    with pytest.raises(RuntimeError, match="nothing deleted"):
+        svc.resolve_duplicate(None, "1", ["2"], confirm=True)
+    assert not [c for c in stash.calls if c[0] in ("destroy", "update")]
+    svc.resolve_duplicate(None, "1", ["2"], confirm=True, delete_file=False)     # no file goes: nothing to lose
+    assert [c for c in stash.calls if c[0] == "destroy"][0][2] is False
+
+
+def test_a_scene_with_several_files_says_so_and_is_left_out_of_keep_all(svc, stash, monkeypatch):
+    more = [{"path": "/data/other version.mp4", "size": 7_000_000_000}]
+    stash.s["4"]["more_files"] = more
+    stash.s["3"]["more_files"] = more                                            # a reject
+    p = svc.delete_preview(["3"])
+    assert p["count"] == 1 and p["files"] == 2 and p["bytes"] == 8_500_000_000
+    assert p["items"][0]["more"] == ["/data/other version.mp4"]
+    svc.find_duplicates(None)
+    g = next(g for g in svc.cached_duplicates()["groups"] if g["keep"] == "5")
+    assert g["reclaim"] == 9_000_000_000 and next(r for r in g["scenes"] if r["scene_id"] == "4")["more_files"] == more
+    client = _api(svc, monkeypatch)
+    assert client.post("/api/duplicates/queue/recommended").status_code == 409   # nothing without a yes
+    monkeypatch.setattr("peaks.web.app._start_dupe_drain", lambda *a: None)
+    r = client.post("/api/duplicates/queue/recommended", json={"confirm": True}).json()
+    assert r["several_files"] == 2 and r["added"] == 0                           # both groups: yours to decide
+    out = svc.delete_scenes(None, ["3"], confirm=True)
+    assert out["freed_bytes"] == 8_500_000_000
+    assert next(e for e in svc.history(20) if e["action"] == "delete")["more_files"] == ["/data/other version.mp4"]

@@ -111,7 +111,7 @@ class DupeQueueMixin:
                   "queued_at": time.time() if now is None else now,
                   "not_before": (time.time() if now is None else now) + UNDO_SECONDS,
                   "title": (rows.get(keep or delete[0]) or {}).get("title") or f"Scene {keep or delete[0]}",
-                  "bytes": sum(int(rows.get(s, {}).get("size") or 0) for s in delete),
+                  "bytes": sum(self._all_bytes(rows.get(s, {})) for s in delete),
                   "group": g}
             self._dq()["items"].append(it)
             self._dq_save()
@@ -119,20 +119,24 @@ class DupeQueueMixin:
 
     def dupe_queue_add_recommended(self, delete_file: bool = True, only: set[str] | None = None) -> dict:
         """Queue the recommended keep for every group — or, with `only`, just the
-        groups you were looking at (keys: their scene ids, sorted, comma-joined)."""
+        groups you were looking at (keys: their scene ids, sorted, comma-joined).
+        A copy with several files attached is left for you to decide on its own."""
         cached = getattr(self, "_dupe_cache", None) or {}
-        added, skipped = 0, 0
+        added, skipped, several = 0, 0, 0
         for g in list(cached.get("groups") or []):
             if only is not None and ",".join(sorted(str(r["scene_id"]) for r in g["scenes"])) not in only:
                 continue
             keep = g["keep"]                                   # None: you rejected it, every copy goes
             others = [r["scene_id"] for r in g["scenes"] if r["scene_id"] != keep]
+            if delete_file and any(r.get("more_files") for r in g["scenes"] if r["scene_id"] != keep):
+                several += 1
+                continue
             try:
                 self.dupe_queue_add(keep, others, delete_file=delete_file)
                 added += 1
             except ValueError:
                 skipped += 1
-        return {"added": added, "skipped": skipped, **self.dupe_queue_status()}
+        return {"added": added, "skipped": skipped, "several_files": several, **self.dupe_queue_status()}
 
     def _dq_find(self, item_id: str) -> dict:
         it = next((x for x in self._dq()["items"] if x["id"] == item_id), None)

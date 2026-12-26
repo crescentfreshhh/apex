@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-from fakestash import FakeStash  # noqa: E402
+from fakestash import FakeStash, on_disk  # noqa: E402
 from peaks.config import Config  # noqa: E402
 
 GB = 1_000_000_000
@@ -46,6 +46,7 @@ def stash():
 def svc(tmp_path, stash, monkeypatch):
     import peaks.web.service as svc_mod
 
+    on_disk(stash, tmp_path)
     cfg = Config()
     cfg.embedding.cache_dir = str(tmp_path / "cache")
     cfg.modeling.dir = str(tmp_path / "models")
@@ -109,9 +110,6 @@ def test_turned_off_does_nothing(svc, stash):
 def test_fallback_without_deletefiles_removes_only_under_the_library_root(svc, stash, tmp_path):
     stash.caps["deleteFiles"] = False
     root = tmp_path / "data"
-    (root / "Downloads").mkdir(parents=True)
-    (root / "Downloads" / "None_2.mp4").write_bytes(b"x")
-    (root / "Downloads" / "Clip.mp4").write_bytes(b"x")
     stash.s = {"1": {"rating100": None, "o_counter": 0, "files": [
         _f("11", str(root / "Downloads" / "None_2.mp4")), _f("12", str(root / "Downloads" / "Clip.mp4"))]},
         "2": {"rating100": None, "o_counter": 0, "files": [
@@ -172,3 +170,16 @@ def test_client_reads_multi_file_scenes_and_falls_back_on_old_stash():
                                     "mod_time": "x", "fingerprints": {"oshash": "h", "phash": "p"}}
     assert C(False).capabilities  # deleteFiles is checked like every other op
     assert "deleteFiles" in StashClient.CAPABILITY_FIELDS
+
+
+@pytest.mark.parametrize("ghost", ["gone", "cut short"])
+def test_nothing_goes_when_the_kept_copy_isnt_really_there(svc, stash, ghost):
+    """You deleted Clip.mp4 by hand and Stash still lists it: None_2 is the only copy left."""
+    import os
+
+    keep = next(f for f in stash.s["1"]["files"] if f["id"] == "12")["path"]
+    os.remove(keep) if ghost == "gone" else os.truncate(keep, 5)
+    r = svc.remove_file_copies(apply=True)
+    assert [e["scene_id"] for e in r["errors"]] == ["1"] and "nothing deleted" in r["errors"][0]["error"]
+    assert len(stash.s["1"]["files"]) == 2 and not [c for c in stash.calls if c == ("delete_files", ("11",))]
+    assert r["removed"] == 3                                             # the others went on as usual

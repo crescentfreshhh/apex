@@ -47,6 +47,24 @@ def new_files(listing: list[str], done: set[str]) -> list[str]:
     return sorted({p.strip() for p in listing if p.strip()} - done)
 
 
+def read_listing(lines: list[str]) -> dict[str, int | None]:
+    """`rclone lsf --format sp` lines ("size;path") → {path: size}."""
+    out: dict[str, int | None] = {}
+    for ln in lines:
+        size, sep, path = ln.partition(";")
+        if sep and path.strip() and size.strip().lstrip("-").isdigit():
+            out[path.strip()] = int(size) if int(size) >= 0 else None
+        elif ln.strip():
+            out[ln.strip()] = None
+    return out
+
+
+def changed_files(listing: dict[str, int | None], done: set[str], sizes: dict[str, int]) -> list[str]:
+    """Files that came home once under this name, at another size: a new release that
+    reuses an old path. (No record of the size: nothing to compare.)"""
+    return sorted(p for p, n in listing.items() if p in done and n is not None and sizes.get(p) not in (None, n))
+
+
 def rclone_stats(line: str) -> dict | None:
     """One `--use-json-log` line → {bytes, total, speed, eta} when it carries
     transfer stats, else None."""
@@ -72,10 +90,14 @@ def run_line(kind: str, ok: bool, count: int, nbytes: int | None = None, at: flo
 
 def purge_plan(torrents: list[dict], files: dict[str, list[dict] | None], done: dict[str, set[str]],
                base: str, folders: tuple[str, ...] = ("1", "vr"), whisparr_folder: str = "arr/whisparr",
-               whisparr: dict | None = None) -> list[dict]:
+               whisparr: dict | None = None, sizes: dict[str, dict[str, int]] | None = None,
+               sizes_since: float | None = None) -> list[dict]:
     """Decide every torrent: [{hash, name, size, folder, delete: bool, why}].
     `files[hash]` is the torrent's file list (None = couldn't be read);
-    `whisparr` = {ok, imported: set, queued: set} (hashes upper-case)."""
+    `whisparr` = {ok, imported: set, queued: set} (hashes upper-case).
+    `sizes[folder][path]` is each pulled file's size and `sizes_since` when they started
+    being kept: a name alone doesn't prove this download came home, it may be a new
+    release under an old name."""
     base = base.rstrip("/")
     wf = whisparr_folder.strip("/")
     out = []
@@ -113,6 +135,14 @@ def purge_plan(torrents: list[dict], files: dict[str, list[dict] | None], done: 
         missing = [p for p in need if p not in done.get(folder, set())]
         if missing:
             out.append({**d, "why": f"{len(missing)} of {len(need)} files not pulled yet"})
+            continue
+        have, size_of = (sizes or {}).get(folder, {}), {f.get("name") or "": f.get("size") for f in fl}
+        other = [p for p in need if have.get(p) is not None and size_of.get(p) is not None and int(size_of[p]) != int(have[p])]
+        if other:
+            out.append({**d, "why": f"{len(other)} of {len(need)} files came home before as a different version"})
+            continue
+        if sizes_since and (t.get("completion_on") or 0) > sizes_since and any(have.get(p) is None for p in need):
+            out.append({**d, "why": "an older download had the same name, so it can't be confirmed"})
             continue
         out.append({**d, "delete": True, "why": f"all {len(need)} files confirmed on Jarvis"})
     return out

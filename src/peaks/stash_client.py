@@ -551,6 +551,7 @@ class StashClient:
                 "video_codec": f0.get("video_codec") or "",
                 "size": f0.get("size"),
                 "path": f0.get("path"),
+                **({"more_files": [{"path": f.get("path") or "", "size": f.get("size")} for f in files[1:]]} if len(files) > 1 else {}),
                 "cover": paths.get("screenshot"),
             }
         return out

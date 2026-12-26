@@ -374,20 +374,27 @@ class SeedJobsMixin:
             landed_paths: set[str] = set()
             landed_files: list[str] = []
             remote = s["remote"].rstrip("/")
+            sizes, _ = self._sj_sizes()
             for c in s["categories"]:
                 cat, dest = c["cat"], Path(c["dest"])
                 done_path = self._sj_dir() / f"{cat}.done"
                 done_path.touch(exist_ok=True)
                 live["pull"] = {"stage": "listing", "cat": cat, "lanes": {}}
                 self._sj_tick(f"[{cat}] listing the seedbox")
-                rc, listing = self._rclone(["lsf", "-R", "--files-only", "--filter-from", self._rclone_filter(s),
+                rc, listing = self._rclone(["lsf", "-R", "--files-only", "--format", "sp", "--filter-from", self._rclone_filter(s),
                                             "--ignore-case", f"{remote}/{cat}"], timeout=600)
                 if rc != 0:
                     errors.append(f"[{cat}] could not list the seedbox (connection/login problem)")
                     log(f"[{cat}] couldn't list the box (rclone exit {rc}) — skipping this run")
                     self._sj_tick(f"[{cat}] listing failed")
                     continue
-                new = sj.new_files(listing, sj.read_done(done_path.read_text(encoding="utf-8", errors="replace")))
+                listing, done = sj.read_listing(listing), sj.read_done(done_path.read_text(encoding="utf-8", errors="replace"))
+                new = sj.new_files(list(listing), done)
+                for rel in sj.changed_files(listing, done, sizes.get(cat, {})):   # a new release under an old name
+                    if (dest / rel).exists():
+                        self._sj_same_name(cat, rel, listing[rel])                 # never over a file you have
+                    else:
+                        new.append(rel)
                 if not new:
                     log(f"[{cat}] nothing new")
                     self._sj_tick(f"[{cat}] nothing new")
@@ -587,6 +594,24 @@ class SeedJobsMixin:
             with open(p, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec) + "\n")
 
+    def _sj_sizes(self) -> tuple[dict[str, dict[str, int]], float | None]:
+        """({category: {path: size when it was pulled, the last time}}, since when that's kept)."""
+        out: dict[str, dict[str, int]] = {}
+        recs = self._sj_ledger(0)
+        for r in recs:
+            if r.get("rel") and r.get("size"):
+                out.setdefault(str(r.get("cat")), {})[r["rel"]] = int(r["size"])
+        return out, min((float(r["t"]) for r in recs if r.get("t")), default=None)
+
+    def _sj_same_name(self, cat: str, rel: str, size: int) -> None:
+        """Say once that a new download wasn't fetched: a file of yours has its name."""
+        mark = [cat, rel, size]
+        if mark in (self._sj_load().get("same_name") or []):
+            return
+        self._sj_update(lambda d: d.__setitem__("same_name", [*(d.get("same_name") or []), mark][-200:]))
+        self._sj_alert("alert", f"[{cat}] a new download has the same name as a file you already have, so it stays "
+                                "on the seedbox. Move or rename yours and it's fetched on the next pull")
+
     def _sj_ledger(self, since: float) -> list[dict]:
         out = []
         try:
@@ -756,14 +781,21 @@ class SeedJobsMixin:
             w = self._whisparr(s) if s["whisparr_folder"] else {"ok": False}
             if s["whisparr_folder"] and not w["ok"]:
                 log(f"Whisparr not reachable at {s['whisparr_url']} (or no API key) — its torrents are left alone this run")
-            plan = sj.purge_plan(torrents, files, done, base, cats, s["whisparr_folder"], w)
+            sizes, since = self._sj_sizes()
+            plan = sj.purge_plan(torrents, files, done, base, cats, s["whisparr_folder"], w, sizes=sizes, sizes_since=since)
             for d in plan:
                 log(f"{('WOULD DELETE' if dry else 'DELETE') if d['delete'] else 'KEEP'} ({d['why']}): {d['name']}")
             gone = [d for d in plan if d["delete"]]
             freed = int(sum(d["size"] for d in gone))
             live["purge"] = {"stage": "deleting" if gone and not dry else "done", "dry": dry, "n": len(gone)}
             if gone and not dry:
-                qbt.delete_torrents([d["hash"] for d in gone], delete_files=True)
+                try:
+                    qbt.delete_torrents([d["hash"] for d in gone], delete_files=True)
+                except QbtError as exc:
+                    self._sj_runs_line("purge", False, 0, 0)
+                    self._sj_update(lambda d: d["last"].__setitem__("purge", time.time()))   # tomorrow, not every minute
+                    self._sj_alert("alert", f"Seedbox purge couldn't delete from qBittorrent: {exc}")
+                    raise RuntimeError(str(exc)) from exc
                 self._sj_tick(f"purge: deleted {len(gone)} torrent(s), {freed / 1e9:.1f} GB")
             else:
                 self._sj_tick(f"purge ({'dry run' if dry else 'live'}): {len(gone)} torrent(s) ready to go")

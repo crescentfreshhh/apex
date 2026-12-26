@@ -64,7 +64,9 @@ def test_refresh_backs_up_and_preserves_stash(tmp_path):
     ex.write_text(EXAMPLE_V1)
     refresh(ex, cfg, ver, log=lambda *_: None)
 
-    # user had a stale scoring value AND a real api key in config.toml
+    # an install from before the defaults were kept beside it: a stale scoring value
+    # (an old default) AND a real api key in config.toml
+    (tmp_path / ".config_version.defaults").unlink()
     cfg.write_text(
         '[stash]\nurl = "http://10.0.0.9:9999"\napi_key = "SECRET123"\ntimeout = 45\n\n'
         "[scoring]\nmax_duration = 0.0\n"
@@ -91,3 +93,51 @@ def test_missing_example_is_noop(tmp_path):
     ex, cfg, ver = _paths(tmp_path)
     assert refresh(ex, cfg, ver, log=lambda *_: None) == "current"
     assert not cfg.exists()
+
+
+REAL = (Path(__file__).resolve().parents[1] / "config.example.toml").read_text(encoding="utf-8")
+
+
+def _set(text, sec, key, val):
+    import re
+
+    a = text.index(f"[{sec}]")
+    return text[:a] + re.sub(rf"(?m)^{key}\s*=.*$", lambda m: f"{key} = {val}", text[a:], count=1)
+
+
+def test_every_setting_of_yours_survives_an_update(tmp_path):
+    import tomllib
+
+    ex, cfg, ver = _paths(tmp_path)
+    ex.write_text(REAL, encoding="utf-8")
+    refresh(ex, cfg, ver, log=lambda *_: None)
+    mine = _set(REAL, "auth", "password", r'"h\"i\\ é"')
+    mine = _set(mine, "seedbox", "qbt_password", '"pw"')
+    mine = _set(mine, "scoring", "max_duration", "12.5")
+    cfg.write_text(mine + '\n[later]\nx = ["a", "b"]\n', encoding="utf-8")
+    ex.write_text(_set(REAL, "scoring", "high", "0.77") + "\n# new\n", encoding="utf-8")
+    assert refresh(ex, cfg, ver, log=lambda *_: None) == "refreshed"
+    got = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    assert got["auth"]["password"] == 'h"i\\ é' and got["seedbox"]["qbt_password"] == "pw"
+    assert got["scoring"]["max_duration"] == 12.5 and got["later"]["x"] == ["a", "b"]
+    assert got["scoring"]["high"] == 0.77                                # untouched by you: the new default
+
+
+def test_passwords_survive_the_first_update_from_before_defaults_were_kept(tmp_path):
+    import tomllib
+
+    ex, cfg, ver = _paths(tmp_path)
+    ex.write_text(REAL, encoding="utf-8")
+    cfg.write_text(_set(_set(REAL, "auth", "password", '"pw"'), "scoring", "max_duration", "0.0"), encoding="utf-8")
+    ver.write_text("older")
+    assert refresh(ex, cfg, ver, log=lambda *_: None) == "refreshed"
+    got = tomllib.loads(cfg.read_text(encoding="utf-8"))
+    assert got["auth"]["password"] == "pw" and got["scoring"] == tomllib.loads(REAL)["scoring"]
+
+
+def test_a_file_that_cant_be_read_is_left_alone(tmp_path):
+    ex, cfg, ver = _paths(tmp_path)
+    ex.write_text(EXAMPLE_V2)
+    cfg.write_text('[auth]\npassword = "oops\n')
+    assert refresh(ex, cfg, ver, log=lambda *_: None) == "kept"
+    assert cfg.read_text() == '[auth]\npassword = "oops\n'
