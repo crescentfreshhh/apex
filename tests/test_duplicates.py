@@ -462,3 +462,24 @@ def test_a_scene_with_several_files_says_so_and_is_left_out_of_keep_all(svc, sta
     out = svc.delete_scenes(None, ["3"], confirm=True)
     assert out["freed_bytes"] == 8_500_000_000
     assert next(e for e in svc.history(20) if e["action"] == "delete")["more_files"] == ["/data/other version.mp4"]
+
+
+def test_a_leftover_tag_on_a_rejected_copy_doesnt_grade_the_kept_one(svc, tagged):
+    tagged.s["5"].update(rating100=20, tag_ids=["11"])                    # once Légendaire, rejected since: the tag stays
+    assert svc.resolve_duplicate(None, "4", ["5"], confirm=True)["carried_grade"] == "reject"
+    tagged.s["1"].update(rating100=20)                                   # …and its group can go as a whole
+    assert svc.delete_duplicate_group(None, ["1", "3"], confirm=True)["deleted"] == 2
+
+
+def test_a_delete_that_got_no_answer_is_looked_up(svc, stash):
+    from peaks.stash_client import StashUnsure
+
+    real = stash.destroy_scenes
+
+    def slow(ids, **kw):
+        real([ids[0]], **kw)                                              # the first went, then the line dropped
+        raise StashUnsure("timed out")
+    stash.destroy_scenes = slow
+    stash.s["2"].update(rating100=20)
+    r = svc.delete_scenes(None, ["2", "3"], confirm=True)
+    assert r["ids"] == ["2"] and [f["scene_id"] for f in r["failed"]] == ["3"]

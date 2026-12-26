@@ -160,7 +160,7 @@ class EyeTestMixin:
         for slug, v in sorted(self._cx_reg().items()):
             its = pick_marks(store.for_profile(slug), np.random.default_rng(0))
             if its:
-                out.append({"slug": slug, "name": v.get("name") or slug, "vr": bool(v.get("vr")), "marks": its})
+                out.append({"slug": slug, "name": v.get("name") or slug, "vr": self._cx_is_vr(slug), "marks": its})
         return out
 
     # --- the page --------------------------------------------------------------------------

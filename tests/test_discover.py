@@ -80,3 +80,27 @@ def test_discover_lists_what_you_dont_have_best_fit_first_then_find_and_grab(svc
     assert len(qbt.added) == 1 and svc.discover()["items"][0]["state"] == "grabbed"
     svc.discover_dismiss("s-ava")
     assert [x["id"] for x in svc.discover()["items"]] == ["s-new"]
+
+
+def test_a_favourite_that_cant_be_asked_keeps_its_scenes(svc, monkeypatch):
+    import peaks.web.service as svc_mod
+
+    monkeypatch.setattr(svc_mod.Service, "discover_favourites", lambda self: {
+        "performers": [{"id": "1", "name": "Jane", "score": 2.0, "keeps": 4}, {"id": "7", "name": "Ava", "score": 1.0, "keeps": 2}], "studios": []})
+    monkeypatch.setattr(svc_mod.Service, "_disc_local", lambda self, ep: {"performers": {"1": "j", "7": "a"}, "studios": {}, "owned": set()})
+    scenes = {"j": [_sb("s1", "One", "V", [("j", "Jane")])], "a": [_sb("s2", "Two", "V", [("a", "Ava")]), _sb("s3", "Three", "V", [("a", "Ava")])]}
+    where = {"endpoint": "e", "name": "StashDB"}
+    svc.run_discover(box=(FakeBox(scenes), where))
+    svc._disc_edit(lambda d: d["items"]["s1"].update(releases=[{"guid": "g"}], searched_at=5.0))
+
+    class Down(FakeBox):
+        def scenes(self, performer=None, studio=None, per_page=40):
+            if performer == "a":
+                raise RuntimeError("timeout")
+            return super().scenes(performer=performer, studio=studio, per_page=per_page)
+    svc.run_discover(box=(Down(scenes), where))
+    d = svc._disc_load()["items"]
+    assert set(d) == {"s1", "s2", "s3"} and d["s1"]["releases"] == [{"guid": "g"}] and d["s1"]["searched_at"] == 5.0
+    scenes["a"].pop()
+    svc.run_discover(box=(FakeBox(scenes), where))                            # it answers again: what it dropped goes
+    assert set(svc._disc_load()["items"]) == {"s1", "s2"}

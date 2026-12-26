@@ -6008,9 +6008,11 @@ const TD_KEEPABLE = new Set(["saved", "reject", "drain", "promote", "second", "t
 async function tdAnswer(grade, keep = false) {
   const x = td.queue[0]; if (!x || (!grade && !keep)) return;
   if (keep && !TD_KEEPABLE.has(x.job)) return;
+  if (td.saving) return; td.saving = true;             // a second press while this one saves isn't about the next scene
   try { if (keep) await keepAsIs(x.scene_id, "U"); else await applyGrade(x.scene_id, grade, "U"); }
   catch (e) { return toast(e.message, true); }
-  td.queue.shift(); td.answered.push(x); td.sinceTeach++;
+  finally { td.saving = false; }
+  td.queue = td.queue.filter((q) => q.scene_id !== x.scene_id); td.answered.push(x); td.sinceTeach++;
   if (td.progress && !td.job) td.progress.done++;
   if (td.job) td.remaining = Math.max(0, (td.remaining || 1) - 1);
   api(`/api/today/done?scene_id=${encodeURIComponent(x.scene_id)}`, { method: "POST" }).catch(() => {});
@@ -6018,6 +6020,7 @@ async function tdAnswer(grade, keep = false) {
   if (td.queue.length < 2) tdLoad({ keep: true });
 }
 async function tdSkip() {
+  if (td.saving) return;
   const x = td.queue.shift(); if (!x) return;
   await api(`/api/today/skip?scene_id=${encodeURIComponent(x.scene_id)}`, { method: "POST" }).catch(() => {});
   if (td.queue.length < 2) await tdLoad({ keep: true });
@@ -6116,6 +6119,7 @@ document.addEventListener("keydown", (e) => {
   if (!$("#foryou")?.classList.contains("active") || !$("#viewer").hidden || !$("#cmdk").hidden) return;
   if (e.target.closest("input, select, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase(), v = $("#td-video");
+  if (e.repeat && !k.startsWith("arrow")) return;      // a key held down answers once
   if (td.teach && !$("#td-teach").hidden) {
     if (k === "arrowup") { e.preventDefault(); tdTeach(1); }
     else if (k === "arrowdown") { e.preventDefault(); tdTeach(0); }

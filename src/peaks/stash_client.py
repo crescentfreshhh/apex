@@ -11,6 +11,7 @@ authentication configured, leave the key empty.
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any, Iterator
 
@@ -21,6 +22,23 @@ from .models import Scene, Tag
 
 class StashError(RuntimeError):
     """Raised when Stash returns a GraphQL error or an unexpected response."""
+
+
+class StashUnsure(StashError):
+    """No answer to a change that mustn't be asked for twice: it may have happened."""
+
+
+# changes that would happen twice, or fail the second time, if they were sent again
+_ONCE = re.compile(r"\b(sceneAddO|sceneDeleteO|sceneMarkerCreate|sceneMarkersDestroy|scenesDestroy|deleteFiles|"
+                   r"tagCreate|performerCreate|metadata\w+)\s*\(")
+
+
+def _never_sent(exc: Exception) -> bool:
+    """Stash was never reached (no connection made), so nothing can have happened."""
+    if isinstance(exc, requests.exceptions.ConnectTimeout):
+        return True
+    text = repr(exc)
+    return isinstance(exc, requests.ConnectionError) and ("NewConnectionError" in text or "NameResolutionError" in text)
 
 
 MIGRATE_MSG = ("Stash needs its database upgraded after an update — open Stash's own website and press "
@@ -360,6 +378,9 @@ class StashClient:
                 )
                 break
             except requests.RequestException as exc:
+                if query.lstrip().startswith("mutation") and _ONCE.search(query) and not _never_sent(exc):
+                    raise StashUnsure(f"Stash at {self.graphql_url} didn't answer, so this may or may not have "
+                                      f"happened: {exc}") from exc
                 if sleep is None:
                     raise StashError(
                         f"Could not reach Stash at {self.graphql_url} "

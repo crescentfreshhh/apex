@@ -198,6 +198,8 @@ class HighlightsMixin:
         if not compute or sig is None:
             return None
         scores = self.concept_scene_scores(slug)
+        if self._hl_concept_sig(slug) != sig:            # taught while this ran: the next pass has it right
+            return scores
         self._hl_disk()["concepts"][slug] = {"sig": sig, "scores": scores, "at": time.time()}
         return scores
 

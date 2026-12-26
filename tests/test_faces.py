@@ -150,3 +150,34 @@ def test_run_all_does_every_scene_and_per_run_is_a_setting(tmp_path, monkeypatch
             break
         time.sleep(0.02)
     assert c.get("/api/faces").json()["left"] == 0 and j
+
+
+def test_an_outage_isnt_remembered_as_no_faces(tmp_path, monkeypatch):
+    import peaks.web.faces as F
+    import peaks.web.service as svc_mod
+
+    svc, stash = _orphan_svc(tmp_path, monkeypatch)
+    f = tmp_path / "u1.mp4"
+    for sid in stash.s:
+        stash.s[sid].update(path=str(f), duration=300)
+    emb = _wire(svc, monkeypatch, {"u1": ["3"]})
+
+    def away(self, path, t):
+        raise OSError("not there")
+    good = svc_mod.Service._face_frame
+    monkeypatch.setattr(svc_mod.Service, "_face_frame", away)
+    row = next(r for r in svc.faces_todo() if r["scene_id"] == "u1")
+    with pytest.raises(RuntimeError, match="isn't there"):
+        svc.face_scene(row, emb)
+    assert "u1" not in {r["scene_id"] for r in svc.faces_todo()}               # not again right away…
+    monkeypatch.setattr(F, "LATER", -1.0)
+    svc._faces_later["u1"] = 0.0
+    assert "u1" in {r["scene_id"] for r in svc.faces_todo()}                   # …but tomorrow
+    monkeypatch.setattr(svc_mod.Service, "_face_frame", lambda self, p, t: ("u1", t))
+    assert svc.face_scene(row, emb)["faces"] == F.FRAMES and good
+    # her photo: Stash didn't answer, so it's asked again; it answers with something that's no picture: once
+    monkeypatch.setattr(svc_mod.Service, "_stash_performers", lambda self, refresh=False: [{"id": "1", "name": "Ava", "has_image": True}])
+    stash.performer_image = lambda pid: None
+    assert svc._face_refs(emb, print) == 0 and not svc._face_cache().has("p1", F.REF_NS)
+    stash.performer_image = lambda pid: (b"junk", "image/png")
+    assert svc._face_refs(emb, print) == 1 and svc._face_refs(emb, print) == 0

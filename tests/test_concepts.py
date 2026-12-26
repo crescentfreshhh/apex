@@ -2,7 +2,9 @@
 
 import os
 import sys
+import threading
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -260,3 +262,67 @@ def test_guesses_show_only_once_it_has_learned(tmp_path, monkeypatch):
     leg, exc = _frames(svc, 18), _frames(svc, 17)
     _teach(svc, "Golden look", leg[::10][:6], exc[::10][:6])
     assert all(0 <= x["guess"] <= 1 for x in svc.concept_candidates("golden-look"))
+
+
+def _lib(tmp_path, monkeypatch):
+    return _triage_svc(tmp_path, monkeypatch)[0]
+
+
+def _look(svc):
+    svc.concept_create("look")
+    _teach(svc, "look", _frames(svc, 18)[::10][:6], _frames(svc, 17)[::10][:6])
+    return svc._cx_slug_of("look")
+
+
+def _answer(svc, slug):
+    k, t, sid = _frames(svc, 17)[5]
+    svc.concept_label(slug, k, t, 1, scene_id=sid)
+
+
+def test_scores_from_before_your_last_answer_are_never_kept(tmp_path, monkeypatch):
+    """A page was still scoring every frame when the next answer trained the concept."""
+    svc = _lib(tmp_path, monkeypatch)
+    slug = _look(svc)
+    idx = svc.index(svc._model_name())
+    svc._cx_cache.pop(slug, None)
+    real, once = type(idx).dot, []
+
+    def slow(self, w):
+        s = real(self, w)
+        if not once:
+            once.append(1)
+            t = threading.Thread(target=_answer, args=(svc, slug))     # your answer lands while this one runs
+            t.start(), t.join()
+        return s
+    monkeypatch.setattr(type(idx), "dot", slow)
+    old = svc._cx_frame_probs(slug)
+    now = svc._cx_frame_probs(slug)
+    w, b = svc._cx_probe(slug)
+    assert once and not np.allclose(old, now)
+    assert np.allclose(now, 1 / (1 + np.exp(-(real(idx, w) + b))), atol=1e-4)
+
+
+def test_an_older_training_never_lands_on_a_newer_one(tmp_path, monkeypatch):
+    import peaks.web.concepts as cm
+
+    svc = _lib(tmp_path, monkeypatch)
+    slug = _look(svc)
+    real, first = cm.learn, []
+
+    def learn(X, y):
+        out = real(X, y)
+        if not first:
+            first.append(len(y))
+            t = threading.Thread(target=_answer, args=(svc, slug))
+            t.start(), t.join()
+        return out
+    monkeypatch.setattr(cm, "learn", learn)
+    svc.concept_train(slug)
+    n = len(svc._cx_store().for_profile(slug))
+    rep = svc._cx_reg()[slug]["report"]
+    assert rep["yes"] + rep["no"] == n == first[0] + 1                    # it learned from your latest answer
+    # deleted while it learns: nothing of it comes back
+    first.clear()
+    monkeypatch.setattr(cm, "learn", lambda X, y: (svc.concept_delete(slug), real(X, y))[1])
+    svc.concept_train(slug)
+    assert not (svc._cx_dir() / f"{slug}.npz").exists()

@@ -932,6 +932,8 @@ class ConceptsMixin:
         slug = self._cx_slug_of(name_or_slug)
         model = self._model_name()
         idx = self.index(model)
+        with self._cx_lock():                    # which training this is: an older one never lands on a newer one
+            turn = self._cx_turn = self.__dict__.get("_cx_turn", 0) + 1
         X, y, groups, at = [], [], [], []
         for lab in self._cx_store().for_profile(slug):
             v = idx.vector_at(lab.key, lab.time)
@@ -944,24 +946,28 @@ class ConceptsMixin:
         if pos < MIN_EACH or neg < MIN_EACH:
             rep = {"trained": False, "yes": pos, "no": neg,
                    "reason": f"mark at least {MIN_EACH} yes and {MIN_EACH} no"}
-            (self._cx_dir() / f"{slug}.npz").unlink(missing_ok=True)      # marks were taken back: forget it
         else:
             X = np.stack(X).astype(np.float32)
             y = np.asarray(y)
             w, b = learn(X, y)
             was = (self._cx_reg().get(slug) or {}).get("report") or {}
             more, rep_more = self._cx_learn_more(X, y, np.asarray(groups), at, was if was.get("model") == model else {})
-            p = self._cx_dir()
-            p.mkdir(parents=True, exist_ok=True)
-            from .. import atomic
-
-            with atomic.temp_for(p / f"{slug}.npz", ".npz") as tmp, open(tmp, "wb") as fh:   # never half-written
-                np.savez(fh, w=w.astype(np.float32), b=np.float32(b),
-                         model=np.array(model), **more)
             rep = {"trained": True, "yes": pos, "no": neg, "at": time.time(), "model": model, **rep_more}
         with self._cx_lock():
-            reg = self._cx_reg()
+            reg, done = self._cx_reg(), self.__dict__.setdefault("_cx_turns", {})
+            if slug in reg and done.get(slug, 0) > turn:       # taught again meanwhile, and that one's done
+                return reg[slug].get("report") or rep
             if slug in reg:
+                done[slug] = turn
+                p = self._cx_dir() / f"{slug}.npz"
+                if not rep["trained"]:
+                    p.unlink(missing_ok=True)                 # marks were taken back: forget it
+                else:
+                    from .. import atomic
+
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    with atomic.temp_for(p, ".npz") as tmp, open(tmp, "wb") as fh:   # never half-written
+                        np.savez(fh, w=w.astype(np.float32), b=np.float32(b), model=np.array(model), **more)
                 if rep["trained"]:
                     rep["reliability"] = self._cx_standing({**reg[slug], "report": {
                         **rep, "reliability": (reg[slug].get("report") or {}).get("reliability")}}, pos, neg)["reliability"]
@@ -1158,7 +1164,7 @@ class ConceptsMixin:
 
     def _cx_frame_probs(self, slug: str) -> np.ndarray | None:
         """P(concept) for every frame of the active index (cached per index build)."""
-        probe = self._cx_probe(slug)
+        z, probe = self._cx_npz(slug), self._cx_probe(slug)
         if probe is None:
             return None
         idx = self.index(self._model_name())
@@ -1178,7 +1184,9 @@ class ConceptsMixin:
             q = idx.dot(np.stack([w, more["ws"]], axis=1))
             s = np.where(row >= 0, q[:, 1] + d[row] + more["b"], q[:, 0] + b)
         probs = _sigmoid(s).astype(np.float32)
-        cache[slug] = (gen, probs, None)
+        with self._cx_lock():                                   # taught while this ran: not kept, they're yesterday's scores
+            if self._cx_npz(slug) is z:
+                cache[slug] = (gen, probs, None)
         return probs
 
     def _cx_says(self, slug: str, items: list, seen: dict | None = None) -> np.ndarray:
@@ -1213,7 +1221,7 @@ class ConceptsMixin:
         idx = self.index(self._model_name())
         cache = self.__dict__.setdefault("_cx_cache", {})
         hit = cache.get(slug)
-        if hit and hit[2] is not None:
+        if hit and hit[1] is probs and hit[2] is not None:
             return hit[2]
         out = {}
         for key, (a, b) in idx._key_rows.items():
@@ -1222,8 +1230,9 @@ class ConceptsMixin:
                 continue
             seg = np.sort(probs[a:b])[::-1]
             out[str(sid)] = round(float(seg[: max(1, (b - a) // 10)].mean()), 4)
-        if hit:
-            cache[slug] = (hit[0], hit[1], out)
+        with self._cx_lock():
+            if hit and hit[1] is probs and cache.get(slug) is hit:
+                cache[slug] = (hit[0], hit[1], out)
         return out
 
     def concept_search(self, name_or_slug: str, top_k: int | None = 60, per_scene: int | None = 3):

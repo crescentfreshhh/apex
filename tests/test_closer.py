@@ -266,3 +266,23 @@ def test_starts_by_itself_when_nothing_else_runs(monkeypatch):
     s.due, s._cl_error = True, "no"
     now[0] += 121
     assert A._start_closer(s, j) == "closer" and A._closer_next["at"] == now[0] + 3600
+
+
+@flat
+def test_vr_concepts_have_no_part_in_it(two):
+    """Taught on VR frames (its id says so): not looked at, nothing set aside, and what was goes."""
+    s = two
+    s.run_closer(Job())
+    vr = s.d0 + "--vr"
+    with s._cx_lock():
+        reg = s._cx_reg()
+        reg[vr] = dict(reg[s.d0])
+        s._cx_save_reg(reg)
+    s._cl_edit(lambda d: d["concepts"].__setitem__(vr, dict(d["concepts"][s.d0])))
+    (s._cl_dir() / "maps" / vr).mkdir()
+    assert s._cl_recs()[vr]["aside"] and s._cl_aside(vr) == set() and s._cl_aside(s.d0)
+    assert vr not in [slug for slug, _ in s._cl_todo()]
+    s.run_closer(Job())
+    assert vr not in s._cl_recs() and not (s._cl_dir() / "maps" / vr).exists() and s._cl_aside(s.d0)
+    mine = {c["slug"]: c["vr"] for c in s._ey_marks()}
+    assert not any(v for k, v in mine.items() if not s._cx_is_vr(k)) and all(v for k, v in mine.items() if s._cx_is_vr(k))

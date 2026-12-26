@@ -20,6 +20,7 @@ from __future__ import annotations
 from ..gpu import gpu_owned
 
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -34,6 +35,7 @@ SURE = 0.52
 MIN_FACES = 2              # matching faces in a scene before a name is suggested
 GALLERY = 40               # faces kept per performer
 SCENE_CLUSTER = 0.45
+LATER = 86400.0            # a scene none of whose frames could be read is tried again after this
 
 
 class FacesMixin:
@@ -71,8 +73,8 @@ class FacesMixin:
         from .service import TIER_RANK_SORT
 
         keys = self._face_keys()
-        cache = self._face_cache()
-        rows = [r for r in self._catalogue_all() if r["tier"] != "rejected" and r["scene_id"] in keys
+        cache, later, now = self._face_cache(), self.__dict__.get("_faces_later") or {}, time.time()
+        rows = [r for r in self._catalogue_all() if r["tier"] != "rejected" and r["scene_id"] in keys and later.get(r["scene_id"], 0) < now
                 and r.get("path") and not cache.has(keys[r["scene_id"]], FACE_NS)]
         excluded = self._excluded_performers()
         return sorted(rows, key=lambda r: (not self._is_orphan(r, excluded), -TIER_RANK_SORT.get(r["tier"], 0)))
@@ -115,17 +117,24 @@ class FacesMixin:
             raise LookupError(f"scene {sid} isn't embedded")
         dur = float(row.get("duration") or 0)
         times = [dur * (i + 0.5) / FRAMES for i in range(FRAMES)] if dur > 0 else [5.0]
-        ts, vecs, boxes, scores = [], [], [], []
+        ts, vecs, boxes, scores, read = [], [], [], [], 0
         for t in times:
             try:
                 img = self._face_frame(row["path"], t)
             except Exception:  # noqa: BLE001 — one bad seek: the other frames still count
                 continue
+            read += 1
             for f in embedder.faces(img):
                 ts.append(round(t, 2))
                 vecs.append(f.vec)
                 boxes.append([round(x, 1) for x in f.box])
                 scores.append(round(f.score, 3))
+        if not read:                                    # a share that's away, or a broken file: not a scene without faces
+            later, again = self.__dict__.setdefault("_faces_later", {}), sid in self.__dict__.get("_faces_later", {})
+            later[sid] = time.time() + LATER
+            there = Path(row["path"]).exists()
+            if not there or not again:                  # (there, and unreadable a second time: nothing to be had from it)
+                raise RuntimeError("none of its frames could be read" if there else "its file isn't there right now")
         V = np.stack(vecs).astype(np.float32) if vecs else np.zeros((0, embedder.dim), np.float32)
         self._face_cache().save(key, FACE_NS, np.asarray(ts, np.float32), V,
                                 meta={"scene_id": sid, "boxes": boxes, "scores": scores, "frames": len(times)})
@@ -143,6 +152,8 @@ class FacesMixin:
             V = np.zeros((0, embedder.dim), np.float32)
             try:
                 got = self._meta_client().performer_image(p["id"])
+                if not got:
+                    continue                          # Stash didn't give it: asked again next time
                 if got:
                     from io import BytesIO
 

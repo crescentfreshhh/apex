@@ -177,6 +177,11 @@ def ready(lib, tmp_path, monkeypatch):  # noqa: F811
         return Eyes(self, which == "radio")
     monkeypatch.setattr(svc_mod.Service, "_ey_model", model)
     monkeypatch.setattr(E, "RANDOM", 120)
+    from peaks.web import concepts as cm
+
+    monkeypatch.setattr(cm, "WARM_AFTER", 1e6)                            # the refresh a minute after teaching would save its own files mid-test
+    if s.__dict__.get("_cx_warm_t") is not None:
+        s._cx_warm_t.cancel()
     return s
 
 

@@ -148,7 +148,7 @@ class DiscoverMixin:
         unlinked = [name for _, sid, name in sources if not sid]
         sources = [x for x in sources if x[1]]
         found: dict[str, dict] = {}
-        errors = []
+        errors, unread = [], {name for *_, name in sources}
         for i, (kind, sbid, name) in enumerate(sources):
             if job is not None and job.cancelled:
                 break
@@ -157,6 +157,7 @@ class DiscoverMixin:
             except Exception as exc:  # noqa: BLE001 — one favourite failing doesn't stop the rest
                 errors.append(f"{name}: {exc}")
                 continue
+            unread.discard(name)
             for sc in scenes:
                 if sc["id"] in local["owned"]:
                     continue
@@ -172,6 +173,11 @@ class DiscoverMixin:
         now = time.time()
 
         def save(d):
+            for sid, was in d["items"].items():
+                if sid in found:                           # what was found for it on Prowlarr stays
+                    found[sid].update({k: was[k] for k in ("releases", "searched_at") if k in was})
+                elif sid not in local["owned"] and unread & set(was.get("because") or []):
+                    found[sid] = was                       # its favourite couldn't be asked this time
             d["items"] = found
             d["at"] = now
             d["unlinked"] = unlinked

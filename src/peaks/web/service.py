@@ -5651,7 +5651,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         old = (self.__dict__.get("_cat_cache") or (0, None))[1]
         if old and not refresh:                               # gone from Stash, not by Peaks: a headset delete?
             gone = [r for r in old if r["scene_id"] not in all_ids]
-            if gone:
+            if gone and len(gone) <= max(self.SYNC_FEW, self.SYNC_SHARE * len(old)):      # (more at once: a missing disk, not you)
                 try:
                     self._remember_vanished_vr(gone)
                 except Exception:  # noqa: BLE001 — memory is extra
@@ -6268,6 +6268,21 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         return out
 
     def set_o_count(self, scene_id: str, n: int, current: int | None = None) -> int:
+        """`_set_o_count`, and when Stash gave no answer: what the count is now. It may
+        well have counted, so it's never simply asked again."""
+        from ..stash_client import StashUnsure
+
+        try:
+            return self._set_o_count(scene_id, n, current)
+        except StashUnsure:
+            sid = str(scene_id)
+            self.invalidate_meta(sid)
+            now = (self._meta_client().scene_details([sid]).get(sid) or {}).get("o_counter")
+            if now is None or int(now) != int(n):
+                raise
+            return int(now)
+
+    def _set_o_count(self, scene_id: str, n: int, current: int | None = None) -> int:
         """Set a scene's O-count to exactly `n` by moving from the current count
         (reset for 0) — works on every Stash version and keeps the existing
         O history for the part that doesn't change."""
@@ -6380,7 +6395,11 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         undo[sid] = self.exposure().reset(sid)
         while len(undo) > 500:                        # one undo window's worth, not a session's
             undo.pop(next(iter(undo)))
-        row = self._cat_update_row(sid)
+        try:
+            row = self._cat_update_row(sid)
+        except Exception:  # noqa: BLE001 — it's graded; only the look back failed: what was just set stands in
+            row = self._cat_put_row(sid, {**cur, "rating100": rating, "o_counter": prev["o_counter"] if o is None else o,
+                                          **({} if grade == "reject" else {"organized": True})})
         said = ((getattr(self, "_tier_preds", None) or (None, {}))[1] or {}).get(sid)   # what Peaks thought, for the timeline
         self._log_scene("grade", row, grade=grade + (" (don't learn)" if grade == "reject" and no_learn else ""),
                         source=source,

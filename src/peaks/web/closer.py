@@ -95,7 +95,7 @@ class CloserMixin:
     def _cl_aside(self, slug: str, store=None) -> set:
         """{(key, time)} set aside for this concept, without what you've answered since."""
         rec = self._cl_recs().get(slug) or {}
-        if rec.get("off") or not rec.get("helps") or not rec.get("aside"):
+        if self._cx_is_vr(slug) or rec.get("off") or not rec.get("helps") or not rec.get("aside"):
             return set()
         store = self._cx_store() if store is None else store
         if grown(rec["marks"], store.counts(slug)):    # too much was taught since: not to be trusted until it's looked again
@@ -180,8 +180,8 @@ class CloserMixin:
         store, recs, reg, now, out = self._cx_store(), self._cl_recs(), self._cx_reg(), time.time(), []
         gain = {c["slug"]: c["right"].get(EYE, 0) - c["today"] for c in (self._sl_state().get("result") or {}).get("concepts") or []
                 if (c.get("used") or {}).get(EYE)}
-        for slug, v in reg.items():
-            marks = [] if v.get("vr") else store.for_profile(slug)
+        for slug in reg:
+            marks = [] if self._cx_is_vr(slug) else store.for_profile(slug)      # VR frames aren't what it was tested on
             n = [sum(int(m.label) == x for m in marks) for x in (1, 0)]
             rec = recs.get(slug) or self._cl_tested(slug, n) or {}
             if min(n) < sl.LEAST or rec.get("off") or self._cx_probe(slug) is None:
@@ -232,9 +232,10 @@ class CloserMixin:
                 time.sleep(1.0)
             return stopped()
         self._cl_fit()
-        for d in (self._cl_dir() / "maps").glob("*/"):  # of concepts that are gone
-            if d.name not in self._cx_reg():
-                self._cl_forget(d.name)
+        kept = {d.name for d in (self._cl_dir() / "maps").glob("*/")} | set(self._cl_state().get("concepts") or {})
+        for slug in kept:                               # concepts that are gone, or VR
+            if slug not in self._cx_reg() or self._cx_is_vr(slug):
+                self._cl_forget(slug)
         todo, out = self._cl_todo(), {"looked": 0, "helps": 0, "aside": 0}
         paths = {str(r["scene_id"]): r["path"] for r in self._catalogue_all() if r.get("path")}
         for slug, what in todo:

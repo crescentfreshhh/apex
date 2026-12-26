@@ -811,6 +811,18 @@ class LibraryMixin:
         """What deleting this scene removes: every file attached to it."""
         return int(r.get("size") or 0) + sum(int(f.get("size") or 0) for f in r.get("more_files") or [])
 
+    def _gone_after(self, exc, ids: list[str]) -> set[str]:
+        """Which of these scenes a delete that got no answer removed after all."""
+        from ..stash_client import StashUnsure
+
+        if not isinstance(exc, StashUnsure):
+            return set()
+        try:
+            left = set(self.client().scene_details(ids))
+        except Exception:  # noqa: BLE001 — still can't be reached: they're listed as failed
+            return set()
+        return {s for s in ids if s not in left}
+
     def _drop_local(self, rows: list[dict]) -> None:
         """Forget deleted scenes everywhere in Peaks: embedding cache (every
         model), hidden set, display metadata and the catalogue listing."""
@@ -908,10 +920,13 @@ class LibraryMixin:
                 client.destroy_scenes([r["scene_id"] for r in ok_rows],
                                       delete_file=bool(delete_file), delete_generated=True)
             except Exception as exc:  # noqa: BLE001
-                failed += [{"scene_id": r["scene_id"], "error": str(exc)} for r in ok_rows]
+                gone = self._gone_after(exc, [r["scene_id"] for r in ok_rows])       # no answer isn't a no: look
+                failed += [{"scene_id": r["scene_id"], "error": str(exc)} for r in ok_rows if r["scene_id"] not in gone]
                 if job is not None:
-                    job.log(f"delete failed: {exc}")
-                continue
+                    job.log(f"delete failed: {exc}" + (f" ({len(gone)} of {len(ok_rows)} are gone all the same)" if gone else ""))
+                ok_rows = [r for r in ok_rows if r["scene_id"] in gone]
+                if not ok_rows:
+                    continue
             for r in ok_rows:
                 if delete_file:
                     freed += self._all_bytes(r)
@@ -1128,11 +1143,12 @@ class LibraryMixin:
     def dupe_best_tier(rows: list[dict]) -> tuple[str | None, str | None]:
         """The highest keeper tier anywhere in a duplicate group — from a copy's
         grade OR any tier tag it carries — and where it came from ('grade' /
-        'tag'). Rejected / unreviewed never count."""
+        'tag'). A rejected copy never counts, whatever tag it still carries: a
+        reject leaves the tags as they were."""
         for t in ("legendaire", "exceptionnelle", "merveilleuse"):
             if any(r.get("tier") == t for r in rows):
                 return t, "grade"
-            if any(t in ((r.get("tag_state") or {}).get("present") or []) for r in rows):
+            if any(t in ((r.get("tag_state") or {}).get("present") or []) for r in rows if r.get("tier") != "rejected"):
                 return t, "tag"
         return None, None
 

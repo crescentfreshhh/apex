@@ -304,3 +304,55 @@ def test_train_profile_skips_cv_when_too_few(tmp_path):
 
     _, stats = train_profile(store, cache, "fake", "apex")
     assert "cv_auc" not in stats  # 1 sample per class: can't fold
+
+
+def test_a_change_that_would_count_twice_is_sent_once():
+    """No answer in time doesn't mean it didn't happen: an O isn't added again."""
+    from peaks.stash_client import StashUnsure
+
+    c = _flaky_client(failures=1)
+    c.session.post = lambda *a, **k: (setattr(c.session, "calls", c.session.calls + 1), (_ for _ in ()).throw(requests.ReadTimeout("slow")))[1]
+    with pytest.raises(StashUnsure):
+        c.scene_add_o("1")
+    assert c.session.calls == 1
+    # Stash was never reached at all: safe to try again
+    c = _flaky_client(failures=0)
+    tries = []
+    real = c.session.post
+
+    def post(*a, **k):
+        tries.append(1)
+        if len(tries) < 3:
+            raise requests.ConnectTimeout("no route")
+        return real(*a, **k)
+    c.session.post = post
+    assert c.execute("mutation AddO($id: ID!) { sceneAddO(id: $id) { count } }") == {"ok": True} and len(tries) == 3
+    # setting a rating to the same value again changes nothing: retried as before
+    assert _flaky_client(failures=2).execute("mutation U { sceneUpdate(input: {}) { id } }") == {"ok": True}
+
+
+def test_an_o_count_that_got_through_after_all_is_taken_as_done(tmp_path, monkeypatch):
+    from fakestash import FakeStash
+
+    import peaks.web.service as svc_mod
+    from peaks.config import Config
+    from peaks.stash_client import StashUnsure
+
+    stash = FakeStash({"1": {}})
+    cfg = Config()
+    cfg.embedding.cache_dir, cfg.modeling.dir = str(tmp_path / "c"), str(tmp_path / "m")
+    monkeypatch.setattr(svc_mod.Service, "client", lambda self: stash)
+    monkeypatch.setattr(svc_mod.Service, "_meta_client", lambda self: stash)
+    svc, add = svc_mod.Service(cfg), stash.scene_add_o
+
+    def slow(sid, n=1):
+        add(sid, n)
+        raise StashUnsure("timed out")
+    stash.scene_add_o = slow
+    r = svc.grade_scene("1", "exceptionnelle")
+    assert stash.s["1"]["o_counter"] == 17 and r["scene"]["tier"] == "exceptionnelle" if "scene" in r else stash.s["1"]["o_counter"] == 17
+    stash.scene_add_o = lambda sid, n=1: (_ for _ in ()).throw(StashUnsure("timed out"))
+    stash.s["1"]["o_counter"] = 3
+    with pytest.raises(StashUnsure):
+        svc.set_o_count("1", 17)
+    assert stash.s["1"]["o_counter"] == 3
