@@ -51,26 +51,44 @@ class Embedder(ABC):
         """Like `embed_images`, but of the whole frame at its own shape, its short side
         about `short` pixels. The ordinary path cuts a square out of the middle, which
         is under half of a widescreen frame. Its own vectors: never mixed with those."""
+        out = np.zeros((len(images), self.dim), np.float32)
+        for at, v in self._by_shape(images, short, self._whole):
+            out[at] = v
+        return out
+
+    def embed_map(self, images: Sequence["Image"], short: int) -> list[np.ndarray]:
+        """What the model sees in every little square of the whole frame, not summed up:
+        (rows, columns, dim) for each, normalized."""
+        out: list = [None] * len(images)
+        for at, v in self._by_shape(images, short, self._map):
+            for i, m in zip(at, v):
+                w, h = whole_size(*images[i].size, short, self.patch)
+                out[i] = m.reshape(h // self.patch, w // self.patch, -1)
+        return out
+
+    def _by_shape(self, images, short: int, fn):
+        """(which images, `fn` of them) for the images of each shape together."""
         from PIL import Image as PILImage  # lazy
 
         if not self.patch:
             raise NotImplementedError(f"{self.name} can't look at a whole frame")
-        torch, out = self._torch, np.zeros((len(images), self.dim), np.float32)
-        sizes: dict[tuple[int, int], list[int]] = {}
+        torch, sizes = self._torch, {}
         for i, im in enumerate(images):
             sizes.setdefault(whole_size(*im.size, short, self.patch), []).append(i)
         for size, at in sizes.items():
             a = np.stack([np.asarray(images[i].convert("RGB").resize(size, PILImage.BICUBIC), np.uint8) for i in at])
             with torch.inference_mode(), autocast_for(torch, self.device):
                 t = torch.from_numpy(a).to(self.device).permute(0, 3, 1, 2).float().div_(255.0)
-                v = torch.nn.functional.normalize(self._whole(t).float(), dim=1)
-            out[at] = v.cpu().numpy()
-        if not np.isfinite(out).all():
-            raise RuntimeError(f"{self.name} gave broken numbers")
-        return out
+                v = torch.nn.functional.normalize(fn(t).float(), dim=-1).cpu().numpy()
+            if not np.isfinite(v).all():
+                raise RuntimeError(f"{self.name} gave broken numbers")
+            yield at, v
 
     def _whole(self, t):
         return self.model((t - self._mean_t) / self._std_t)
+
+    def _map(self, t):
+        raise NotImplementedError(f"{self.name} has no map of a frame")
 
 
 def whole_size(w: int, h: int, short: int, patch: int, most: float = 2.4) -> tuple[int, int]:
@@ -218,6 +236,9 @@ class DinoV2Embedder(Embedder):
             ]
         )
 
+    def _map(self, t):
+        return self.model.forward_features((t - self._mean_t) / self._std_t)["x_norm_patchtokens"]
+
     def embed_images(self, images: Sequence["Image"]) -> np.ndarray:
         torch = self._torch
         if not images:
@@ -254,6 +275,10 @@ class DinoV3Embedder(DinoV2Embedder):
 
     def _whole(self, t):
         return self._forward((t - self._mean_t) / self._std_t)
+
+    def _map(self, t):                        # the squares come after the summary and a few helpers
+        out = self.model(pixel_values=((t - self._mean_t) / self._std_t).to(self._dtype)).last_hidden_state
+        return out[:, 1 + int(getattr(self.model.config, "num_register_tokens", 0)):]
 
     def __init__(self, model_name: str = "dinov3_vitl16", device: str | None = None):
         import torch  # lazy

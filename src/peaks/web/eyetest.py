@@ -251,7 +251,6 @@ class EyeTestMixin:
 
     def _ey_run(self, job) -> dict:
         from .. import sampling
-        from .hear import SenseRun
 
         log = job.log if job is not None else print
         stopped = lambda: job is not None and job.cancelled  # noqa: E731
@@ -287,32 +286,8 @@ class EyeTestMixin:
         # 1. the frames, read once for every model
         pic = lambda i: at / "frames" / f"{i}.jpg"  # noqa: E731
         if any(not have(k, p) for k in looks for p in parts):
-            todo, run, t0, paused = [i for i in range(n) if not pic(i).exists()], SenseRun(), time.time(), 0.0
-
-            def grab(i):
-                key, t, sid = plan["frames"][i]
-                try:
-                    img = self._ey_frame(plan["paths"][sid], t)
-                    tmp = pic(i).with_suffix(".tmp")
-                    img.convert("RGB").save(tmp, "JPEG", quality=95)
-                    tmp.replace(pic(i))
-                except Exception as exc:  # noqa: BLE001 — one bad video doesn't end the test
-                    return exc
-            with ThreadPoolExecutor(GRABS) as pool:
-                for j in range(0, len(todo), GRABS):
-                    w0 = time.time()
-                    if wait(done=n - len(todo) + j, total=n):
-                        return {"stopped": True}
-                    paused += time.time() - w0
-                    for i, exc in zip(todo[j:j + GRABS], pool.map(grab, todo[j:j + GRABS])):
-                        if exc is None:
-                            run.ok()
-                        elif run.fail(plan["frames"][i][2], exc):
-                            raise RuntimeError(run.stopped) from exc
-                    done = min(len(todo), j + GRABS)
-                    stage(stage="reading the frames", done=n - len(todo) + done, total=n, eta_s=round((time.time() - t0 - paused) / done * (len(todo) - done)))
-            if run.failed:
-                log(f"eye test: {run.failed} frames couldn't be read — {'; '.join(run.errors)}")
+            if self._ey_read(plan, pic, wait, stage, log, "eye test"):
+                return {"stopped": True}
         # 2. every model looks at them
         skipped = dict(d.get("skipped") or {})
         for which in dict.fromkeys(LOOKS[k][0] for k in looks):
@@ -345,6 +320,39 @@ class EyeTestMixin:
         self._ey_edit(lambda s: s.update(result=res))
         shutil.rmtree(at / "frames", ignore_errors=True)       # looked at: not needed any more
         return {"concepts": len(plan["concepts"]), "best": res["best"]}
+
+    def _ey_read(self, plan, pic, wait, stage, log, name: str) -> bool:
+        """Read the plan's frames off the videos, those not there yet. True when it was stopped."""
+        from .hear import SenseRun
+
+        n = len(plan["frames"])
+        todo, run, t0, paused = [i for i in range(n) if not pic(i).exists()], SenseRun(), time.time(), 0.0
+
+        def grab(i):
+            key, t, sid = plan["frames"][i]
+            try:
+                img = self._ey_frame(plan["paths"][sid], t)
+                tmp = pic(i).with_suffix(".tmp")
+                img.convert("RGB").save(tmp, "JPEG", quality=95)
+                tmp.replace(pic(i))
+            except Exception as exc:  # noqa: BLE001 — one bad video doesn't end the test
+                return exc
+        with ThreadPoolExecutor(GRABS) as pool:
+            for j in range(0, len(todo), GRABS):
+                w0 = time.time()
+                if wait(done=n - len(todo) + j, total=n):
+                    return True
+                paused += time.time() - w0
+                for i, exc in zip(todo[j:j + GRABS], pool.map(grab, todo[j:j + GRABS])):
+                    if exc is None:
+                        run.ok()
+                    elif run.fail(plan["frames"][i][2], exc):
+                        raise RuntimeError(run.stopped) from exc
+                done = min(len(todo), j + GRABS)
+                stage(stage="reading the frames", done=n - len(todo) + done, total=n, eta_s=round((time.time() - t0 - paused) / done * (len(todo) - done)))
+        if run.failed:
+            log(f"{name}: {run.failed} frames couldn't be read — {'; '.join(run.errors)}")
+        return False
 
     def _ey_look(self, which, todo, pic, wait, stage, stopped, total) -> bool:
         """One model's view of the frames, saved as it goes. True when it was stopped."""

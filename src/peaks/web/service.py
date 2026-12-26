@@ -54,6 +54,7 @@ from .motion import MotionMixin
 from .faces import FacesMixin
 from .cxgrade import GONE, ConceptGradeMixin
 from .eyetest import EyeTestMixin
+from .secondlook import SecondLookMixin
 from .posetrial import PoseTrialMixin
 from .bodies import BodyCheckMixin
 from .discover import DiscoverMixin
@@ -84,7 +85,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
               VerdictMixin, SeedboxMixin, PerfReviewMixin, FindMixin, StudiosMixin,
               PictureMixin, UpgradesMixin, SeedJobsMixin, OrphansMixin,
               ArbiterMixin, MomentCheckMixin, TrendMixin, ConceptsMixin, ConceptGroupsMixin, ZoomMixin, LabMixin, SettleMixin,
-              HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, PoseTrialMixin, EyeTestMixin, ConceptGradeMixin, BodyCheckMixin, DiscoverMixin, PerfGrabMixin, TimelineMixin, CriteriaMixin,
+              HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, PoseTrialMixin, EyeTestMixin, SecondLookMixin, ConceptGradeMixin, BodyCheckMixin, DiscoverMixin, PerfGrabMixin, TimelineMixin, CriteriaMixin,
               PickMarkersMixin, HeadsetMixin, HighlightsMixin, RecipesMixin, FindingsMixin, CheckupMixin, ConceptViewsMixin):
     @property
     def gpu(self) -> GpuLease:

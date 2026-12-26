@@ -4969,7 +4969,7 @@ function drawLab(d) {
   const box = $("#lab-body"); if (!box) return;
   clearTimeout(labPoll);
   const run = d.running;
-  box.innerHTML = `<div id="ey-card"></div><div id="pt-card"></div><p class="faint small">Before Peaks swaps its eyes, the new model is tried on a sample of <b>your</b> library — up to
+  box.innerHTML = `<div id="sl-card"></div><div id="ey-card"></div><div id="pt-card"></div><p class="faint small">Before Peaks swaps its eyes, the new model is tried on a sample of <b>your</b> library — up to
       ${d.sample_cap} graded scenes plus every scene with saved moments, at your sampling. Both models are judged on exactly the same
       scenes: grading (each scene graded by a model that never saw it) and finding your saved moments. A switch is only offered on a
       clear win. Now using <b>${esc(d.active_label)}</b>.</p>
@@ -4979,7 +4979,7 @@ function drawLab(d) {
     <p class="faint small">Extra senses Peaks can learn from. Each runs in the background when nothing else does, and is used only where
       it makes Peaks better on your library — finding your moments, or grading — tested on scenes it didn't learn from.</p>
     <div class="lab-grid">${(d.senses || []).map(senseCard).join("")}<div id="lab-faces"></div></div>`;
-  loadFacesCard(); eyLoad(); ptLoad();
+  loadFacesCard(); slLoad(); eyLoad(); ptLoad();
   if (run && run.status === "running") labPoll = setTimeout(() => { if (!$("#lab-body").hidden && $("#lab")?.classList.contains("active") && !document.hidden) openLab(true); else openLab.resume = labPoll = setTimeout(() => openLab(true), 15000); }, 4000);
 }
 // --- the eye test: which picture model learns your concepts best (nothing to judge) ----
@@ -5051,6 +5051,64 @@ async function eyDo(act, el) {
   } catch (e) { toast(e.message, true); } finally { ey.busy = false; }
 }
 document.addEventListener("click", (e) => { const b = e.target.closest("[data-ey]"); if (b) eyDo(b.dataset.ey, b); });
+// --- the second look: does looking closely at a find sort the wrong ones out? (nothing to judge) ----
+const sl = { d: null, timer: null, busy: false };
+const SL = { dino: "today's main model", v3: "DINOv3" };
+async function slLoad() {
+  clearTimeout(sl.timer);
+  try { sl.d = await api("/api/second-look"); } catch { return; }
+  slDraw();
+  if (sl.d.running || sl.d.waiting) sl.timer = setTimeout(function again() {
+    if (document.hidden || !$("#lab")?.classList.contains("active") || $("#lab-body")?.hidden) sl.timer = setTimeout(again, 5000); else slLoad();
+  }, 3000);
+}
+function slDraw() {
+  const box = $("#sl-card"), d = sl.d; if (!box || !d) return;
+  const j = d.running, p = (j && j.progress) || {}, b = (act, text, cls = "") => `<button class="btn sm ${cls}" data-sl="${act}">${text}</button>`;
+  const del = b("delete", "🗑 Delete the test's data", "ghost pt-del");
+  let body;
+  if (j) {
+    const who = SL[p.model] || "", pc = p.total ? Math.round(100 * p.done / p.total) : 0;
+    const what = { "paused while you watch": "Paused while you watch", "reading the frames": `Reading the frames: ${(p.done || 0).toLocaleString()} of ${(p.total || 0).toLocaleString()}`,
+      "getting a model ready": `Getting ${who} ready…`, looking: `Looking closely with ${who}`, comparing: "Your concepts are learning where to look…" }[p.stage] || "Getting ready…";
+    body = `<p>${what}${p.eta_s ? ` <span class="faint">· about ${ptTime(p.eta_s)} left for this step</span>` : ""}</p>
+      <div class="lab-prog"><i style="width:${pc}%"></i></div><div class="row"><button class="btn sm" data-sl="stop" data-job="${esc(j.id)}">Stop</button></div>`;
+  } else if (d.waiting) body = `<p>Waiting for ${esc(d.waiting.after || "other work")} to finish. It starts by itself.</p><div class="row">${b("unwait", "Cancel")}</div>`;
+  else if (d.result) body = slResult(d.result) + `<div class="row">${del}</div>`;
+  else body = `<p>Small details get lost when Peaks sums a whole frame up. This finds out whether <b>looking closely</b> at what a concept finds would sort out the wrong ones.</p>
+      <p>${d.concepts ? `It replays ${plural(d.marks, "frame")} you already marked, from ${plural(d.concepts, "concept")}. Nothing for you to grade.` : ""}
+        ${d.concepts < d.fewest ? `It needs ${d.fewest} flat concepts with at least ${d.least} Yes and ${d.least} No each.` : ""}</p>
+      <p class="faint small">Runs once, only when you start it, and pauses while you watch. Your concepts, marks and library don't change. It needs about ${Math.max(1, Math.ceil(d.gb || 0))} GB of disk while it runs. DINOv3 takes part if it's set up; without it, it's left out.</p>
+      ${d.error ? `<p class="small lab-err">${esc(d.error)}</p>` : ""}
+      <div class="row">${d.concepts || d.started ? b("run", d.started ? "Carry on" : "Start second look test", "pri") : ""}${d.started ? del : ""}</div>`;
+  box.innerHTML = `<div class="card pad lab-card pt-card ey"><h3>Second look test</h3>${body}</div>`;
+}
+function slResult(r) {
+  const T = r.options, pct = (x) => (x == null ? "–" : `${(100 * x).toFixed(1)}%`), pts = (x) => `${x >= 0 ? "+" : "−"}${Math.abs(100 * x).toFixed(1)}`, os = Object.keys(T), w = r.best && T[r.best];
+  const top = os.reduce((a, o) => (!a || T[o].gain > T[a].gain ? o : a), ""), show = r.best || top, t = T[show];
+  const say = w ? `It works, with ${SL[r.best]}` : r.few ? "Too few concepts to tell" : "Not proven: leave things as they are";
+  const why = r.few ? `Only ${plural(r.concepts.length, "concept")} had enough marks.` : t.why.length ? `It fell short: ${esc(t.why.join("; "))}.` : "";
+  const about = w ? `Right on ${pct(w.right)} of your marks, against ${pct(r.today)} today. It would take out ${pct(w.removed)} of the wrong finds and keep ${pct(w.kept)} of the right ones. ${plural(w.used, "concept")} of ${r.concepts.length} would use it; looking at their best 500 finds each would take about ${ptTime(w.seconds)}.` : why;
+  const table = `<div class="ey-scroll"><table class="htab ey-t"><thead><tr><th>Second look with</th><th title="On scenes it didn't learn from">Right on your marks</th><th>Concepts better / worse</th><th>Wrong finds removed</th><th>Right finds kept</th></tr></thead><tbody>
+    <tr><td>None (today)</td><td>${pct(r.today)}</td><td></td><td></td><td></td></tr>${os.map((o) => `<tr class="${o === r.best ? "ey-win" : ""}"><td>${esc(SL[o])}</td><td>${pct(T[o].right)} <span class="faint">${pts(T[o].gain)}</span></td><td class="ey-n">${T[o].better} / ${T[o].worse}</td><td>${pct(T[o].removed)}</td><td>${pct(T[o].kept)}</td></tr>`).join("")}</tbody></table></div>`;
+  const each = r.concepts.slice().sort((a, b) => (b.right[show] - b.today) - (a.right[show] - a.today)).map((c) => `<tr><td>${esc(c.name)}<br><span class="faint small">${c.yes} Yes, ${c.no} No</span></td><td>${pct(c.today)}</td><td>${pct(c.right[show])}${c.used[show] ? "" : '<br><span class="faint small">keeps to today\'s</span>'}</td></tr>`).join("");
+  const left = Object.entries(r.skipped || {}).map(([k, e]) => `<p class="small">${esc(SL[k])} was left out.<br><span class="faint">${esc(e)}</span></p>`).join("");
+  return `<p class="pt-say">${esc(say)}</p><p>${about}</p>${os.length ? table : ""}${left}
+    ${os.length ? `<details><summary>Each concept, with ${esc(SL[show])}</summary><div class="ey-scroll"><table class="htab ey-t"><thead><tr><th>Concept</th><th>Today</th><th>With a second look</th></tr></thead><tbody>${each}</tbody></table></div></details>` : ""}
+    ${r.bad ? `<p class="faint small">${plural(r.bad, "frame")} couldn't be read.</p>` : ""}`;
+}
+async function slDo(act, el) {
+  if (sl.busy || (act === "delete" && !confirm("Delete everything the second look test saved, its answer included?"))) return;
+  sl.busy = true;
+  try {
+    if (act === "run") { const r = await api("/api/second-look/run", { method: "POST" }); if (r.queued) toast(`Queued: it starts after ${r.after}`); }
+    else if (act === "stop") { await api(`/api/jobs/${el.dataset.job}/cancel`, { method: "POST" }); toast("Stopping. What's done is kept"); }
+    else if (act === "unwait") await api("/api/jobs/waiting/secondlook", { method: "DELETE" });
+    else if (act === "delete") { await api("/api/second-look", { method: "DELETE" }); toast("Second look test data deleted"); }
+    await slLoad();
+  } catch (e) { toast(e.message, true); } finally { sl.busy = false; }
+}
+document.addEventListener("click", (e) => { const b = e.target.closest("[data-sl]"); if (b) slDo(b.dataset.sl, b); });
 // --- the pose test: batches made from how people are placed, against today's Positions — judged blind ----
 const pt = { d: null, i: null, timer: null, busy: false };
 const ptTime = (s) => { const m = Math.max(1, Math.round((s || 0) / 60)), h = Math.floor(m / 60); return m < 60 ? plural(m, "minute") : h < 10 && m % 60 ? `${plural(h, "hour")} ${m % 60} min` : plural(Math.round(m / 60), "hour"); };
@@ -9018,7 +9076,7 @@ const JOB_LABEL = { embed: "Embedding", ingest: "Ingest", score: "Writing marker
   warmup: "Starting up", backup: "Backing up", restore: "Restoring", "perf-photos": "Performer photos",
   hear: "Hearing", motion: "Motion", zoom: "Moment zoom", lab: "Model trial", picture: "Picture quality",
   "picture-dupes": "Picture: duplicates", upgrades: "Upgrades search", seedbox: "Seedbox",
-  discover: "Discover", cxgroups: "Finding patterns", posetest: "Pose test", eyetest: "Eye test", posecheck: "Sorting positions", "perf-grab": "Her 4K scenes", pickmarkers: "Pick markers", faces: "Faces" };
+  discover: "Discover", cxgroups: "Finding patterns", posetest: "Pose test", eyetest: "Eye test", secondlook: "Second look test", posecheck: "Sorting positions", "perf-grab": "Her 4K scenes", pickmarkers: "Pick markers", faces: "Faces" };
 // one colour per task family — the tray and the Activity log share it
 const JOB_FAMILY = { ingest: "ingest", embed: "embed", fix: "embed", warmup: "embed", hear: "hear", motion: "motion",
   zoom: "zoom", lab: "zoom", library: "stash", dupes: "stash", score: "stash", sync: "sync", backup: "sync",
