@@ -43,6 +43,8 @@ def _at(key, t) -> tuple[str, float]:
 
 
 class CloserMixin:
+    closer_after = 0.0         # when to look again at a concept you were teaching just now (0: none)
+
     # --- what's kept ---------------------------------------------------------------------
 
     def _cl_dir(self):
@@ -172,6 +174,7 @@ class CloserMixin:
 
     def _cl_todo(self) -> list[tuple[str, str]]:
         """[(concept, "ask" whether it helps | "again": it does, but there's something new)], in order."""
+        self.closer_after = 0.0
         if self._hl_loaded(self._model_name()) is None:
             return []
         store, recs, reg, now, out = self._cx_store(), self._cl_recs(), self._cx_reg(), time.time(), []
@@ -183,11 +186,16 @@ class CloserMixin:
             rec = recs.get(slug) or self._cl_tested(slug, n) or {}
             if min(n) < sl.LEAST or rec.get("off") or self._cx_probe(slug) is None:
                 continue
-            if now - max(float(m.ts or 0) for m in marks) < QUIET:
+            ask = "helps" not in rec or grown(rec["marks"], n)
+            if not ask and not (rec["helps"] and rec.get("sig") != self._cl_sig(slug, marks)):
                 continue
-            if "helps" not in rec or grown(rec["marks"], n):
+            quiet = max(float(m.ts or 0) for m in marks) + QUIET
+            if now < quiet:
+                self.closer_after = min(self.closer_after or quiet, quiet)
+                continue
+            if ask:
                 out.append((0 if rec.get("helps") else 1, -gain.get(slug, 0.0), slug, "ask"))
-            elif rec["helps"] and rec.get("sig") != self._cl_sig(slug, marks):
+            else:
                 out.append((0, -gain.get(slug, 0.0), slug, "again"))
         return [(slug, what) for *_, slug, what in sorted(out)]
 

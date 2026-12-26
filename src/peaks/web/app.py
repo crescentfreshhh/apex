@@ -4601,12 +4601,14 @@ def _start_closer(service: Service, jobs: JobManager):
             or not service.index_loaded()):
         return None
     _closer_next["at"] = _t.time() + 600
-    _closer_next["missed"] = True                   # your answers wake nothing: it looks again by itself
     if not service.closer_due():
         jobs.pause_pop("closer")
+        if service.closer_after:                    # you were teaching just now: once you've been done a while
+            _closer_next.update(at=service.closer_after, missed=True)
         return None
     if getattr(service, "_cl_error", None):
         _closer_next["at"] = _t.time() + 3600
+        _closer_next["missed"] = True           # retry after the back-off
     try:
         j = jobs.start("closer", service.run_closer, blockers=_others("closer"))
     except RuntimeError:

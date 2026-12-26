@@ -190,10 +190,10 @@ def test_what_the_test_said_no_to_waits_until_theres_more(two):
 @flat
 def test_not_while_youre_teaching(two, monkeypatch):
     monkeypatch.setattr(C, "QUIET", 300.0)
-    assert not two.closer_due()
+    assert not two.closer_due() and 200 < two.closer_after - time.time() <= 300        # and it knows when to look again
     now = time.time
     monkeypatch.setattr(C.time, "time", lambda: now() + 400)
-    assert two.closer_due()
+    assert two.closer_due() and not two.closer_after
 
 
 @flat
@@ -244,7 +244,7 @@ def test_starts_by_itself_when_nothing_else_runs(monkeypatch):
             return kind
 
     class S:
-        due, _cl_error, run_closer = True, None, None
+        due, _cl_error, run_closer, closer_after = True, None, None, 0.0
         index_loaded = lambda self: True  # noqa: E731
         closer_due = lambda self: self.due  # noqa: E731
     j, s, now = Jobs(), S(), [1e9]
@@ -259,7 +259,10 @@ def test_starts_by_itself_when_nothing_else_runs(monkeypatch):
     assert A._start_closer(s, j) == "closer" and A._start_closer(s, j) is None  # not again for ten minutes
     now[0] += 601
     s.due = False
-    assert A._start_closer(s, j) is None
-    s.due, s._cl_error = True, "no"
+    assert A._start_closer(s, j) is None and not A._closer_next["missed"]       # nothing to do: it doesn't ask again by itself
     now[0] += 601
+    s.closer_after = now[0] + 120
+    assert A._start_closer(s, j) is None and A._closer_next == {"at": now[0] + 120, "missed": True}
+    s.due, s._cl_error = True, "no"
+    now[0] += 121
     assert A._start_closer(s, j) == "closer" and A._closer_next["at"] == now[0] + 3600

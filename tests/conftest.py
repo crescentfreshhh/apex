@@ -65,4 +65,5 @@ def _no_leftover_concept_pass(monkeypatch):
             t.cancel()
     for t in threading.enumerate():
         if t.name == "peaks-highlights-warm":
+            t._started.wait(30)                         # (seen in the moment before it has started)
             t.join(30)
