@@ -25,7 +25,7 @@ WEEK = 7 * 86400
 GAIN_OF = {"hear": "sound_gain", "motion": "motion_gain", "picture": "picture_gain", "zoom": "moment_gain"}
 LABEL = {"hear": "Hearing", "motion": "Motion", "picture": "Picture quality", "zoom": "Moment zoom",
          "faces": "Faces", "embed": "Embedding", "ingest": "Ingest", "fix": "Fix", "sync": "Sync",
-         "lab": "Lab trials", "posetest": "Pose test", "eyetest": "Eye test", "secondlook": "Second look test", "posecheck": "Sorting positions", "backup": "Backup", "warmup": "Loading the library", "taste-measure": "Taste measure",
+         "lab": "Lab trials", "posetest": "Pose test", "eyetest": "Eye test", "secondlook": "Second look test", "closer": "Second look", "posecheck": "Sorting positions", "backup": "Backup", "warmup": "Loading the library", "taste-measure": "Taste measure",
          "upgrades": "Upgrades", "seed-pull": "Seedbox pull"}
 
 

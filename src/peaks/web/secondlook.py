@@ -102,46 +102,81 @@ class Blend:
         return self._z(a, b) @ self.w + self.b
 
 
+class Study:
+    """What a concept learns from these marks today (`says`), and how each of them scored with a
+    version that hadn't seen its scene: that's what a closer look has to beat."""
+
+    def __init__(self, Xs, Xd, y, groups):
+        pick = lambda i: None if Xd is None else Xd[i]  # noqa: E731
+        self.y, (self.says, eyes) = y, today(Xs, Xd, y, groups)
+        self.inner, z, ok = eyetest.folds(y, groups), np.zeros(len(y)), np.zeros(len(y), bool)
+        for a, b in self.inner:
+            z[b], ok[b] = today(Xs[a], pick(a), y[a], groups[a], eyes)[0](Xs[b], pick(b)), True
+        self.k = np.flatnonzero(ok)
+        self.z = z
+
+
+def closer(study: Study, maps: list, helps: float = HELPS):
+    """(fn(today's scores, maps) → the blended score, the cut below which a find is set aside),
+    or None when looking closely doesn't help this concept."""
+    y, k, q = study.y, study.k, np.zeros(len(study.y))
+    if not len(k):
+        return None
+    for a, b in study.inner:
+        q[b] = look_for([maps[i] for i in a], y[a])([maps[i] for i in b])
+    z, q, y = study.z[k], q[k], y[k]
+    blend = Blend(z, q, y)
+    s = blend(z, q)
+    if balanced((s > 0) == (y == 1), y) - balanced((z > 0) == (y == 1), y) < helps:
+        return None
+    look, good = look_for(maps, study.y), s[(y == 1) & (z > 0)]
+    return lambda p, ms: blend(p, look(ms)), float(np.quantile(good, LOSE)) if len(good) else -np.inf
+
+
 def one_concept(Xs, Xd, maps: dict, y, groups, stopped=lambda: False) -> dict | None:
     """A concept judged with every option: {"today": which marks it gets right, "found": which it
     says yes to, options: {o: {"hit", "keep", "used"}}}. `maps`: {option: each mark's map}."""
     out = {"today": np.zeros(len(y), bool), "found": np.zeros(len(y), bool),
            "options": {o: {"hit": np.zeros(len(y), bool), "keep": np.ones(len(y), bool), "used": 0} for o in maps}}
-    pick = lambda A, i: None if A is None else A[i]  # noqa: E731
-    fs = eyetest.folds(y, groups)
-    seen = np.zeros(len(y), bool)
+    fs, seen = eyetest.folds(y, groups), np.zeros(len(y), bool)
     for tr, te in fs:
         seen[te] = True
-        f, eyes = today(Xs[tr], pick(Xd, tr), y[tr], groups[tr])
-        p = f(Xs[te], pick(Xd, te))
+        study = Study(Xs[tr], None if Xd is None else Xd[tr], y[tr], groups[tr])
+        p = study.says(Xs[te], None if Xd is None else Xd[te])
         out["today"][te], out["found"][te] = (p > 0) == (y[te] == 1), p > 0
-        # both scores for the frames learned from, by versions that hadn't seen them
-        inner = [(tr[a], tr[b]) for a, b in eyetest.folds(y[tr], groups[tr])]
-        z, ok = np.zeros(len(y)), np.zeros(len(y), bool)
-        for a, b in inner:
-            z[b], ok[b] = today(Xs[a], pick(Xd, a), y[a], groups[a], eyes)[0](Xs[b], pick(Xd, b)), True
         for o, M in maps.items():
             if stopped():
                 return None
-            q = np.zeros(len(y))
-            for a, b in inner:
-                q[b] = look_for([M[i] for i in a], y[a])([M[i] for i in b])
-            k, got = np.flatnonzero(ok), out["options"][o]
-            blend = Blend(z[k], q[k], y[k])
-            s = blend(z[k], q[k])
-            was, now = (z[k] > 0) == (y[k] == 1), (s > 0) == (y[k] == 1)
-            if balanced(now, y[k]) - balanced(was, y[k]) < HELPS:
+            got, better = out["options"][o], closer(study, [M[i] for i in tr])
+            if better is None:
                 got["hit"][te] = out["today"][te]
                 continue
-            v = blend(p, look_for([M[i] for i in tr], y[tr])([M[i] for i in te]))
-            good = s[(y[k] == 1) & (z[k] > 0)]
-            got["hit"][te], got["keep"][te] = (v > 0) == (y[te] == 1), v >= (np.quantile(good, LOSE) if len(good) else -np.inf)
+            v = better[0](p, [M[i] for i in te])
+            got["hit"][te], got["keep"][te] = (v > 0) == (y[te] == 1), v >= better[1]
             got["used"] += 1
     if not seen.all() or not fs:
         raise ValueError("its marks are from too few scenes")
     for got in out["options"].values():
         got["used"] = got["used"] * 2 > len(fs)
     return out
+
+
+def shrinker(some: list) -> tuple[np.ndarray, np.ndarray]:
+    """How to shrink a square to DIM numbers, from maps of ordinary moments."""
+    rng, X = np.random.default_rng(2), []
+    for M in some:
+        M = M.reshape(-1, M.shape[-1])
+        X.append(M[rng.choice(len(M), min(64, len(M)), replace=False)])
+    if not X:
+        raise RuntimeError("none of the frames could be read")
+    X = np.concatenate(X).astype(np.float32)
+    mu = X.mean(axis=0)
+    return mu, np.linalg.eigh((X - mu).T @ (X - mu))[1][:, ::-1][:, :DIM].astype(np.float32)
+
+
+def shrink(M: np.ndarray, mu: np.ndarray, W: np.ndarray) -> np.ndarray:
+    v = (M.reshape(-1, M.shape[-1]) - mu) @ W
+    return (v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-6)).astype(np.float16)
 
 
 def judge(rows: list[dict], cost: dict) -> dict:
@@ -256,15 +291,18 @@ class SecondLookMixin:
             cx.append({"slug": c["slug"], "name": c["name"], "rows": rows, "y": y})
         if not cx:
             raise RuntimeError(f"this needs flat concepts with at least {LEAST} yes and {LEAST} no marks each. Teach one a little further first")
-        side, rng = self._cx_side(idx, False), np.random.default_rng(1)
-        pool = [(k, a, b) for k, (a, b) in idx._key_rows.items() if b > a and side[a] and str((idx.key_meta.get(k) or {}).get("scene_id")) in paths]
         n = len(frames)
+        frames += [list(f) for f in self._sl_ordinary(idx, paths) if f[:2] not in at]          # never one you marked
+        return {"frames": frames, "marked": n, "concepts": cx, "paths": {s: paths[s] for s in {f[2] for f in frames}}, "model": self._model_name(), "clip": self._cx_clip_name()}
+
+    def _sl_ordinary(self, idx, paths) -> list[tuple]:
+        """Moments at random, each from another flat scene: [(key, time, scene)]."""
+        side, rng, out = self._cx_side(idx, False), np.random.default_rng(1), []
+        pool = [(k, a, b) for k, (a, b) in idx._key_rows.items() if b > a and side[a] and str((idx.key_meta.get(k) or {}).get("scene_id")) in paths]
         for i in rng.permutation(len(pool))[:RANDOM]:
             k, a, b = pool[i]
-            t = round(float(idx.times[rng.integers(a, b)]), 2)
-            if (k, t) not in at:                       # never one you marked
-                frames.append([k, t, str(idx.key_meta[k]["scene_id"])])
-        return {"frames": frames, "marked": n, "concepts": cx, "paths": {s: paths[s] for s in {f[2] for f in frames}}, "model": self._model_name(), "clip": self._cx_clip_name()}
+            out.append((k, round(float(idx.times[rng.integers(a, b)]), 2), str(idx.key_meta[k]["scene_id"])))
+        return out
 
     def _sl_run(self, job) -> dict:
         from .. import sampling
@@ -341,39 +379,21 @@ class SecondLookMixin:
             with Image.open(pic(i)) as im:
                 return im.convert("RGB")
 
-        def see(ims, size=[BATCH]):  # noqa: B006 — what fits the card is remembered
-            out = []
-            while len(out) < len(ims):
-                try:
-                    t0, some = time.time(), ims[len(out):len(out) + size[0]]
-                    out += m.embed_map(some, LOOKS[which])
-                    spent.append((time.time() - t0) / len(some))
-                except RuntimeError as exc:            # a big frame on a small card: fewer at a time
-                    if "out of memory" not in str(exc) or size[0] == 1:
-                        raise
-                    size[0] = max(1, size[0] // 2)
-                    self._ey_free()
-            return out
-        m, spent, at = self._ey_model(which), [], self._sl_dir() / "maps"
+        m, spent, at, size = self._ey_model(which), [], self._sl_dir() / "maps", [BATCH]
+        see = lambda ims: self._sl_see(m, which, ims, size, spent)  # noqa: E731
         try:
             with ThreadPoolExecutor(eyetest.GRABS) as pool:
                 if which == "dino":
                     self._sl_same(m, plan, [(i, im) for i, im in enumerate(pool.map(load, range(min(plan["marked"], 48)))) if im is not None], idx)
                 f = at / f"{which}-by.npz"
                 if not f.exists():                     # what squares are usually like: from moments nobody marked
-                    rng, X = np.random.default_rng(2), []
-                    its = list(range(plan["marked"], len(plan["frames"]))) or list(range(plan["marked"]))
+                    some, its = [], list(range(plan["marked"], len(plan["frames"]))) or list(range(plan["marked"]))
                     for j in range(0, len(its), CHUNK):
                         if wait(model=which, done=0, total=total):
                             return True
-                        for M in see([im for im in pool.map(load, its[j:j + CHUNK]) if im is not None]):
-                            M = M.reshape(-1, M.shape[-1])
-                            X.append(M[rng.choice(len(M), min(64, len(M)), replace=False)])
-                    if not X:
-                        raise RuntimeError("none of the frames could be read")
-                    X = np.concatenate(X).astype(np.float32)
-                    mu = X.mean(axis=0)
-                    W = np.linalg.eigh((X - mu).T @ (X - mu))[1][:, ::-1][:, :DIM].astype(np.float32)
+                        some += [M.astype(np.float16) for M in see([im for im in pool.map(load, its[j:j + CHUNK]) if im is not None])]
+                    mu, W = shrinker(some)
+                    del some
                     self._sl_save(f, mu=mu, W=W)
                 with np.load(f) as z:
                     mu, W = z["mu"], z["W"]
@@ -385,8 +405,7 @@ class SecondLookMixin:
                     got: dict = {}
                     for k in range(0, len(on), BATCH):
                         for i, M in zip(on[k:k + BATCH], see([ims[i] for i in on[k:k + BATCH]])):
-                            v = (M.reshape(-1, M.shape[-1]) - mu) @ W
-                            got[i] = (v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-6)).astype(np.float16)
+                            got[i] = shrink(M, mu, W)
                         stage(stage="looking", model=which, done=total - len(todo) + j + (k + BATCH) / max(1, len(on) + BATCH), total=total)
                         if k + BATCH < len(on) and stopped():
                             return True
@@ -399,6 +418,21 @@ class SecondLookMixin:
             if spent:
                 self._sl_edit(lambda s: s.setdefault("cost", {}).__setitem__(which, float(np.median(spent[1:] or spent))))
         return False
+
+    def _sl_see(self, m, which: str, ims: list, size: list, spent: list) -> list:
+        """The maps of these frames, `size[0]` at a time: fewer when they don't fit the card."""
+        out: list = []
+        while len(out) < len(ims):
+            try:
+                t0, some = time.time(), ims[len(out):len(out) + size[0]]
+                out += m.embed_map(some, LOOKS[which])
+                spent.append((time.time() - t0) / len(some))
+            except RuntimeError as exc:
+                if "out of memory" not in str(exc) or size[0] == 1:
+                    raise
+                size[0] = max(1, size[0] // 2)
+                self._ey_free()
+        return out
 
     @staticmethod
     def _sl_save(f, **its) -> None:

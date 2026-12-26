@@ -1733,11 +1733,11 @@ function applyMatchFilter(from = 0) {
   renderHits(shown, null, max, +from || 0);   // sets lastHits to the filtered set (save/push use it)
   const el = $("#search-count"), all = cx?.found?.moments || 0, whole = shown.length === searchResults.length;
   $("#fd-swipe").hidden = !(cx?.weak && isPhone() && shown.length);
-  $("#fd-order").hidden = !cx; $("#match-w").hidden = !!(cx?.weak || cx?.teach); $("#results").classList.toggle("teach", !!cx?.teach);
-  document.querySelectorAll("#fd-order button").forEach((b) => { const on = b.dataset.fdWeak === (cx?.teach ? "teach" : cx?.weak ? "1" : ""); b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+  $("#fd-order").hidden = !cx; $("#match-w").hidden = !!(cx?.weak || cx?.teach || cx?.aside); $("#results").classList.toggle("teach", !!cx?.teach);
+  document.querySelectorAll("#fd-order button").forEach((b) => { const on = b.dataset.fdWeak === (cx?.aside ? "aside" : cx?.teach ? "teach" : cx?.weak ? "1" : ""); b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
   const more = $("#fd-next"), left = cx && whole ? (cx.teach ? 1 : cx.weak ? cx.found.more : all - Math.min(max, shown.length)) : 0;
   more.hidden = !(left > 0 || cx?.weak); if (!more.hidden) more.innerHTML = left > 0 ? `<button class="btn" data-fd-next>${cx.teach ? "More" : cx.weak ? `Next ${Math.min(left, FD_WEAK)}` : `Show ${Math.min(left, PREVIEW_MAX).toLocaleString()} more`}</button>` : '<span class="faint">That\'s the last of them.</span>';
-  if (cx && whole && el) el.textContent = cx.teach ? `${plural(shown.length, "frame")} to answer, then the next set loads` : cx.weak ? `${plural(all, "scene")} you haven't answered. These are the least sure` : `Showing ${Math.min(shown.length, max).toLocaleString()} of ${all.toLocaleString()} matches`;
+  if (cx && whole && el) el.textContent = cx.teach ? `${plural(shown.length, "frame")} to answer, then the next set loads` : cx.weak ? `${plural(all, "scene")} you haven't answered. These are the least sure` : cx.aside ? `${plural(all, "moment")} the second look set aside` : `Showing ${Math.min(shown.length, max).toLocaleString()} of ${all.toLocaleString()} matches`;
   else if (el) el.textContent = `Showing ${Math.min(shown.length, max).toLocaleString()} of ${shown.length.toLocaleString()}` +
     (shown.length !== searchResults.length ? ` (of ${searchResults.length.toLocaleString()} matches)` : " matches");
 }
@@ -1849,7 +1849,8 @@ async function fdRun(again = false) {
     $("#fd-next").hidden = true;
     if (!again) { $("#results-bar").hidden = true; $("#results").innerHTML = `<p class="dim">${s.kind === "text" ? "Searching…" : s.teach ? "Finding frames to ask you about…" : s.kind === "concept" ? "Finding its moments…" : "Finding similar moments…"}</p>`; $("#content").scrollTo(0, 0); }
     const as = to ? `&concept=${encodeURIComponent(to)}` : "";
-    const weak = s.weak ? `&weakest=true&skip=${[...s.skip].slice(-600).join(",")}` : "";
+    const weak = s.weak ? `&weakest=true&skip=${[...s.skip].slice(-600).join(",")}` : s.aside ? "&aside=true" : "";
+    if (s.kind === "concept") fdCloser(s);
     try {
       await fd.q;                                                       // your last answers count
       const d = s.kind === "frame" ? await api(`/api/search/similar?find=true&key=${encodeURIComponent(s.key)}&t=${s.t}${as}` + searchQuery())
@@ -1870,8 +1871,8 @@ async function fdRun(again = false) {
     }
   }
   if (g !== fd.gen) return false;
-  onSearchResults(s.items, !!(s.weak || s.teach)); fdCur();
-  if (s.kind === "concept" && (s.weak || s.teach) && !s.items.length) { $("#results-bar").hidden = false; $("#fd-order").hidden = false; $("#match-w").hidden = true; $("#search-count").textContent = ""; }
+  onSearchResults(s.items, !!(s.weak || s.teach || s.aside)); fdCur();
+  if (s.kind === "concept" && (s.weak || s.teach || s.aside) && !s.items.length) { $("#results-bar").hidden = false; $("#fd-order").hidden = false; $("#match-w").hidden = true; $("#search-count").textContent = ""; }
   fdDraw();
   if (s.kind === "concept" && !s.items.length) $("#results").innerHTML = `<p class="dim">${esc(s.found?.why || "Nothing shows it clearly enough yet. Teach it some more and try again.")}</p>`;
   if (kept) $("#content").scrollTop = s.y || 0;
@@ -1890,7 +1891,7 @@ async function fdNext(b) {
   const g = fd.gen, had = s.show || PREVIEW_MAX, id = fdId;
   try {
     await fd.q;
-    const d = await api(`/api/search/text?q=${encodeURIComponent(s.name)}&concept=${encodeURIComponent(s.slug)}&start=${had}` + searchQuery());
+    const d = await api(`/api/search/text?q=${encodeURIComponent(s.name)}&concept=${encodeURIComponent(s.slug)}&start=${had}${s.aside ? "&aside=true" : ""}` + searchQuery());
     if (g !== fd.gen) return;
     const top = searchResults.slice(0, had), seen = new Set(top.map(id)), next = d.items.filter((h) => !seen.has(id(h)));      // (your answers may have moved some since)
     next.forEach((h) => { h.saidTo = h.cx || s.to; seen.add(id(h)); });
@@ -1901,10 +1902,10 @@ async function fdNext(b) {
     applyMatchFilter(had); fdPaintAll();
   } catch (e) { toast(e.message, true); if (b) b.disabled = false; }
 }
-function fdList(which) {                                                // "" surest first, "1" least sure first, "teach"
-  const s = fdStep(), on = !!which; if (s?.kind !== "concept" || (s.teach ? "teach" : s.weak ? "1" : "") === which) return;
+function fdList(which) {                                                // "" surest first, "1" least sure first, "teach", "aside" (what the second look set aside)
+  const s = fdStep(), on = !!which; if (s?.kind !== "concept" || (s.aside ? "aside" : s.teach ? "teach" : s.weak ? "1" : "") === which) return;
   if (which === "teach" && isPhone()) return cxdOpen(s.slug, "teach", "find");
-  s.weak = which === "1"; s.teach = which === "teach"; s.items = null; fd.undo = null;
+  s.weak = which === "1"; s.teach = which === "teach"; s.aside = which === "aside"; s.items = null; fd.undo = null;
   if (on && fd.to !== s.slug) fd.to = s.slug;                           // what you say here is about this one
   return fdRun();
 }
@@ -1930,7 +1931,7 @@ async function fdRestUndo() {
   try {
     await save; fd.undo = null;
     for (const h of u.hs) fdSet(u.slug).delete(fdId(h));
-    if (fdStep() === u.step) { u.step.items = u.items; u.step.skip = u.skip; u.step.found = u.found; u.step.y = 0; u.step.weak = true; u.step.teach = false; fd.busy = false; fdRun(); }       // the page they were on
+    if (fdStep() === u.step) { u.step.items = u.items; u.step.skip = u.skip; u.step.found = u.found; u.step.y = 0; u.step.weak = true; u.step.teach = u.step.aside = false; fd.busy = false; fdRun(); }       // the page they were on
     loadConcepts(true).then(() => fdTop());
   } catch (x) { toast(`Couldn't take them back: ${x.message}`, true); }
   fd.busy = false; fdBar();
@@ -1984,9 +1985,9 @@ function fdTop() {                                                      // what 
     el.of = is;
     el.innerHTML = `<div class="fd-c" data-cx="${esc(c.slug)}"><div class="fd-c-t"><h1>${esc(c.name)}${cxTag(c)}</h1><div class="fd-m">${how}</div>
         <div class="row"><button class="btn pri" data-fd-teach>Teach</button>${isPhone() ? `<button class="btn" data-fd-fold aria-expanded="${$("#explore").classList.contains("fd-open")}">More</button>` : ""}<button class="btn" data-fd-full title="Teach with the frames filling the screen">Full screen</button><button class="btn" data-cx-yesses>Yes frames</button>
-          <a class="btn" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank">Megaboard</a></div>${cxStrictRow(c)}</div>
+          <a class="btn" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank">Megaboard</a></div><div class="fd-cl small" hidden></div>${cxStrictRow(c)}</div>
         <div class="fd-side"><span class="fd-cap faint small"></span><div class="cx-strip fd-yes">${cxStrip(c)}</div><div class="cx-strip fd-edge" hidden></div></div></div>`;
-    el.querySelector(".fd-m").how = how; fdEdge(el.firstElementChild, null);
+    el.querySelector(".fd-m").how = how; fdEdge(el.firstElementChild, null); fdCloserShow();
     return;
   }
   if (el.of !== s) {
@@ -1997,6 +1998,31 @@ function fdTop() {                                                      // what 
   } else if (s.h.side && !el.querySelector(".cxf")) el.querySelector("p").insertAdjacentHTML("afterend", fdRow);
   fdPaint(el.firstElementChild);
 }
+// the second look: what it set aside among this concept's finds, for those it helps
+async function fdCloser(s) {
+  const put = (d) => { if (fdStep() === s) { s.cl = d; fdCloserShow(); } };
+  try { await fd.q; put(await api(`/api/concepts/${encodeURIComponent(s.slug)}/closer`)); } catch { /* the line stays as it was */ }
+}
+function fdCloserShow() {
+  const el = $("#fd-top .fd-cl"), s = fdStep(), d = s?.cl; if (!el) return;
+  const b = (a, t) => `<button class="btn sm ghost" data-fd-cl="${a}">${t}</button>`;
+  const say = !d || d.state === "few" ? "" : s.aside ? `<span>Set aside: they didn't hold up. Say Yes to any that's right, and it's back.</span>${b("back", "Back to its finds")}`
+    : d.state === "on" ? `<span><b>Second look:</b> checked ${d.checked.toLocaleString()}, ${d.aside ? `set ${d.aside.toLocaleString()} aside` : "none set aside"}</span>${d.aside ? b("show", "Show them") : ""}${b("off", "Turn off")}`
+      : d.state === "off" ? `<span>Second look is off for this one</span>${b("on", "Turn on")}`
+        : d.state === "no" ? "<span>Second look: it doesn't help this one, so it isn't used</span>"
+          : `<span>${d.error ? `Second look couldn't run: ${esc(d.error)}` : d.running ? `Second look: ${esc(d.running)}` : "Second look: it checks this one when nothing else is running"}</span>`;
+  el.hidden = !say; el.classList.toggle("on", !!s?.aside); if (el.dataset.say !== say) { el.dataset.say = say; el.innerHTML = say; }
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-fd-cl]"), s = fdStep(); if (!b || s?.kind !== "concept") return;
+  const act = b.dataset.fdCl;
+  if (act === "show" || act === "back") return void fdList(act === "show" ? "aside" : "");
+  b.disabled = true;
+  try {
+    s.cl = await api(`/api/concepts/${encodeURIComponent(s.slug)}/closer`, { ...FD_HEAD, body: JSON.stringify({ on: act === "on" }) });
+    if (fdStep() === s) { fdCloserShow(); if (!s.weak && !s.teach) await fdRun(true); }
+  } catch (err) { toast(err.message, true); b.disabled = false; }
+});
 // while you move the strictness slider: the last ones that still count, where your yes frames were
 function fdEdge(top, edge) {
   const e = top.querySelector(".fd-edge"), yes = top.querySelector(".fd-yes"), cap = top.querySelector(".fd-cap");
@@ -2141,7 +2167,7 @@ async function cxdOpen(slug, list, home = "") {
   history.pushState({ deck: 1 }, "", location.hash);                    // the phone's back button closes it
   fd.to = slug;
   if (here && list === "1" && s.weak && s.items?.length) return cxdGo();
-  s.weak = list === "1"; s.teach = list === "teach"; s.items = null; fd.undo = null;
+  s.weak = list === "1"; s.teach = list === "teach"; s.aside = false; s.items = null; fd.undo = null;
   return cxdLoad(() => fdRun());
 }
 async function cxdLoad(fn) {
@@ -9076,7 +9102,7 @@ const JOB_LABEL = { embed: "Embedding", ingest: "Ingest", score: "Writing marker
   warmup: "Starting up", backup: "Backing up", restore: "Restoring", "perf-photos": "Performer photos",
   hear: "Hearing", motion: "Motion", zoom: "Moment zoom", lab: "Model trial", picture: "Picture quality",
   "picture-dupes": "Picture: duplicates", upgrades: "Upgrades search", seedbox: "Seedbox",
-  discover: "Discover", cxgroups: "Finding patterns", posetest: "Pose test", eyetest: "Eye test", secondlook: "Second look test", posecheck: "Sorting positions", "perf-grab": "Her 4K scenes", pickmarkers: "Pick markers", faces: "Faces" };
+  discover: "Discover", cxgroups: "Finding patterns", posetest: "Pose test", eyetest: "Eye test", secondlook: "Second look test", closer: "Second look", posecheck: "Sorting positions", "perf-grab": "Her 4K scenes", pickmarkers: "Pick markers", faces: "Faces" };
 // one colour per task family — the tray and the Activity log share it
 const JOB_FAMILY = { ingest: "ingest", embed: "embed", fix: "embed", warmup: "embed", hear: "hear", motion: "motion",
   zoom: "zoom", lab: "zoom", library: "stash", dupes: "stash", score: "stash", sync: "sync", backup: "sync",

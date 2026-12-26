@@ -568,6 +568,7 @@ class ConceptsMixin:
                 store.remove(slug)
             (self._cx_dir() / f"{slug}.npz").unlink(missing_ok=True)
             self.__dict__.setdefault("_cx_cache", {}).pop(slug, None)
+        self._cl_forget(slug)
         return {"deleted": slug}
 
     # --- teaching ------------------------------------------------------------------------
@@ -1230,13 +1231,14 @@ class ConceptsMixin:
         return self.concept_found(name_or_slug, top_k=top_k, per_scene=per_scene)[0]
 
     def concept_found(self, name_or_slug: str, top_k: int | None = None, per_scene: int | None = 3,
-                      min_score: float = 0.0, start: int = 0, weakest: bool = False, skip=()) -> tuple[list, dict]:
+                      min_score: float = 0.0, start: int = 0, weakest: bool = False, skip=(), closer: str = "") -> tuple[list, dict]:
         """(moments, {"moments", "scenes"}): the frames more likely than not to show the concept,
         from every scene that has one. At most `per_scene` a scene (None: every frame), its strongest
         and apart from each other. When `top_k` cuts, every scene's best goes before anyone's second;
         `start` (whole `top_k`s of them) goes on from there. `weakest`: the scenes it's least sure of that
         still count, by their strongest moment, without those you've answered on or `skip`.
-        The counts are from before that cut."""
+        The counts are from before that cut. What the second look set aside (`closer.py`) is left out
+        and counted; `closer`: "no" leaves it in, "only" lists just those."""
         from ..search import Hit
 
         slug = self._cx_slug_of(name_or_slug)
@@ -1245,6 +1247,12 @@ class ConceptsMixin:
             raise LookupError("teach this concept first — mark a few yes and no")
         idx = self.index(self._model_name())
         raw, usable, strict = p, self._cx_usable(slug, idx), self._cx_strict(slug)
+        aside = np.zeros(0, np.int64) if weakest or closer == "no" else self._cl_rows(idx, self._cl_aside(slug))
+        if closer == "only":
+            rows = aside[usable[aside]]
+            rows = rows[np.argsort(-p[rows], kind="stable")]
+            return ([Hit(scene_id=idx.scene_ids[i], key=idx.keys[i], time=float(idx.times[i]), score=float(p[i])) for i in rows.tolist()],
+                    {"moments": len(rows), "scenes": len({idx.keys[i] for i in rows.tolist()}), **({} if len(rows) else {"why": "Nothing is set aside now."})})
         for at in range(strict, min(strict, 0) - 1, -1):      # so strict that nothing is left: the strictest that shows something
             p = shown(raw, at)
             rows = np.flatnonzero((p > 0.5) & usable)
@@ -1268,11 +1276,17 @@ class ConceptsMixin:
                      **({} if len(rows) else {"why": "That's all of them: you've been through every scene that counts."})})
         if per_scene is not None:
             rows, turn, _ = self._cx_apart(idx, rows, p, per_scene)
-            n_scenes = int((turn == 0).sum())
+            stay = ~np.isin(rows, aside)
+            rows, turn, gone = rows[stay], turn[stay], int((~stay).sum())
+            n_scenes = len({idx.keys[i] for i in rows.tolist()}) if gone else int((turn == 0).sum())
         else:
+            stay = ~np.isin(rows, aside)
+            rows, gone = rows[stay], int((~stay).sum())
             n_scenes = len({idx.keys[i] for i in rows.tolist()})
             turn = np.zeros(len(rows), np.int32)
-        found = {"moments": len(rows), "scenes": n_scenes, **({"eased": eased} if eased else {})}
+        found = {"moments": len(rows), "scenes": n_scenes, **({"eased": eased} if eased else {}), **({"aside": gone} if gone else {})}
+        if not len(rows):
+            return [], {**found, "why": "The second look set all of its finds aside."}
         if top_k is not None and len(rows) > top_k:
             rows = rows[np.lexsort((-p[rows], turn))[start:start + top_k]]
         elif start:

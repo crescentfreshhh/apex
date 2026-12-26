@@ -26,10 +26,10 @@ JOB_LABELS = {"embed": "Embedding", "ingest": "Ingest", "score": "Writing marker
               "library": "Updating Stash", "dupes": "Finding duplicates", "train": "Training taste",
               "taste-measure": "Measuring taste", "warmup": "Starting up", "backup": "Backing up",
               "restore": "Restoring", "perf-photos": "Performer photos", "hear": "Hearing", "motion": "Motion",
-              "zoom": "Moment zoom", "pickmarkers": "Pick markers", "lab": "Model trial", "faces": "Faces", "posetest": "Pose test", "eyetest": "Eye test", "secondlook": "Second look test", "posecheck": "Sorting batches", "discover": "Discover", "cxgroups": "Finding patterns", "perf-grab": "Her 4K scenes", "picture": "Picture quality",
+              "zoom": "Moment zoom", "pickmarkers": "Pick markers", "lab": "Model trial", "faces": "Faces", "posetest": "Pose test", "eyetest": "Eye test", "secondlook": "Second look test", "closer": "Second look", "posecheck": "Sorting batches", "discover": "Discover", "cxgroups": "Finding patterns", "perf-grab": "Her 4K scenes", "picture": "Picture quality",
               "picture-dupes": "Picture: duplicates", "upgrades": "Upgrades search", "seedbox": "Seedbox"}
 JOB_FAMILY = {"pickmarkers": "stash", "ingest": "ingest", "embed": "embed", "fix": "embed", "warmup": "embed", "hear": "hear",
-              "motion": "motion", "zoom": "zoom", "faces": "picture", "discover": "upgrades", "cxgroups": "taste", "perf-grab": "upgrades", "lab": "zoom", "posetest": "zoom", "eyetest": "zoom", "secondlook": "zoom", "posecheck": "taste", "library": "stash", "dupes": "stash",
+              "motion": "motion", "zoom": "zoom", "faces": "picture", "discover": "upgrades", "cxgroups": "taste", "perf-grab": "upgrades", "lab": "zoom", "posetest": "zoom", "eyetest": "zoom", "secondlook": "zoom", "closer": "zoom", "posecheck": "taste", "library": "stash", "dupes": "stash",
               "score": "stash", "sync": "sync", "backup": "sync", "restore": "sync", "train": "taste",
               "taste-measure": "taste", "playlist": "taste", "reel": "taste", "picture": "picture",
               "picture-dupes": "picture", "perf-photos": "picture", "upgrades": "upgrades", "seedbox": "upgrades"}
@@ -1202,10 +1202,11 @@ def create_app(cfg=None):
     def search_text(
         q: str, top_k: int = Query(60, ge=1, le=20000), taste: bool = False, per_scene: int = 3,
         min_score: float = 0.0, neg_weight: float = 0.5, enrich: int = Query(300, ge=0, le=5000), concept: str = "",
-        start: int = Query(0, ge=0), weakest: bool = False, skip: str = "",
+        start: int = Query(0, ge=0), weakest: bool = False, skip: str = "", aside: bool = False,
     ):
         """`concept`: one of yours by its id, whatever's in `q`. For those, `start`: only the next `enrich`
-        from there; `weakest`: the least sure that still count, without the scenes in `skip`."""
+        from there; `weakest`: the least sure that still count, without the scenes in `skip`; `aside`: only what
+        the second look set aside."""
         head, _, rest = q.partition(":")
         if not concept and head.strip().lower() in ("sound", "motion") and rest.strip():
             sense, what = head.strip().lower(), rest.strip()
@@ -1224,7 +1225,7 @@ def create_app(cfg=None):
             raise HTTPException(404, "teach this concept first: mark a few yes and no")
         if slugs:                                  # (flat and VR scenes both, when it's taught for both)
             each = [service.concept_found(s, top_k=top_k, per_scene=per_scene if per_scene > 0 else None, min_score=min_score,
-                                          start=start // top_k * top_k, weakest=weakest, skip=skip.split(",")) for s in slugs]
+                                          start=start // top_k * top_k, weakest=weakest, skip=skip.split(","), closer="only" if aside else "") for s in slugs]
             hits = sorted(((h, s) for s, (hs, _) in zip(slugs, each) for h in hs), key=lambda x: x[0].score if weakest else -x[0].score)[:top_k]
             if start:
                 hits = hits[start % top_k:][:enrich]
@@ -1237,6 +1238,8 @@ def create_app(cfg=None):
                 it["said"] = 1 if (it["key"], it["time"]) in yes[s] else None
                 it["side"] = "vr" if service._cx_is_vr(s) else "flat"
             out["found"] = {k: sum(f[k] for _, f in each) for k in ("moments", "scenes", *(("more",) if weakest else ()))}
+            if (gone := sum(f.get("aside", 0) for _, f in each)):
+                out["found"]["aside"] = gone
             out["found"].update({k: next(f[k] for _, f in each if f.get(k)) for k in ("eased", "why") if any(f.get(k) for _, f in each)})
             out["concept"] = q.strip()
             return out
@@ -3275,6 +3278,25 @@ def create_app(cfg=None):
         except (KeyError, TypeError, ValueError) as exc:
             raise HTTPException(400, f"bad mark: {exc}")
 
+    @app.get("/api/concepts/{name}/closer")
+    def concepts_closer(name: str):
+        """What the second look does for this concept (peaks.web.closer). Reads what was decided, no more."""
+        try:
+            out = service.concept_closer(name)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+        j = jobs.running("closer")
+        return {**out, "running": (j.progress or {}).get("stage") if j is not None else None}
+
+    @app.post("/api/concepts/{name}/closer")
+    def concepts_closer_set(name: str, body: dict = Body(...)):
+        try:
+            return service.concept_closer_set(name, bool(body.get("on")))
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
     @app.get("/api/concepts/{name}/search")
     def concepts_search(name: str, top_k: int = Query(60, ge=1, le=5000), per_scene: int = 3, enrich: int = Query(300, ge=0, le=5000)):
         try:
@@ -4279,8 +4301,8 @@ def _scheduled_embeds(service: Service, jobs: JobManager, state: dict, secs: flo
 # between scenes and resumes from its cache), and is started again once the library
 # work is done.
 ASKED = {"manual": True}    # a job you started yourself: "Pause jobs" leaves it alone
-PAUSABLE = ("lab", "posecheck", "posetest", "eyetest", "secondlook", "hear", "motion", "zoom", "picture", "faces")
-GPU_JOBS = ("embed", "ingest", "fix", "lab", "posecheck", "posetest", "eyetest", "secondlook", "hear", "motion", "zoom", "faces")
+PAUSABLE = ("lab", "posecheck", "posetest", "eyetest", "secondlook", "hear", "motion", "zoom", "picture", "faces", "closer")
+GPU_JOBS = ("embed", "ingest", "fix", "lab", "posecheck", "posetest", "eyetest", "secondlook", "hear", "motion", "zoom", "faces", "closer")
 LIBRARY_WORK = ("ingest", "embed", "fix", "warmup", "sync", "backup", "restore")
 WAY_WAIT_S = 180.0
 ALL_SCENES = 1_000_000      # "Run all": more than any library has          # how long heavy work waits for paused jobs to actually stop
@@ -4331,11 +4353,11 @@ def _others(kind: str) -> tuple[str, ...]:
 
 
 _BG_TARGETS = {"hear": lambda s: s.run_hear, "motion": lambda s: s.run_motion,
-               "zoom": lambda s: s.run_zoom, "picture": lambda s: s.run_picture, "faces": lambda s: s.run_faces, "posetest": lambda s: s.run_pose_trial, "eyetest": lambda s: s.run_eye_test, "secondlook": lambda s: s.run_second_look, "posecheck": lambda s: s.run_body_check}
+               "zoom": lambda s: s.run_zoom, "picture": lambda s: s.run_picture, "faces": lambda s: s.run_faces, "posetest": lambda s: s.run_pose_trial, "eyetest": lambda s: s.run_eye_test, "secondlook": lambda s: s.run_second_look, "closer": lambda s: s.run_closer, "posecheck": lambda s: s.run_body_check}
 
 
 # background work shares one lane — never two at once; what waits goes in this order
-RESUME_ORDER = ("lab", "posecheck", "posetest", "eyetest", "secondlook", "zoom", "hear", "motion", "faces", "picture")
+RESUME_ORDER = ("lab", "posecheck", "posetest", "eyetest", "secondlook", "zoom", "hear", "motion", "faces", "closer", "picture")
 
 
 def _bg_turn_taken(jobs: JobManager, kind: str) -> bool:
@@ -4359,7 +4381,7 @@ def _resume_paused(service: Service, jobs: JobManager) -> list[str]:
             k: e for k, e in waiting.items() if (e.get("args") or {}).get("manual")}
     if not waiting or any(jobs.running(k) for k in (*LIBRARY_WORK, *PAUSABLE)):
         return []
-    timers = {"hear": _hear_next, "motion": _motion_next, "zoom": _zoom_next, "faces": _faces_next}
+    timers = {"hear": _hear_next, "motion": _motion_next, "zoom": _zoom_next, "faces": _faces_next, "closer": _closer_next}
     for k in [k for k in RESUME_ORDER if k in waiting][:1]:
         e = waiting[k]
         args = e.get("args") or {}
@@ -4560,6 +4582,38 @@ def _start_faces(service: Service, jobs: JobManager):
         return None
     jobs.pause_pop("faces")
     return j
+
+
+_CLOSER_WAIT_FOR = (*_FACES_WAIT_FOR, "closer")
+_closer_next = {"at": 0.0}
+
+
+def _start_closer(service: Service, jobs: JobManager):
+    """Look closely at the finds of the concepts it helps, when nothing else runs. Checked at
+    most every 10 minutes; backs off an hour after a failure."""
+    import time as _t
+
+    if _t.time() < _closer_next["at"]:
+        _closer_next["missed"] = True               # asked too soon: the scheduler comes back then
+        return None
+    _closer_next["missed"] = False
+    if (jobs.stopped_by_you("closer") or any(jobs.running(k) for k in _CLOSER_WAIT_FOR) or _bg_turn_taken(jobs, "closer")
+            or not service.index_loaded()):
+        return None
+    _closer_next["at"] = _t.time() + 600
+    _closer_next["missed"] = True                   # your answers wake nothing: it looks again by itself
+    if not service.closer_due():
+        jobs.pause_pop("closer")
+        return None
+    if getattr(service, "_cl_error", None):
+        _closer_next["at"] = _t.time() + 3600
+    try:
+        j = jobs.start("closer", service.run_closer, blockers=_others("closer"))
+    except RuntimeError:
+        return None
+    jobs.pause_pop("closer")
+    return j
+
 
 
 def _rewarm(service: Service, jobs: JobManager):
@@ -4872,7 +4926,7 @@ def _next_local(now: float, hour: int, minute: int = 0) -> float:
 # library is loaded and PEAKS_QUIET_START_MIN minutes (default 5; 0 = off) have passed, and
 # then start one at a time, a minute apart — instead of all at once on the first tick.
 QUIET_HEAVY = ("measure", "backup", "dupe-drain", "watch", "embeds", "resume", "picture", "pick-markers",
-               "zoom", "hear", "motion", "faces", "seed-ingest", "upgrades")
+               "zoom", "hear", "motion", "faces", "closer", "seed-ingest", "upgrades")
 QUIET_GAP = 60.0
 
 
@@ -5063,6 +5117,7 @@ def _scheduler_steps(service: Service, jobs: JobManager, state: dict, _embed_the
         Step("hear", lambda: _start_hear(service, jobs), sense_next(_hear_next)),
         Step("motion", lambda: _start_motion(service, jobs), sense_next(_motion_next)),
         Step("faces", lambda: _start_faces(service, jobs), sense_next(_faces_next)),
+        Step("closer", lambda: _start_closer(service, jobs), sense_next(_closer_next)),
         Step("seed-ingest", lambda: _seed_ingest_go(service, jobs), seed_ingest_next),
         *[Step(f"seed-{k}", seedjob(k), seedjob_next(k)) for k in ("pull", "purge", "report")],
         Step("upgrades", upgrades, lambda now: service.upgrade_next()),
