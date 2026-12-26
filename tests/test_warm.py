@@ -76,7 +76,7 @@ def _sync(svc, monkeypatch, result, moved=None):
         return dict(result)
 
     monkeypatch.setattr(pl, "sync_cache", fake_sync)
-    svc.client = lambda: types.SimpleNamespace(iter_scenes=lambda: iter([types.SimpleNamespace(id="1")]))
+    svc.client = lambda: types.SimpleNamespace(iter_scenes=lambda: iter([types.SimpleNamespace(id="1", fingerprint="k1", path="/a.mp4")]))
     return svc.run_sync(prune=True)
 
 

@@ -556,7 +556,7 @@ def test_sync_job_lifecycle(client, monkeypatch):
 
     seen = {}
 
-    def fake_sync(self, job=None, prune=True, all_models=True):
+    def fake_sync(self, job=None, prune=True, all_models=True, force=False):
         seen["prune"] = prune
         job.log("- pruned k9")
         return {"cached": 2, "moved": 1, "orphaned": 1, "pruned": 1, "models": 1}

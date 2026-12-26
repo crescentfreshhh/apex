@@ -355,10 +355,13 @@ def test_ingest_asks_first_while_an_embed_runs(svc, monkeypatch):
         gate.set()
 
 
-def test_ingest_ends_by_removing_approved_same_file_copies(svc, stash):
+def test_ingest_ends_by_removing_approved_same_file_copies(svc, stash, tmp_path):
     stash.arriving = {}
     stash.s["1"]["files"] = [{"id": "a", "path": "/data/x/None_2.mp4", "size": 7, "oshash": "h"},
                              {"id": "b", "path": "/data/x/Clip.mp4", "size": 7, "oshash": "h"}]
+    from fakestash import on_disk
+
+    on_disk(stash, tmp_path / "disk")                    # the one that's kept has to be there
     out = svc.run_ingest()
     assert out["stages"]["same-file copies"] == "1 found — awaiting approval" and len(stash.s["1"]["files"]) == 2
     svc.save_copies_settings(approved=True)
