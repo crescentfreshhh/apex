@@ -219,7 +219,7 @@ class UpgradesMixin:
             e.pop("error", None)
             d["scenes"][sid] = e
             self._upg_save(d)
-        return {"scene_id": sid, "found": found}
+        return {"scene_id": sid, "found": pw.shown(found)}
 
     def upgrade_due(self) -> bool:
         s = self.upgrade_settings(reveal=True)
@@ -333,7 +333,8 @@ class UpgradesMixin:
         """The same release, fresh from Prowlarr: by guid + indexer, else (some
         indexers mint a new guid each search) the same indexer, title and size.
         Raises a plain error — with the list refreshed — when it's gone."""
-        fresh = self.upgrade_search(sid, client=client)["found"]
+        self.upgrade_search(sid, client=client)
+        fresh = (self._upg_load()["scenes"].get(sid) or {}).get("found") or []
         same = next((c for c in fresh if c["guid"] == cand["guid"] and c["indexer_id"] == cand["indexer_id"]), None)
         if same is None:
             size = cand.get("size") or 0
@@ -404,7 +405,7 @@ class UpgradesMixin:
                     "tier": r["tier"], "rating100": r.get("rating100"), "o_counter": r.get("o_counter"),
                     "quality": r.get("quality"), "size": r.get("size"), "picture": pics.get(sid),
                     "reasons": reasons if reasons is not None else self._upg_reasons(r, pics.get(sid)),
-                    "found": e.get("found") or [], "state": e.get("state") or "wanted",
+                    "found": pw.shown(e.get("found")), "state": e.get("state") or "wanted",
                     "searched_at": e.get("searched_at"), "grabbed": e.get("grabbed"),
                     "arrived_at": e.get("arrived_at")}
 

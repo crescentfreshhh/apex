@@ -345,3 +345,31 @@ def test_fetch_torrent_file_magnet_redirect_and_fallback():
     with pytest.raises(pw.ProwlarrError) as e:
         c.fetch_torrent("http://jarvis:9696/3/download?link=x")
     assert e.value.status == 404
+
+
+def test_prowlarrs_key_stays_with_prowlarr(svc, monkeypatch):
+    """A link that leads to a tracker's own site goes there without the key, and pages never get the link."""
+    import requests
+
+    class R:
+        def __init__(self, status=200, content=b"", headers=None):
+            self.status_code, self.content, self.headers, self.text = status, content, headers or {}, ""
+
+    class S:
+        headers, urls = {}, []
+
+        def get(self, url, **k):
+            self.urls.append(url)
+            return R(302, headers={"Location": "/again"} if url.endswith("link=x") else {"Location": "https://tracker.test/a.torrent"})
+    out = []
+
+    def plain(url, **k):
+        out.append((url, k.get("headers")))
+        return R(200, b"d4:infoe") if len(out) > 1 else R(301, headers={"Location": "https://cdn.test/b.torrent"})
+    monkeypatch.setattr(requests, "get", plain)
+    c = pw.ProwlarrClient("http://jarvis:9696", "k", session=S())
+    assert c.fetch_torrent("http://jarvis:9696/3/download?link=x") == ("torrent", b"d4:infoe")
+    assert S.urls == ["http://jarvis:9696/3/download?link=x", "http://jarvis:9696/again"]
+    assert out == [("https://tracker.test/a.torrent", None), ("https://cdn.test/b.torrent", None)]
+    got = pw.shown([{"guid": "g", "download_url": "http://jarvis:9696/x?apikey=k", "magnet_url": None}])
+    assert got == [{"guid": "g"}] and pw.shown(None) == []

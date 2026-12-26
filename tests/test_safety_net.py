@@ -59,3 +59,45 @@ def test_sync_asks_before_forgetting_a_good_part_of_the_library(svc, monkeypatch
     assert r["pruned"] == 30 and "held_back" not in r
     here(65)
     assert svc.run_sync()["pruned"] == 5                                   # a few deletes: as always
+
+
+def test_a_damaged_list_is_set_aside_not_overwritten(tmp_path):
+    from peaks.config import Config
+    from peaks.web.service import Service
+
+    cfg = Config()
+    cfg.embedding.cache_dir, cfg.modeling.dir = str(tmp_path / "c"), str(tmp_path / "m")
+    svc = Service(cfg)
+    for path, read, empty in ((svc._orph_path(), svc._orph_no, {}), (svc._dq_path(), lambda: svc._dq()["items"], []),
+                              (svc._dupe_ignore_path(), svc._dupe_ignored, set()), (svc._pr_path(), svc._pr_state, {})):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"half": ')
+        assert read() == empty and [f.read_text() for f in path.parent.glob(path.name + ".damaged-*")] == ['{"half": '], path
+
+
+def test_a_collection_with_a_dot_in_its_name(tmp_path):
+    from peaks.config import Config
+    from peaks.web.service import Service
+
+    cfg = Config()
+    cfg.embedding.cache_dir, cfg.modeling.dir = str(tmp_path / "c"), str(tmp_path / "m")
+    svc = Service(cfg)
+    svc.save_collection("Vol. 1", [], live=True, query="a")
+    svc.save_collection("Vol. 2", [], live=True, query="b")
+    safe = [c["safe"] for c in svc.list_collections()]
+    assert len(safe) == 2 and all(svc.load_collection(s)["name"] in ("Vol. 1", "Vol. 2") for s in safe)
+    assert svc.delete_collection(safe[0])["removed"] and [c["safe"] for c in svc.list_collections()] == safe[1:]
+
+
+def test_an_accented_password_works(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from peaks.config import Config
+    from peaks.web.app import create_app
+
+    cfg = Config()
+    cfg.embedding.cache_dir, cfg.modeling.dir = str(tmp_path / "c"), str(tmp_path / "m")
+    cfg.auth.password = "légendé"
+    c = TestClient(create_app(cfg))
+    assert c.post("/api/login", json={"password": "legende"}).status_code == 401
+    assert c.post("/api/login", json={"password": "légendé"}).status_code == 200

@@ -530,11 +530,11 @@ input[type=checkbox] { accent-color: var(--accent); }
 .num { font-size: 12px; opacity: .7; font-variant-numeric: tabular-nums; margin-left: 1px; font-weight: 400; }
 html.hide-nums .num { display: none; }
 .tw { font-weight: 600; }
-.tw-standout { color: var(--leg); } .tw-strong { color: var(--ok); } .tw-good { color: #8fd6ae; }
+.tw-standout { color: var(--exc); } .tw-strong { color: var(--ok); } .tw-good { color: #8fd6ae; }
 .tw-decent { color: var(--fg); } .tw-soso { color: var(--dim); } .tw-weak { color: var(--rej); }
 .rv-verdict { font-size: 14px; }
 .tq-v.tq-words { font-size: 22px; line-height: 1.25; }
-.rk-top { color: var(--leg); } .rk-strong { color: var(--ok); } .rk-mixed { color: var(--fg); } .rk-low { color: var(--dim); }
+.rk-top { color: var(--exc); } .rk-strong { color: var(--ok); } .rk-mixed { color: var(--fg); } .rk-low { color: var(--dim); }
 .tq-v.tq-words .tq-d { display: block; font-size: 12px; margin-top: 3px; }
 .perf-tasteline { font-size: 12px; margin-top: 2px; }
 .sg-passed { color: var(--ano); font-weight: 600; }
@@ -958,12 +958,12 @@ html.hide-nums .num { display: none; }
 .pic-mode { margin-bottom: 8px; }
 .pic-mode span { cursor: pointer; }
 .pic-rate { flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 10px; }
-.pic-band.b5 { color: var(--leg); } .pic-band.b4 { color: var(--exc); } .pic-band.b3 { color: var(--ok); }
+.pic-band.b5 { color: var(--exc); } .pic-band.b4 { color: var(--fg); } .pic-band.b3 { color: var(--ok); }
 .pic-band.b2 { color: var(--ano); } .pic-band.b1 { color: var(--rej); }
 .pic-subs { margin-top: 3px; }
 .pic-bands { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .pic-bandc { border: 1px solid var(--line2); border-radius: 999px; padding: 2px 10px; font-size: 12px; }
-.pic-bandc.b-reference { color: var(--leg); } .pic-bandc.b-excellent { color: var(--exc); } .pic-bandc.b-good { color: var(--ok); }
+.pic-bandc.b-reference { color: var(--exc); } .pic-bandc.b-excellent { color: var(--fg); } .pic-bandc.b-good { color: var(--ok); }
 .pic-bandc.b-watchable { color: var(--ano); } .pic-bandc.b-poor { color: var(--rej); }
 @media (max-width: 640px) {
   .pic-rate { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); position: sticky; z-index: 5;
@@ -1500,7 +1500,7 @@ body.picks-off .pick-span { display: none !important; }
 .hl-stage:fullscreen .rv-player video { height: 100vh; }
 .hl-stage:fullscreen .hl-grip { display: none; }
 .hl-stage:fullscreen .hl-rail { position: fixed; top: 0; bottom: 0; max-height: none; padding: 14px; z-index: 5;
-  background: rgba(10, 10, 14, .88); backdrop-filter: blur(6px); transition: transform .2s ease; }
+  background: rgba(10, 10, 14, .92); transition: transform .2s ease; }
 .hl-stage:fullscreen #hl-left { left: 0; width: var(--wl); transform: translateX(-100%); }
 .hl-stage:fullscreen #hl-right { right: 0; width: var(--wr); transform: translateX(100%); }
 .hl-stage.show-l:fullscreen #hl-left, .hl-stage.show-r:fullscreen #hl-right { transform: none; }

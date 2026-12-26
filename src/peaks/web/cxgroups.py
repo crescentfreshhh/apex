@@ -1256,13 +1256,13 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
                     self._cg_save(bank)
 
     def _cg_mark(self, name: str, items: list[dict], bank: str = "") -> tuple[dict, list]:
-        """Save marks, and what they replaced (for Undo): [key, t, label before or None, its scene]."""
+        """Save marks, and what they replaced (for Undo): [key, t, label before or None, its scene, label now]."""
         vr = bank.endswith("vr")
         slug = self._cx_find(name, vr)
         was = {} if slug is None else {(x.key, round(x.time, 2)): int(x.label) for x in self._cx_store().for_profile(slug)}
         out = self.concept_label_many(name, items, vr=vr)
         return out, [[x["key"], round(float(x["t"]), 2), was.get((x["key"], round(float(x["t"]), 2))),
-                      x.get("scene_id")] for x in items]
+                      x.get("scene_id"), x.get("label")] for x in items]
 
     def concept_group_name(self, gid: str, name: str, no: list | None = None, n: int = SHOW,
                            bank: str = "", shown: list | None = None) -> dict:
@@ -1310,8 +1310,12 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             out, was = self._cg_mark(nm, items, bank)
             last = st["last"]
             if last and last["kind"] == "name" and last["slug"] == out["slug"]:
-                have = {(k, t) for k, t, *_ in last["was"]}
-                last["was"] += [w for w in was if (w[0], w[1]) not in have]
+                have = {(w[0], w[1]): w for w in last["was"]}
+                for w in was:
+                    if (w[0], w[1]) in have:
+                        have[(w[0], w[1])][4:] = w[4:]
+                    else:
+                        last["was"].append(w)
                 self._cg_save(bank)
         return out
 
@@ -1350,7 +1354,10 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             if last["kind"] == "name" and last["slug"] in self._cx_reg():
                 slug = last["slug"]
                 with LabelStore.editing(self._cx_labels_path()) as store:
-                    for k, t, label, sid in last["was"]:
+                    now = {(x.key, round(x.time, 2)): int(x.label) for x in store.for_profile(slug)}
+                    for k, t, label, sid, *said in last["was"]:
+                        if said and now.get((k, t)) != said[0]:
+                            continue                        # answered again since: that stands
                         if label is None:
                             store.remove_one(k, t, slug)
                         else:

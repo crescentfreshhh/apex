@@ -44,6 +44,18 @@ def _why(r) -> str:
     return msg[:160]
 
 
+def _elsewhere(url: str, **kw):
+    """A tracker's own site: asked without Prowlarr's key."""
+    import requests
+
+    return requests.get(url, **kw)
+
+
+def shown(releases) -> list[dict]:
+    """Releases as a page gets them: Prowlarr's link holds its key, so that stays here."""
+    return [{k: v for k, v in c.items() if k not in ("download_url", "magnet_url")} for c in releases or []]
+
+
 class ProwlarrClient:
     """Prowlarr's v1 API with your API key: health, indexers, search, grab."""
 
@@ -91,7 +103,7 @@ class ProwlarrClient:
         if download_url:
             # Prowlarr writes the link with its own idea of its address; fetch it
             # through the URL Peaks reaches Prowlarr at
-            from urllib.parse import urlsplit
+            from urllib.parse import urljoin, urlsplit
 
             u = urlsplit(download_url)
             if u.path.startswith("/"):
@@ -99,18 +111,20 @@ class ProwlarrClient:
                 path = u.path if base_path and u.path.startswith(base_path + "/") else base_path + u.path
                 download_url = f"{self.base[:len(self.base) - len(base_path)] if base_path else self.base}{path}" \
                     + (f"?{u.query}" if u.query else "")
-            try:
-                r = self.s.get(download_url, timeout=self.timeout, allow_redirects=False)
-            except Exception as exc:  # noqa: BLE001
-                raise ProwlarrError(f"can't fetch the torrent from Prowlarr ({type(exc).__name__})") from exc
-            loc = r.headers.get("Location") or ""
-            if r.status_code in (301, 302, 303, 307, 308) and loc.startswith("magnet:"):
-                return "magnet", loc
-            if r.status_code in (301, 302, 303, 307, 308) and loc:
+            home, at = urlsplit(self.base), download_url
+            for hop in range(6):
+                u = urlsplit(at)
+                ours = (u.scheme, u.netloc) == (home.scheme, home.netloc)      # only Prowlarr is told Prowlarr's key
                 try:
-                    r = self.s.get(loc, timeout=self.timeout)
+                    r = (self.s.get if ours else _elsewhere)(at, timeout=self.timeout, allow_redirects=False)
                 except Exception as exc:  # noqa: BLE001
-                    raise ProwlarrError(f"can't fetch the torrent ({type(exc).__name__})") from exc
+                    raise ProwlarrError(f"can't fetch the torrent{'' if hop else ' from Prowlarr'} ({type(exc).__name__})") from exc
+                loc = r.headers.get("Location") or ""
+                if r.status_code not in (301, 302, 303, 307, 308) or not loc:
+                    break
+                if loc.startswith("magnet:"):
+                    return "magnet", loc
+                at = urljoin(at, loc)
             if r.status_code == 200 and r.content[:1] == b"d":          # a bencoded .torrent
                 return "torrent", r.content
             if r.status_code >= 400 and not magnet_url:

@@ -459,8 +459,11 @@ class CheckupMixin:
             reg[gone] = note["entry"]
             self._cx_save_reg(reg)
             with LabelStore.editing(self._cx_labels_path()) as store:
+                now = {(x.key, round(float(x.time), 2)): int(x.label) for x in store.for_profile(keep)}
+                then = {(m["key"], round(float(m["time"]), 2)): int(m["label"]) for m in note["marks"]}
                 for k, t in note["moved"]:
-                    store.remove_one(k, t, keep)
+                    if now.get((k, t)) == then.get((k, t)):              # (answered again since: that stands)
+                        store.remove_one(k, t, keep)
                 for m in note["marks"]:
                     x = Label(**m)
                     store._labels[store._id(x.key, x.time, gone)] = x           # with the date it had

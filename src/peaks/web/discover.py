@@ -197,7 +197,7 @@ class DiscoverMixin:
             if dec.get("state") == "dismissed":
                 continue
             items.append({**e, "state": dec.get("state") or ("found" if e.get("releases") else "new"),
-                          "releases": e.get("releases") or [], "searched_at": e.get("searched_at"),
+                          "releases": pw.shown(e.get("releases")), "searched_at": e.get("searched_at"),
                           "grabbed": dec.get("grabbed")})
         items.sort(key=lambda x: (x["state"] != "found", -x.get("fit", 0), x.get("date") or ""), reverse=False)
         return {"at": d.get("at"), "items": items[:limit], "total": len(items),
@@ -233,7 +233,7 @@ class DiscoverMixin:
             if box_id in d["items"]:
                 d["items"][box_id].update(releases=found, searched_at=time.time())
         self._disc_edit(save)
-        return {"id": box_id, "releases": found}
+        return {"id": box_id, "releases": pw.shown(found)}
 
     def discover_grab(self, box_id: str, guid: str, client: pw.ProwlarrClient | None = None, qbt=None) -> dict:
         """Add the release you picked to your seedbox qBittorrent (the Upgrades category)."""

@@ -15,7 +15,6 @@ as "no longer in Stash").
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 import uuid
@@ -37,10 +36,9 @@ class DupeQueueMixin:
     def _dq(self) -> dict:
         st = self.__dict__.get("_dq_mem")
         if st is None:
-            try:
-                st = json.loads(self._dq_path().read_text())
-            except (OSError, ValueError):
-                st = {}
+            from .. import atomic
+
+            st = atomic.read_json(self._dq_path(), default={}, set_aside=True)
             st.setdefault("items", [])
             st.setdefault("paused", False)
             for it in st["items"]:                 # a restart mid-delete: run it again

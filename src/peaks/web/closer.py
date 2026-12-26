@@ -290,7 +290,7 @@ class CloserMixin:
         if any((y[r] == v).sum() < sl.LEAST * 0.8 or len(set(g[y[r] == v])) < eyetest.SCENES for v in (0, 1)):
             return no("too few of its frames could be read")
         study = sl.Study(np.stack([S[i] for i in r]).astype(np.float32), np.stack([D[i] for i in r]).astype(np.float32) if clip else None, y[r], g)
-        got = sl.closer(study, [M[i].astype(np.float32) for i in r], sl.HELPS if what == "ask" else 0.0)       # (one that uses it isn't dropped for a hair)
+        got = sl.closer(study, [M[i].astype(np.float32) for i in r], sl.HELPS if what == "ask" else sl.HELPS / 2)       # (one that uses it isn't dropped for a hair, but it still has to help)
         del M
         if got is None:
             return no()

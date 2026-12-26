@@ -693,6 +693,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         atomic.write_json(path, s, indent=2, trailing_newline=True)
         self._settings_cache = s
 
+    @_settings_saver
     def create_profile(self, name: str) -> list[str]:
         name = (name or "").strip()
         if not name:
@@ -703,13 +704,16 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             self._write_profile_registry(reg)
         return self.list_profiles()
 
+    @_settings_saver
+    def _drop_profile(self, name: str) -> None:
+        self._write_profile_registry([p for p in (self._settings().get("profiles") or []) if p != name])
+
     def delete_profile(self, name: str, purge_apexes: bool = False) -> dict:
         """Delete a profile: drop it from the registry and erase its taste
         (labels + trained model; its Stash markers too when `purge_apexes`)."""
         if name == self.cfg.markers.tag_name:
             raise ValueError("can't delete the default profile")
-        reg = [p for p in (self._settings().get("profiles") or []) if p != name]
-        self._write_profile_registry(reg)
+        self._drop_profile(name)
         self.delete_taste(profile=name, purge_apexes=purge_apexes)
         self._invalidate_taste_caches()
         return {"profiles": self.list_profiles()}
@@ -1598,9 +1602,8 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
 
     def load_collection(self, name: str):
         import json
-        from pathlib import Path
 
-        p = self._collections_dir() / f"{_safe_reel_name(Path(name).stem)}.json"
+        p = self._collection_path(name)
         if not p.exists():
             return None
         try:
@@ -1609,9 +1612,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             return None
 
     def _collection_path(self, name: str):
-        from pathlib import Path
-
-        return self._collections_dir() / f"{_safe_reel_name(Path(name).stem)}.json"
+        return self._collections_dir() / f"{_safe_reel_name(str(name).removesuffix('.json'))}.json"     # (a dot is part of the name)
 
     def delete_collection(self, name: str) -> dict:
         """Remove a saved collection's file (path-safe, no traversal)."""

@@ -1934,10 +1934,11 @@ async function fdRestSay(label) {
 async function fdRestUndo() {
   const u = fd.undo; if (!u || fd.busy) return;
   fd.busy = true; fdBar();
-  const save = fd.q.then(() => fdMarkAll(u.slug, u.hs, null)); fd.q = save.catch(() => {});
+  const hs = u.hs.filter((h) => (fdSet(u.slug).get(fdId(h))?.label ?? u.label) === u.label);      // the ones you've answered again since stand
+  const save = fd.q.then(() => (hs.length ? fdMarkAll(u.slug, hs, null) : null)); fd.q = save.catch(() => {});
   try {
     await save; fd.undo = null;
-    for (const h of u.hs) fdSet(u.slug).delete(fdId(h));
+    for (const h of hs) fdSet(u.slug).delete(fdId(h));
     if (fdStep() === u.step) { u.step.items = u.items; u.step.skip = u.skip; u.step.found = u.found; u.step.y = 0; u.step.weak = true; u.step.teach = u.step.aside = false; fd.busy = false; fdRun(); }       // the page they were on
     loadConcepts(true).then(() => fdTop());
   } catch (x) { toast(`Couldn't take them back: ${x.message}`, true); }
@@ -1969,7 +1970,8 @@ async function fdSave() {
   if (b.disabled) return; b.disabled = true;
   try {
     const r = await api("/api/concepts-mark", { ...FD_HEAD, body: JSON.stringify({ name, vr: fdVr(), items: items.map(({ key, t, scene_id, label }) => ({ key, t, scene_id, label })) }) });
-    fdSet("").clear(); fdKeep(); fd.name = ""; fd.bar = "";
+    for (const p of items) if (fdSet("").get(fdId(p))?.label === p.label) fdSet("").delete(fdId(p));      // (what you picked while it saved stays)
+    fdKeep(); fd.name = ""; fd.bar = "";
     toast(`“${r.name}”: ${r.yes} yes, ${r.no} no saved`);
     fd.trail = []; fd.at = -1; fd.from = fd.to = r.slug; fdDraw(); $("#results").innerHTML = ""; $("#results-bar").hidden = true;
     await loadConcepts(true); cxTeach(r.slug, "find");
@@ -6402,8 +6404,8 @@ const CAT_VIEWS = [
   ["likely", "Likely keepers", "Unreviewed scenes that look most like your best tiers"],
   ["quality", "Quality check", "Unreviewed scenes below the quality of everything you've tiered — quick reject candidates"],
   ["drain", "Drain", "Every scene left in a tier being retired, with the tier it looks most like"],
-  ["promote", "Promotion candidates", "Merveilleuse scenes that look like your Exceptionnelle/Légendaire ones"],
-  ["second", "Second look", "Exceptionnelle/Légendaire scenes that look more like Merveilleuse or below"],
+  ["promote", "Promotion candidates", "Exceptionnelle scenes the model rates Légendaire, most likely first"],
+  ["second", "Second look", "Légendaire/Exceptionnelle scenes the model rates below their grade"],
   ["anomaly", "Anomaly suggestions", "5★ scenes with an O-count outside your scheme, with a suggested tier"],
   ["conflict", "Tag conflicts", "Scenes carrying two tier tags, or a tier tag that disagrees with their grade — the renamer can't file these. Re-grade to fix."],
   ["saved", "Saved → Légendaire", "Scenes you've saved moments in that aren't Légendaire yet — most saves first. One click grades them all."],
@@ -6732,7 +6734,7 @@ function cxPaint() {
 }
 function cxStood(c, r) {                                 // where a concept stands after an answer
   for (const k of ["yes", "no", "next", "accuracy", "scenes", "checks", "reliability", "eyes", "unseen"]) c[k] = r[k];
-  if (r.report) c.trained = !!r.report.trained;
+  if (r.report) { c.trained = !!r.report.trained; cxS.looks.delete(c.slug); }       // what each notch shows is worked out anew
 }
 function cxAnswer(i, v) {                                // the same answer again takes it back
   const x = cxT.items[i], slug = cxT.slug; if (!x) return;
@@ -6748,7 +6750,7 @@ function cxAnswer(i, v) {                                // the same answer agai
         cxStood(c, r);
         if (cxT.slug === slug && c.accuracy != null) cxT.from ??= [c.accuracy, c.scenes];       // its first score: what the rest of this session is measured from
       }
-    } catch (err) { toast(err.message, true); if (g === cxT.gen) cxT.ans[i] = was; }
+    } catch (err) { toast(err.message, true); if (g === cxT.gen && cxT.ans[i] === now) cxT.ans[i] = was; }     // (answered again meanwhile: that one stands)
     if (cxT.slug === slug && $("#cx-count")) cxPaint();
   });
   cxAhead();

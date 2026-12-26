@@ -16,7 +16,6 @@ list in Stash (never replaces it), goes in the action log and can be undone;
 
 from __future__ import annotations
 
-import json
 import threading
 from pathlib import Path
 
@@ -55,10 +54,9 @@ class OrphansMixin:
     def _orph_no(self) -> dict[str, list[str]]:
         d = self.__dict__.get("_orph_mem")
         if d is None:
-            try:
-                d = json.loads(self._orph_path().read_text())
-            except (OSError, ValueError):
-                d = {}
+            from .. import atomic
+
+            d = atomic.read_json(self._orph_path(), default={}, set_aside=True)
             self._orph_mem = d
         return d
 

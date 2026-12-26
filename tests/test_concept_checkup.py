@@ -219,3 +219,14 @@ def test_the_pages(two, monkeypatch):
     assert c.post("/api/concepts-merge", json={"keep": "a", "gone": "a"}).status_code == 400
     assert c.post("/api/concepts-checkup", json={"a": "a", "b": "b"}).json()["apart"]
     assert c.post("/api/concepts-checkup", json={"slug": "a", "fine": [["k", 1, 1]]}).json()["turned"] == 0
+
+
+def test_taking_a_merge_apart_keeps_a_newer_answer(two):
+    s, p = two
+    b = _of(s, "b")
+    had = set(_of(s, "a"))
+    (k, t), was = next((at, v) for at, v in b.items() if at not in had)
+    r = s.concept_merge("a", "b")
+    s.concept_label_many("a", [{"key": k, "t": t, "label": 1 - was}])
+    s.concept_unmerge(r["undo"])
+    assert _of(s, "a")[(k, t)] == 1 - was and _of(s, "b") == b

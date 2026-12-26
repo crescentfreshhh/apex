@@ -33,6 +33,7 @@ def test_corrupt_log_is_treated_as_empty(tmp_path):
     assert log.entries() == [] and len(log) == 0
     log.record("k", "1", "/x.mp4", error="e")  # still writable
     assert len(log) == 1
+    assert [f.read_text() for f in tmp_path.glob("failures.json.damaged-*")] == ["{ this is not valid json"]      # and what it was is kept
 
 
 def test_failure_log_for_sits_beside_cache(tmp_path):

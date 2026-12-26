@@ -11,7 +11,6 @@ you haven't looked at in a while.
 
 from __future__ import annotations
 
-import json
 import math
 import random
 import time
@@ -31,10 +30,9 @@ class PerfReviewMixin:
         return self._state_dir() / "performer_reviews.json"
 
     def _pr_state(self) -> dict:
-        try:
-            return json.loads(self._pr_path().read_text())
-        except (OSError, ValueError):
-            return {}
+        from .. import atomic
+
+        return atomic.read_json(self._pr_path(), default={}, set_aside=True)
 
     def _pr_save(self, d: dict) -> None:
         p = self._pr_path()

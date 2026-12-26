@@ -550,3 +550,13 @@ def test_what_is_checked_is_still_drawn_at_random(svc, words):
                 n[x["rank"]] = n.get(x["rank"], 0) + 1
     seen = np.array(sorted(n.values()))
     assert len(seen) > 10 and seen.sum() == 1500 and seen.max() < 3 * seen.mean() and seen.min() > seen.mean() / 3
+
+
+def test_undo_leaves_what_you_answered_since(svc):
+    svc.run_concept_groups()
+    g = svc.concept_groups()["group"]
+    svc.concept_group_name(g["id"], "mine")
+    x = g["items"][1]
+    svc.concept_label_many("mine", [{**x, "label": 0}])                # looked again: it isn't
+    svc.concept_group_undo()
+    assert {(m.key, m.time): m.label for m in svc._cx_store().for_profile("mine")} == {(x["key"], x["t"]): 0}

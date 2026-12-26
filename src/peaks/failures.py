@@ -37,13 +37,10 @@ class FailureLog:
         self._lock = _lock(self.path)       # one lock per file, shared by every FailureLog on it
 
     def _load(self) -> dict[str, dict]:
-        if not self.path.exists():
-            return {}
-        try:
-            data = json.loads(self.path.read_text())
-            return data if isinstance(data, dict) else {}
-        except Exception:
-            return {}  # corrupt/half-written log: treat as empty, don't crash a run
+        from . import atomic
+
+        data = atomic.read_json(self.path, default={}, set_aside=True)      # damaged: kept beside it, and a run goes on
+        return data if isinstance(data, dict) else {}
 
     def _write(self, data: dict) -> None:
         from . import atomic

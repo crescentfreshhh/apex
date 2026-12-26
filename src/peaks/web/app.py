@@ -608,7 +608,7 @@ def create_app(cfg=None):
         try:
             exp, ttl, nonce, sig = (token or "").split(".")
             body = f"{exp}.{ttl}.{nonce}"
-            if not hmac.compare_digest(sig, _sign(body)) or nonce in _revoked:
+            if not hmac.compare_digest(sig.encode(), _sign(body).encode()) or nonce in _revoked:
                 return False, 0.0
             return _time.time() < int(exp), float(ttl)
         except ValueError:
@@ -673,7 +673,7 @@ def create_app(cfg=None):
     def login(body: LoginIn):
         if not _auth_on:
             return {"ok": True}
-        if secrets.compare_digest(body.password or "", _auth_pw):
+        if secrets.compare_digest((body.password or "").encode(), _auth_pw.encode()):
             resp = JSONResponse({"ok": True})
             _set_session(resp, _remember_ttl if body.remember else _session_ttl)
             return resp
@@ -1141,7 +1141,7 @@ def create_app(cfg=None):
     def _no_switch_while_running():
         """A model switch mid-trial / mid-zoom / mid-senses would mix two models'
         vectors under one name: finish or stop those first."""
-        busy = [k for k in ("lab", "posetest", "eyetest", "secondlook", "posecheck", "zoom", "hear", "motion", "embed", "fix") if jobs.running(k)]
+        busy = [k for k in ("lab", "posetest", "eyetest", "secondlook", "closer", "posecheck", "zoom", "hear", "motion", "faces", "embed", "fix") if jobs.running(k)]
         if busy:
             raise HTTPException(409, f"{JOB_LABELS.get(busy[0], busy[0])} is running — "
                                      "let it finish (or stop it) before switching models")

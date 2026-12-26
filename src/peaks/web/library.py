@@ -951,12 +951,9 @@ class LibraryMixin:
         return self._state_dir() / "duplicates_ignored.json"
 
     def _dupe_ignored(self) -> set[frozenset]:
-        import json
+        from .. import atomic
 
-        try:
-            return {frozenset(map(str, g)) for g in json.loads(self._dupe_ignore_path().read_text())}
-        except (OSError, ValueError):
-            return set()
+        return {frozenset(map(str, g)) for g in atomic.read_json(self._dupe_ignore_path(), default=[], set_aside=True)}
 
     def ignore_duplicate_group(self, scene_ids: list[str]) -> int:
         from .. import atomic
@@ -1727,6 +1724,7 @@ class LibraryMixin:
     def saved_views(self) -> list[dict]:
         return list(self._settings().get("saved_views") or [])
 
+    @_settings_saver
     def save_view(self, name: str, params: dict) -> list[dict]:
         name = (name or "").strip()[:60]
         if not name:
@@ -1737,6 +1735,7 @@ class LibraryMixin:
         views.append({"name": name, "params": clean})
         return self._write_views(views)
 
+    @_settings_saver
     def delete_view(self, name: str) -> list[dict]:
         return self._write_views([v for v in self.saved_views() if v.get("name") != name])
 
