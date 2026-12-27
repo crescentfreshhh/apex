@@ -115,6 +115,7 @@ class SearchIndex:
         self._key_rows: dict[str, tuple[int, int]] = {}  # key -> (start, end)
         self.key_meta: dict[str, dict] = {}  # key -> {scene_id, path}
         self._bf16 = False  # storage: bfloat16 bits (uint16) vs float32
+        self.scene_st: dict[str, list[int]] = {}   # key -> the frame file's [size, mtime], when known: which scenes changed
         self._sid_key: tuple | None = None   # (len(key_meta), {scene_id: key}) — built once, not per call
 
     @property
@@ -200,10 +201,12 @@ class SearchIndex:
         try:
             stats = snap.file_stats(self.cache, self.model_name, keys)
             if self._from_snapshot(keys, stats, on_progress):
+                self.scene_st = stats
                 return self
         except Exception:  # noqa: BLE001 — any doubt: the full build below
             self.__init__(self.cache, self.model_name)
         self._build_full(keys, on_progress, stats=stats)
+        self.scene_st = stats
         if self.size and not self.on_disk:
             snap.write_behind(self, self.cache, self.model_name, stats)
         return self

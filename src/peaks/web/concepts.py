@@ -69,6 +69,9 @@ FILL_FROM = 2000               # fewer of those than a set has room for: from th
 NEAR_MISS = 4                  # …and before it has learned, one in this many of its look-alikes is a near miss
 UNCLEAR_KEPT = 1000            # frames you couldn't tell, kept per concept
 CLOSE = 4.0                    # seconds: the two models' frames of one moment
+HOLD_BYTES = 512 << 20         # concepts' scores held in memory; the rest are read from their files (`peaks.frame_scores`)
+NEW_MOST = 0.25                # more of the library than this new: one pass over all of it is quicker
+AT_ONCE = 8                    # concepts scored together, when many need the whole library
 LOAD_AGAIN = 600.0             # no room to load the text-search frames: how long before trying again
 
 
@@ -618,6 +621,7 @@ class ConceptsMixin:
                 store.remove(slug)
             (self._cx_dir() / f"{slug}.npz").unlink(missing_ok=True)
             self.__dict__.setdefault("_cx_cache", {}).pop(slug, None)
+        self._cx_scores().forget(slug)
         self._cx_unclear_put(slug, None)
         self._cl_forget(slug)
         return {"deleted": slug}
@@ -646,7 +650,6 @@ class ConceptsMixin:
         mine = np.flatnonzero(side)
         picked: list[int] = []
         seen_scene: set = {str(s) for s in skip}
-        deep = max(400, n * 20) if not seen_scene else 20000          # past the ones already shown
 
         def take(rows, k):
             if len(picked) >= k or not len(rows):
@@ -1399,19 +1402,174 @@ class ConceptsMixin:
         hit = cache.get(slug)
         if hit and (hit[0] == gen or (more is not None and clip is None and hit[0][0] == gen[0])):
             return hit[1]                                       # (the other model's frames were let go since: still good)
-        w, b = probe
-        if clip is None:
-            s = idx.dot(w) + b
-        else:                                                   # frames the other model hasn't seen go by shape alone
-            row = self._cx_pairs(idx, clip)
-            d = clip.dot(more["wd"])
-            q = idx.dot(np.stack([w, more["ws"]], axis=1))
-            s = np.where(row >= 0, q[:, 1] + d[row] + more["b"], q[:, 0] + b)
-        probs = _sigmoid(s).astype(np.float32)
+        got = self._cx_from_file(slug, idx, clip)               # kept: only the scenes that are new are scored
+        if got is not None:
+            return self._cx_put(slug, z, (gen[0], got[2] if more is not None and clip is None else gen[1]), got[0], got[1])
+        return self._cx_put(slug, z, gen, self._cx_score_all(idx, clip, [(*probe, more)])[0])
+
+    def _cx_score_all(self, idx, clip, probes: list[tuple]) -> list[np.ndarray]:
+        """The whole library, for these concepts [(w, b, more)] in one go: each pass reads every frame.
+        Frames the other model hasn't seen go by shape alone."""
+        two = [i for i, x in enumerate(probes) if x[2] is not None and clip is not None]
+        q = idx.dot(np.stack([x[0] for x in probes] + [probes[i][2]["ws"] for i in two], axis=1).astype(np.float32))
+        d = clip.dot(np.stack([probes[i][2]["wd"] for i in two], axis=1)) if two else None
+        out = []
+        for i, (_, b, more) in enumerate(probes):
+            s = q[:, i] + b
+            if i in two:
+                row, j = self._cx_pairs(idx, clip), two.index(i)
+                s = np.where(row >= 0, q[:, len(probes) + j] + d[row, j] + more["b"], s)
+            out.append(_sigmoid(s).astype(np.float32))
+        return out
+
+    def _cx_put(self, slug: str, z, gen: tuple, probs: np.ndarray, tops: dict | None = None) -> np.ndarray:
+        """Held in memory, the latest few: the rest are a quick read of their file."""
+        cache = self.__dict__.setdefault("_cx_cache", {})
         with self._cx_lock():                                   # taught while this ran: not kept, they're yesterday's scores
             if self._cx_npz(slug) is z:
-                cache[slug] = (gen, probs, None)
+                cache.pop(slug, None)
+                cache[slug] = (gen, probs, tops)
+                left = HOLD_BYTES
+                for s in list(cache)[::-1]:
+                    left -= cache[s][1].nbytes
+                    if left < 0 and s != slug:
+                        cache.pop(s)
         return probs
+
+    # --- the scores on disk (peaks.frame_scores) ---------------------------------------------
+
+    def _cx_scores(self):
+        from .. import index_snapshot as snap
+        from ..cache import EmbeddingCache
+        from ..frame_scores import FrameScores
+
+        model = self._model_name()
+        fs = self.__dict__.get("_cx_fs")
+        if fs is None or fs[0] != model:
+            fs = self._cx_fs = (model, FrameScores(snap.snap_dir(EmbeddingCache(self.cfg.embedding.cache_dir), model) / "concepts"))
+        return fs[1]
+
+    def _cx_scenes(self, idx, clip=None):
+        """The library's scenes and the files they come from (→ `frame_scores.Scenes`), once per load."""
+        from ..frame_scores import Scenes
+
+        gen = (id(idx), getattr(idx, "gen", 0), idx.size, None if clip is None else (id(clip), getattr(clip, "gen", 0)))
+        hit = self.__dict__.setdefault("_cx_sc", {}).get(clip is None)
+        if hit is None or hit[0] != gen:
+            hit = self._cx_sc[clip is None] = (gen, Scenes(idx, clip))
+        return hit[1]
+
+    def _cx_learned_sig(self, slug: str) -> str | None:
+        """What it learned, whatever the library holds."""
+        probe, more = self._cx_probe(slug), self._cx_more(slug)
+        if probe is None:
+            return None
+        return self._hl_hash("scores 1", *probe, *(() if more is None else (self._cx_clip_name(), more["ws"], more["wd"], more["b"])))
+
+    def _cx_from_file(self, slug: str, idx, clip, whole: bool = False) -> tuple | None:
+        """(its score for every frame, {scene: how strongly it shows}, "kept" or None: is that from everything it
+        learned?) from its file, with the few scenes that are new or changed scored now. None when
+        there's no file, or too much is new. `whole`: only when nothing has to be scored."""
+        from ..frame_scores import top_of
+
+        fs, sig, more = self._cx_scores(), self._cx_learned_sig(slug), self._cx_more(slug)
+        k = None if sig is None else fs.kept(slug, sig)
+        if k is None:
+            return None
+        clip = clip if more is not None else None
+        sc = self._cx_scenes(idx, clip)
+        at = fs.match(k, sc, more is not None)
+        new = np.flatnonzero(at < 0)
+        if len(new) and (whole or int((sc.b - sc.a)[new].sum()) > NEW_MOST * sc.size):
+            return None
+        p = fs.read(slug, k, sc, at)
+        if p is None:
+            return None
+        top = np.where(at >= 0, k.top[at], 0.0) if len(k.keys) else np.zeros(len(at))
+        w, b = self._cx_probe(slug)
+        for j in new.tolist():
+            a, e = int(sc.a[j]), int(sc.b[j])
+            X = idx.rows(a, e)
+            s = X @ w + b
+            if clip is not None:
+                row = self._cx_pair_rows(idx, clip, sc.keys[j])
+                if (on := row >= 0).any():
+                    s[on] = X[on] @ more["ws"] + clip.take(row[on]) @ more["wd"] + more["b"]
+            p[a:e] = _sigmoid(s).astype(np.float32)
+            top[j] = top_of(p[a:e])
+        tops = {}
+        for j, key in enumerate(sc.keys):
+            sid = (idx.key_meta.get(key) or {}).get("scene_id")
+            if sid is not None:
+                tops[str(sid)] = round(float(top[j]), 4)
+        return p, tops, "kept" if more is None or not len(new) else None
+
+    def _cx_made_from(self, idx, keys: list[str], was: np.ndarray | None, row: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """For a table with a row per scene (`was`: what its rows were made from, `row`: each scene's row there, or -1):
+        (what they'd be made from now, which rows still stand for a concept that goes by shape, …by both models)."""
+        clip, st, have = self._cx_clip(load=False), getattr(idx, "scene_st", None) or {}, row >= 0
+        if keys and all(k in st for k in keys):
+            now = np.array([st[k] for k in keys], np.int64).reshape(-1, 2)
+        else:                                                   # it can't tell which scenes changed: all of them, when any did
+            now = np.full((len(keys), 2), int(self._hl_index_sig(self._model_name())[:15], 16), np.int64)
+        old = np.zeros((len(keys), 4), np.int64)
+        if was is not None and have.any():
+            old[have] = was[row[have]]
+        st2 = (getattr(clip, "scene_st", None) or {}) if clip is not None else {}
+        both = np.concatenate([now, np.array([st2.get(k, (-1, -1)) for k in keys], np.int64).reshape(-1, 2) if st2 else old[:, 2:]], axis=1)
+        shape = have & (was is not None) & (both[:, :2] == old[:, :2]).all(axis=1)
+        return both, shape, shape & (both[:, 2:] == old[:, 2:]).all(axis=1)
+
+    def _cx_kept_probs(self, slug: str, idx) -> np.ndarray | None:
+        """Its kept scores, when nothing's missing from them: a read of one small file."""
+        z, more = self._cx_npz(slug), self._cx_more(slug)
+        clip = self._cx_clip(load=False) if more is not None else None
+        got = None if z is None else self._cx_from_file(slug, idx, clip, whole=True)
+        if got is None:
+            return None
+        gen = "kept" if more is not None and clip is None else None if clip is None else getattr(clip, "gen", id(clip))
+        return self._cx_put(slug, z, (getattr(idx, "gen", id(idx)), gen), got[0], got[1])
+
+    def concept_scores_run(self) -> int:
+        """Bring the kept scores up to date: a concept that was taught, and scenes that are new or changed
+        (→ how many concepts). In the background, and only from frames already in memory."""
+        idx = self._hl_loaded(self._model_name())
+        if idx is None or not idx.size or not self._cx_scenes(idx).known:
+            return 0
+        fs, reg, clip, n, whole = self._cx_scores(), self._cx_reg(), self._cx_clip(load=False), 0, []
+        fs.tidy(reg)
+
+        def keep(slug, z, sig, p):
+            nonlocal n
+            if self._cx_npz(slug) is z:                           # (taught meanwhile: the next pass has it right)
+                n += fs.save(slug, sig, self._cx_scenes(idx, clip if self._cx_more(slug) is not None else None),
+                             self._cx_more(slug) is not None, p)
+        try:
+            for slug in reg:
+                z, more = self._cx_npz(slug), self._cx_more(slug)
+                if z is None or (more is not None and clip is None):  # its other half isn't loaded: what's kept stands
+                    continue
+                sig = self._cx_learned_sig(slug)                      # (filed under what it had learned here, whatever it learns meanwhile)
+                if self._cx_npz(slug) is not z:
+                    continue
+                k = fs.kept(slug, sig)
+                if fs.current(k, self._cx_scenes(idx, clip if more is not None else None), more is not None):
+                    continue
+                hit = (self.__dict__.get("_cx_cache") or {}).get(slug)
+                if hit is not None and hit[0] == (getattr(idx, "gen", id(idx)), None if more is None else getattr(clip, "gen", id(clip))):
+                    keep(slug, z, sig, hit[1])                             # scored a moment ago, for a page
+                elif (got := self._cx_from_file(slug, idx, clip)) is not None:
+                    keep(slug, z, sig, got[0])
+                else:
+                    whole.append((slug, z, sig))
+            for i in range(0, len(whole), AT_ONCE):
+                part = whole[i:i + AT_ONCE]
+                probes = [(z["w"].astype(np.float32), float(z["b"]), self._cx_more(s)) for s, z, _ in part]
+                for (slug, z, sig), p in zip(part, self._cx_score_all(idx, clip, probes)):
+                    keep(slug, z, sig, p)
+        except OSError:                                               # no room on the disk: scored as they're asked for
+            pass
+        return n
 
     def _cx_says(self, slug: str, items: list, seen: dict | None = None) -> np.ndarray:
         """P(concept) for a few (key, time) frames, without reading the library. `seen`: the
@@ -1442,6 +1600,8 @@ class ConceptsMixin:
             kept = self._hl_disk()["concepts"].get(slug)
             if kept and self._cx_more(slug) is not None:
                 return kept["scores"]
+        from ..frame_scores import top_of
+
         idx = self.index(self._model_name())
         cache = self.__dict__.setdefault("_cx_cache", {})
         hit = cache.get(slug)
@@ -1452,8 +1612,7 @@ class ConceptsMixin:
             sid = (idx.key_meta.get(key) or {}).get("scene_id")
             if sid is None or b <= a:
                 continue
-            seg = np.sort(probs[a:b])[::-1]
-            out[str(sid)] = round(float(seg[: max(1, (b - a) // 10)].mean()), 4)
+            out[str(sid)] = round(top_of(probs[a:b]), 4)
         with self._cx_lock():
             if hit and hit[1] is probs and cache.get(slug) is hit:
                 cache[slug] = (hit[0], hit[1], out)

@@ -138,11 +138,13 @@ class RecipesMixin:
     # --- the concepts' scores: from memory, or made in the background ----------------------------
 
     def _rcp_probs(self, slug: str):
-        """A concept's score for every frame when it's in memory, else None (never worked out here)."""
+        """A concept's score for every frame when it's in memory or kept on disk, else None (never worked out here)."""
         idx = self._hl_loaded(self._model_name())
         hit = (self.__dict__.get("_cx_cache") or {}).get(slug)
-        if idx is None or hit is None or hit[0][0] != getattr(idx, "gen", id(idx)) or len(hit[1]) != idx.size:
+        if idx is None:
             return None
+        if hit is None or hit[0][0] != getattr(idx, "gen", id(idx)) or len(hit[1]) != idx.size:
+            return self._cx_kept_probs(slug, idx)
         return hit[1]
 
     def _rcp_warm(self, slugs) -> None:

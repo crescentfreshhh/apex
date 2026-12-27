@@ -167,6 +167,18 @@ class HighlightsMixin:
         idx = self._hl_loaded(model)
         return None if idx is None else self._hl_hash(model, idx.size, len(idx._key_rows))
 
+    def _hl_frames_sig(self, model: str) -> str | None:
+        """The same, and which files the frames are from: a scene that's embedded again counts as new."""
+        idx = self._hl_loaded(model)
+        if idx is None:
+            return None
+        st, hit = getattr(idx, "scene_st", None) or {}, self.__dict__.setdefault("_hl_fsig", {}).get(model)
+        of = (id(idx), getattr(idx, "gen", 0), idx.size, len(idx._key_rows))
+        if hit is None or hit[0] != of:
+            sig = self._hl_index_sig(model)
+            hit = self._hl_fsig[model] = (of, self._hl_hash(sig, sorted((k, *st[k]) for k in idx._key_rows if k in st)) if st else sig)
+        return hit[1]
+
     def _hl_concept_sig(self, slug: str) -> str | None:
         """What a concept's scene scores were made from: its trained probe and the
         frames (or the sound/motion bank) it scored. None = can't be scored now."""
@@ -177,13 +189,13 @@ class HighlightsMixin:
                 bank = self._se_bank(v.get("sense")) if probe is not None and v else None
                 return None if bank is None else self._hl_hash(slug, probe[0], probe[1], len(bank[1]))
             probe = self._cx_probe(slug)
-            isig = self._hl_index_sig(self._model_name())
+            isig = self._hl_frames_sig(self._model_name())
             if probe is None or isig is None:
                 return None
             more = self._cx_more(slug)                    # it goes by both picture models: both must be loaded
             if more is None:
                 return self._hl_hash(slug, probe[0], probe[1], isig)
-            csig = None if self._cx_clip() is None else self._hl_index_sig(self._clip_name())
+            csig = None if self._cx_clip() is None else self._hl_frames_sig(self._clip_name())
             return None if csig is None else self._hl_hash(slug, more["ws"], more["wd"], more["b"], isig, csig)
         except Exception:  # noqa: BLE001
             return None
@@ -247,6 +259,7 @@ class HighlightsMixin:
                 if self._hl_loaded(self._model_name()) is not None:
                     self.concepts_split()                # VR marks to their own side, then
                     self.concepts_relearn()              # those taught before they could see colour
+                    self.concept_scores_run()            # what's kept of every concept's scores: only what's new is scored
                 for m in (self._model_name(), self._clip_name_safe()):   # the quick search, before the rest
                     if m and self._hl_loaded(m) is not None and self._hl_sketch(m, build=False) is None:
                         self._hl_sketch_build(m, wait=True)
