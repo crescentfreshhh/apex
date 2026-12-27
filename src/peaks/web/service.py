@@ -5190,6 +5190,15 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         if c is None or idx.size == 0:
             return base
 
+        n_apex = sum(1 for s in sources if s.get("kind") == "apex")
+        n_thumb = sum(1 for s in sources if s.get("kind") == "thumb")
+        base["sources"] = {"total": len(sources), "apex": n_apex, "thumbs_up": n_thumb, "used_in_centroid": n}
+        # the pass over every frame is only made again when the library or what you love changed
+        made_from = (model, getattr(idx, "gen", id(idx)), idx.size, c.tobytes())
+        kept = self.__dict__.get("_taste_spread")
+        if threshold is None and kept is not None and kept[0] == made_from:
+            return {**base, **kept[1]}
+
         scores = idx.dot(c)  # chunked float32 (index may be float16)
         scene_ids = np.asarray([s if s is not None else "" for s in idx.scene_ids])
         sorted_scores = np.sort(scores)
@@ -5218,18 +5227,11 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         m_ge = (scores.size - np.searchsorted(sorted_scores, steps, side="left")).astype(int)
         s_ge = (scene_max[:, None] >= steps[None, :]).sum(axis=0).astype(int)
 
-        n_apex = sum(1 for s in sources if s.get("kind") == "apex")
-        n_thumb = sum(1 for s in sources if s.get("kind") == "thumb")
         hist_counts, hist_edges = np.histogram(scores, bins=24)
 
-        out = {
-            **base,
+        spread = {
             "has_taste": True,
             "indexed": {"frames": int(idx.size), "scenes": int(uniq.size)},
-            "sources": {
-                "total": len(sources), "apex": n_apex, "thumbs_up": n_thumb,
-                "used_in_centroid": n,
-            },
             "distribution": {
                 "min": round(lo, 4), "mean": round(float(scores.mean()), 4),
                 "p50": round(pcts[50], 4), "p75": round(pcts[75], 4),
@@ -5247,6 +5249,8 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 "scenes_ge": [int(x) for x in s_ge],
             },
         }
+        self._taste_spread = (made_from, spread)
+        out = {**base, **spread}
         if threshold is not None:
             t = float(threshold)
             out["threshold"] = {

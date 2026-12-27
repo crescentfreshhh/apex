@@ -469,6 +469,48 @@ def test_taste_metrics_distribution_and_bands(tmp_path, monkeypatch):
     assert mt["percentile"] == 50.0
 
 
+def test_taste_metrics_pass_over_the_library_only_when_it_or_your_taste_changed(tmp_path, monkeypatch):
+    from peaks.cache import EmbeddingCache
+    from peaks.search import SearchIndex
+
+    svc, cfg = _service(tmp_path)
+    cfg.modeling.labels_path = str(tmp_path / "labels.json")
+    cfg.modeling.dir = str(tmp_path / "models")
+    _seed_two_scenes(cfg)
+    monkeypatch.setattr(svc, "client", lambda: _MarkerTagClient())
+    passes, dot = [], SearchIndex.dot
+    monkeypatch.setattr(SearchIndex, "dot", lambda self, q: (passes.append(1), dot(self, q))[1])
+
+    def now(n):
+        """What it says, after `n` passes so far — the same as working it all out again."""
+        got = svc.taste_metrics()
+        assert len(passes) == n
+        kept, svc._taste_spread = svc._taste_spread, None
+        assert svc.taste_metrics() == got
+        svc._taste_spread = kept
+        passes.pop()
+        return got
+
+    first = now(1)
+    assert now(1) == first
+    store, model = svc._label_store(), svc._model_name()
+    idx = svc.index(model)
+    k, t = next((idx.keys[i], float(idx.times[i])) for i in range(idx.size) if str(idx.scene_ids[i]) != "1")
+    store.add(k, t, 0, cfg.markers.tag_name), store.save()                      # a "no" doesn't move it, but is counted
+    assert now(1)["labels"]["negative"] == 1
+    store.add(k, t, 1, cfg.markers.tag_name), store.save()                      # a new favourite does
+    loved = now(2)
+    assert loved["sources"]["thumbs_up"] == 1 and loved["distribution"] != first["distribution"]
+    real = _MarkerTagClient.iter_markers_by_tag
+    monkeypatch.setattr(_MarkerTagClient, "iter_markers_by_tag", lambda self, tag, **kw: [
+        *real(self, tag), {**next(iter(real(self, tag))), "scene_id": str(idx.scene_ids[idx.keys.index(k)]), "seconds": float(idx.times[idx.keys.index(k) + 1]), "marker_id": "new"}])
+    svc._forget_markers()                                         # (as saving a moment does)
+    assert now(3)["sources"]["apex"] == loved["sources"]["apex"] + 1
+    EmbeddingCache(cfg.embedding.cache_dir).save("knew", model, np.arange(3, dtype=np.float32), np.eye(4, dtype=np.float32)[:3], meta={"scene_id": "77"})
+    svc._index.clear()                                            # a new scene
+    assert now(4)["indexed"] == {"frames": 7, "scenes": 3}
+
+
 def test_taste_metrics_empty_without_taste(tmp_path, monkeypatch):
     svc, cfg = _service(tmp_path)
     cfg.modeling.labels_path = str(tmp_path / "labels.json")
