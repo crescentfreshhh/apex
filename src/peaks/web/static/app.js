@@ -1991,7 +1991,7 @@ function fdTop() {                                                      // what 
   document.querySelector("#explore > .head").hidden = !!c; $("#explore").classList.toggle("cxpage", !!c); $("#explore").classList.toggle("deep", fd.trail.length > 1);
   el.hidden = !(c || s?.kind === "frame"); if (el.hidden) { el.innerHTML = ""; el.of = null; return; }
   if (c) {
-    const is = JSON.stringify([c.slug, c.name, !!c.trained, !!c.off, (c.frames || []).map((f) => f.thumb)]), how = `<div class="cx-meter">${cxMeter(c)}<span class="faint">${c.yes} yes, ${c.no} no</span></div><div class="small">${cxDn(c)}</div>`;
+    const is = JSON.stringify([c.slug, c.name, !!c.trained, !!c.off, !!c.done, (c.frames || []).map((f) => f.thumb)]), how = `<div class="cx-meter">${cxMeter(c)}<span class="faint">${c.yes} yes, ${c.no} no</span></div><div class="small">${cxDn(c)}</div>`;
     if (el.of === is) { const m = el.querySelector(".fd-m"); if (m.how !== how) m.innerHTML = m.how = how; return; }      // only the numbers: a slider you're holding stays yours
     el.of = is;
     el.innerHTML = `<div class="fd-c" data-cx="${esc(c.slug)}"><div class="fd-c-t"><h1>${esc(c.name)}${cxTag(c)}</h1><div class="fd-m">${how}</div>
@@ -6545,7 +6545,7 @@ document.addEventListener("click", (e) => {
 // done: you're happy with it as it is. A note to yourself: it can still be taught, and nothing it shows changes
 let cxDnOnly = "";                                         // the list shows: "" all, "open" (in progress), "done" or "off"
 const cxDn = (c) => { const d = c.done, more = d && (d.relearned ? "Relearned with a new picture model. Worth a quick look" : d.since ? `${plural(d.since, "mark")} since` : "");
-  return `<div class="cx-dn"><span>${c.off ? "Off: Peaks doesn't use it until you turn it on." : d ? more || "Nothing more to do" : cxNextUp(c)}</span>${c.trained ? `<button class="btn sm ${d ? "on" : "ghost"}" data-cx-done aria-pressed="${!!d}" aria-label="${esc(c.name)}: done" title="${d ? `Marked done ${new Date(d.at * 1000).toLocaleDateString()}. Click to reopen it` : "You're happy with it as it is. You can still teach it, and reopen it any time"}">${d ? "✓ Done" : "Mark done"}</button>` : ""}${c.trained || c.off ? `<button class="cx-sw" role="switch" data-cx-on aria-checked="${!c.off}" aria-label="Use ${esc(c.name)}" title="${c.off ? "Use it again: player, suggested grades, new scenes, recipes and lists" : "Stop using it while you work on it. You can still teach it, and your marks stay"}"><i></i>${c.off ? "Off" : "On"}</button>` : ""}</div>`; };
+  return `<div class="cx-dn"><span>${c.off ? "Off: Peaks doesn't use it until you turn it on." : d ? more || "Nothing more to do" : cxNextUp(c)}</span>${c.trained ? `<button class="btn sm ${d ? "on" : "ghost"}" data-cx-done aria-pressed="${!!d}" aria-label="${esc(c.name)}: done" title="${d ? `Marked done ${new Date(d.at * 1000).toLocaleDateString()}. Click to reopen it` : "You're happy with it as it is. Its slider locks until you reopen it, and you can still teach it"}">${d ? "✓ Done" : "Mark done"}</button>` : ""}${c.trained || c.off ? `<button class="cx-sw" role="switch" data-cx-on aria-checked="${!c.off}" aria-label="Use ${esc(c.name)}" title="${c.off ? "Use it again: player, suggested grades, new scenes, recipes and lists" : "Stop using it while you work on it. You can still teach it, and your marks stay"}"><i></i>${c.off ? "Off" : "On"}</button>` : ""}</div>`; };
 // one at a time, in the order you clicked, and only the last click has a say in what's shown
 let cxSent = Promise.resolve(); const cxClicks = {};
 const cxSay = (slug, what, body) => (cxSent = cxSent.catch(() => {}).then(() => api(`/api/concepts/${encodeURIComponent(slug)}/${what}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })));
@@ -6555,7 +6555,7 @@ document.addEventListener("click", async (e) => {
   const was = c.done, wasOff = c.off, on = !was, seq = cxClicks[slug] = (cxClicks[slug] || 0) + 1, draw = () => { renderConcepts(); fdTop(); };
   c.done = on ? { at: Date.now() / 1000, since: 0, relearned: false } : null; if (on) c.off = false; draw();
   (b.isConnected ? b : [...document.querySelectorAll(`[data-cx="${CSS.escape(slug)}"] [data-cx-done]`)].find((x) => x.offsetParent))?.focus({ preventScroll: true });
-  try { await cxSay(slug, "done", { done: on }); if (on && wasOff && cxClicks[slug] === seq) loadConcepts(true); }
+  try { await cxS.saves?.catch(() => {}); await cxSay(slug, "done", { done: on }); if (on && wasOff && cxClicks[slug] === seq) loadConcepts(true); }
   catch (err) { if (cxClicks[slug] === seq) { c.done = was; c.off = wasOff; draw(); } toast(err.message, true); }
 });
 // off while you work on it: nothing goes by it, and you can still teach it
@@ -6964,10 +6964,10 @@ async function cxRenamed(slug, was, now) {               // everywhere the old n
 }
 
 // --- how strict a concept is: where "shows it" starts, everywhere it's used ------------------------------
-const cxS = { looks: new Map(), n: {}, saves: null };                  // what each notch would show, asked for when you touch a slider
-const cxStrictRow = (c) => (!c.trained ? "" : `<div class="cx-str" data-cx-str="${esc(c.slug)}" title="Where “shows it” starts: in Find, the megaboard, recipes and the player. What it learned and its score stay the same.">
-  <span class="faint">Fewer, surer</span><input type="range" min="-5" max="5" step="1" value="${-(c.strict || 0)}" aria-label="How strict ${esc(c.name)} is" /><span class="faint">More, looser</span>
-  <span class="cx-str-n"></span><span class="cx-str-f"></span></div>`);
+const cxS = { looks: new Map(), n: {}, saves: null, kept: new Map() };                  // what each notch would show, asked for when you touch a slider
+const cxStrictRow = (c) => (!c.trained ? "" : `<div class="cx-str ${c.done ? "lock" : ""}" data-cx-str="${esc(c.slug)}" title="${c.done ? "Click ✓ Done to reopen it and change this. " : ""}Where “shows it” starts: in Find, the megaboard, recipes and the player. What it learned and its score stay the same.">
+  <span class="faint">Fewer, surer</span><input type="range" min="-5" max="5" step="1" value="${-(c.strict || 0)}" aria-label="How strict ${esc(c.name)} is${c.done ? ". Locked while it's done" : ""}" ${c.done ? "disabled" : ""} /><span class="faint">More, looser</span>
+  <span class="cx-str-n">${c.done ? "Locked while it's Done" : ""}</span><span class="cx-str-f"></span></div>`);
 async function cxStrictLook(slug) {
   const hit = cxS.looks.get(slug); if (hit) return hit;
   const ask = (async () => {
@@ -6986,7 +6986,7 @@ async function cxStrictShow(row) {
   const slug = row.dataset.cxStr, n = row.querySelector(".cx-str-n");
   if (!n.textContent) n.textContent = "Counting…";
   let d; try { d = await cxStrictLook(slug); } catch (e) { n.textContent = e.message; return; }
-  if (!row.isConnected) return;
+  if (!row.isConnected || row.classList.contains("lock")) return;
   const v = -row.querySelector("input").value, s = d.steps.find((x) => x.v === v), mid = d.steps.find((x) => x.v === 0);
   const top = row.closest(".fd-c"), still = top || row.closest("#cx-count") && innerWidth > 800;      // there it has its own place, so nothing moves
   n.innerHTML = `<b>${plural(s.scenes, "scene")}</b>${v ? ` <span class="faint">(${mid.scenes.toLocaleString()} in the middle)</span>` : ""}${s.edge.length && !still ? '<br><span class="faint">The last ones that still count:</span>' : ""}`;
@@ -7008,17 +7008,17 @@ document.addEventListener("change", async (e) => {
   const row = e.target.closest?.("[data-cx-str]"); if (!row) return;
   const slug = row.dataset.cxStr, value = -e.target.value || 0, c = cxList.find((x) => x.slug === slug);
   const n = (cxS.n[slug] = (cxS.n[slug] || 0) + 1), last = () => cxS.n[slug] === n;
+  if (c) { if (!cxS.kept.has(slug)) cxS.kept.set(slug, c.strict || 0); c.strict = value; }      // shown at once; `kept`: what's saved, if it fails
   cxS.busy = (cxS.busy || 0) + 1; cxS.moving = null;     // (moved again meanwhile: "input" says so)
   try {
     await (cxS.saves = (cxS.saves || Promise.resolve()).catch(() => {}).then(() => last() && api(`/api/concepts/${encodeURIComponent(slug)}/strict`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value }) })));      // one at a time, so the last one wins
-    if (c) c.strict = value;
     hl.facetCache.clear(); hl.facetsFor = null;
     for (const v of [$("#rv-v"), $("#viewer-v")]) if (v && cxlOn && cxlW.get(v)) cxlGet(v, true).catch(() => {});
     const s = fdStep();                                  // its own page: the results follow
     if (last() && curView === "explore" && s?.kind === "concept" && s.slug === slug && !s.teach) await fdRun(true);
     else if (s?.kind === "concept" && s.slug === slug && !s.teach) s.items = null;
-  } catch (err) { toast(err.message, true); if (c && last()) { e.target.value = -(c.strict || 0); cxStrictShow(row); } }
-  cxS.busy--;
+  } catch (err) { toast(err.message, true); if (c && last()) { c.strict = cxS.kept.get(slug); e.target.value = -c.strict; cxStrictShow(row); loadConcepts(true); } }      // (done on another screen: it locks here too)
+  cxS.busy--; if (last()) cxS.kept.delete(slug);
   if (last() && !cxS.moving) cxStrictRest(row);
 });
 

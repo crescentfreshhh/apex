@@ -36,6 +36,22 @@ def test_done_and_reopened_changes_nothing_else(svc):  # noqa: F811
         svc.concept_done("nothing like it", True)
 
 
+def test_done_locks_how_strict_it_is_and_nothing_else(svc):  # noqa: F811
+    a = _teach(svc, "From above", False)
+    svc.concept_strict(a, 2), svc.concept_done(a, True)
+    with pytest.raises(ValueError, match="reopen it"):
+        svc.concept_strict(a, 3)
+    with pytest.raises(ValueError):
+        svc.concept_strict(a, 0)
+    assert svc.concept_strict(a, 2)["strict"] == 2 and _of(svc, a)["strict"] == 2     # the same again is fine
+    svc.concept_label(a, "kf20", 24.0, 1, scene_id="f20"), svc.concept_train(a)       # still taught
+    assert _of(svc, a)["done"] and _of(svc, a)["strict"] == 2
+    svc.concept_done(a, False)
+    assert svc.concept_strict(a, 3)["strict"] == 3
+    svc.concept_done(a, True), svc.concept_on(a, False)                               # turning it off reopens it
+    assert svc.concept_strict(a, -1)["strict"] == -1
+
+
 def test_it_says_what_changed_since(svc, monkeypatch):  # noqa: F811
     a = _teach(svc, "From above", False)
     svc.concept_done(a, True)

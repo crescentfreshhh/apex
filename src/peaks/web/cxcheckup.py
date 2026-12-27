@@ -95,6 +95,8 @@ class CheckupMixin:
         value = max(-STRICT, min(STRICT, int(value)))
         with self._cx_lock():
             reg = self._cx_reg()
+            if value != self._cx_strict(slug, reg) and self._cx_done(reg[slug], []):
+                raise ValueError(f"“{reg[slug].get('name', slug)}” is done: reopen it to change how strict it is")
             if value:
                 reg[slug]["strict"] = value
             else:
@@ -122,8 +124,8 @@ class CheckupMixin:
         return [self._model_name(), self._cx_clip_name() or ""]
 
     def concept_done(self, name_or_slug: str, on: bool) -> dict:
-        """You're happy with it as it is (or not any more). Only a note to you: it can still
-        be taught, and nothing it learned or shows changes."""
+        """You're happy with it as it is (or not any more). How strict it is stays put until you
+        reopen it; it can still be taught, and nothing it learned or shows changes."""
         with self._cx_lock():
             slug, reg = self._cx_slug_of(name_or_slug), self._cx_reg()
             if on:

@@ -2280,3 +2280,4 @@ body.deck #results { display: none; } body.deck .viewer { z-index: 70; } body.de
 }
 body.kiosk #load-pop { display: none; }
 @media (prefers-reduced-motion: reduce) { .ld-bar i { transition: none; } }
+.cx-str.lock > input, .cx-str.lock > .faint { opacity: .4; } .cx-str.lock > input { cursor: not-allowed; } .cx-str.lock .cx-str-n { color: var(--dim); }
