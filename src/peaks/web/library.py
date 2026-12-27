@@ -1719,7 +1719,8 @@ class LibraryMixin:
                        "studio", "tag", "date_from", "date_to", "dur_min", "dur_max",
                        # the filter chips: several performers / studios / tags, and the rest
                        "performer_ids", "pnames", "perf_mode", "studios", "tags", "tags_not", "vr",
-                       "added_from", "added_to", "saves", "min_o", "size_min", "size_max", "organized")
+                       "added_from", "added_to", "saves", "min_o", "size_min", "size_max", "organized",
+                       "concept", "concept_min", "concepts", "concepts_not", "concept_mode")
 
     def saved_views(self) -> list[dict]:
         return list(self._settings().get("saved_views") or [])

@@ -263,6 +263,7 @@ class HighlightsMixin:
                         done["concepts"] += 1
                         self._hl_save()
                 self._hl_unscorable = skip
+                self.concepts_in_run()                   # which scenes have which, for the Catalogue
                 self.highlights_flush()
                 self.checkups_run()                      # marks to look over, and concepts that are the same thing
                 self.arrivals_run()                      # new scenes that match your concepts and recipes

@@ -1901,9 +1901,11 @@ def create_app(cfg=None):
         pic: str | None = Query(None, pattern="^(low|good|excellent|noscore|upscaled|unmeasured)$"),
         pic_min: int | None = Query(None, ge=0, le=100), cell: str | None = None,
         concept: str | None = None, concept_min: float | None = Query(None, ge=0, le=1),
+        concepts: list[str] | None = Query(None), concepts_not: list[str] | None = Query(None),
+        concept_mode: str = Query("all", pattern="^(all|any)$"),
     ):
         try:
-            return service.catalogue(cell=cell, concept=concept, concept_min=concept_min, tier=tier, res=res, min_mbps=min_mbps, q=q, sort=sort, dir=dir,
+            return service.catalogue(concepts=concepts, concepts_not=concepts_not, concept_mode=concept_mode, cell=cell, concept=concept, concept_min=concept_min, tier=tier, res=res, min_mbps=min_mbps, q=q, sort=sort, dir=dir,
                                      performer_id=performer_id, performer_ids=performer_ids,
                                      perf_mode=perf_mode, studios=studios, tags=tags, tags_not=tags_not,
                                      vr=vr, added_from=added_from, added_to=added_to, saves=saves,

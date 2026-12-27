@@ -6472,7 +6472,7 @@ const className = (c) => TIER_NAMES[c === "reject" ? "rejected" : c] || c;
 // views and the chip bar all read and write it through cfParams / cfFromParams.
 const CF_EMPTY = () => ({ performers: [], perfMode: "all", studios: [], tags: [], tagsNot: [], vr: "",
   saves: "", organized: "", released: ["", ""], added: ["", ""], length: ["", ""], size: ["", ""],
-  minO: "", performer: "", pic: "", picMin: "", concept: "" });
+  minO: "", performer: "", pic: "", picMin: "", concepts: [], conceptsNot: [], conceptMode: "all" });
 cat.f = CF_EMPTY();
 const CF_TYPES = [
   ["performers", "Performer", "Scenes with a performer — add several for scenes with all of them (or any)"],
@@ -6488,9 +6488,10 @@ const CF_TYPES = [
   ["minO", "O-count", "At least this many Os"],
   ["organized", "Organised", "Marked organised in Stash — or not"],
   ["pic", "Picture", "Picture quality: below your line, upscaled, not measured yet, or a minimum score"],
-  ["concept", "Concept", "Scenes that show one of your own concepts (Concepts)"],
+  ["concepts", "Concept", "Scenes that have one of your own concepts: add several for scenes with all of them (or any)"],
+  ["conceptsNot", "Without concept", "Leave out scenes that have one of your concepts"],
 ];
-const CF_LISTS = new Set(["performer_ids", "pnames", "studios", "tags", "tags_not"]);
+const CF_LISTS = new Set(["performer_ids", "pnames", "studios", "tags", "tags_not", "concepts", "concepts_not"]);
 const cfArr = (x) => (x == null || x === "" ? [] : Array.isArray(x) ? x : [x]);
 // --- concepts: your own words, learned from a few marks (Concepts) ------------------------
 let cxList = [];
@@ -7606,7 +7607,8 @@ function cfParams(f = cat.f) {
   if (f.minO !== "") p.min_o = f.minO;
   if (f.pic) p.pic = f.pic;
   if (f.picMin !== "") p.pic_min = f.picMin;
-  if (f.concept) { p.concept = f.concept; p.concept_min = 0.5; }
+  if (f.concepts.length) { p.concepts = [...f.concepts]; if (f.concepts.length > 1 && f.conceptMode === "any") p.concept_mode = "any"; }
+  if (f.conceptsNot.length) p.concepts_not = [...f.conceptsNot];
   return p;
 }
 function cfFromParams(p) {
@@ -7622,10 +7624,11 @@ function cfFromParams(p) {
   f.released = [g("date_from"), g("date_to")]; f.added = [g("added_from"), g("added_to")];
   f.length = [g("dur_min"), g("dur_max")]; f.size = [g("size_min"), g("size_max")]; f.minO = g("min_o");
   f.pic = p.pic || ""; f.picMin = g("pic_min");
-  f.concept = p.concept_min != null && p.concept ? String(p.concept) : "";
+  f.concepts = [...new Set([...cfArr(p.concepts), ...(p.concept_min != null ? cfArr(p.concept) : [])])];     // (one at a time, in older links)
+  f.conceptsNot = cfArr(p.concepts_not); f.conceptMode = p.concept_mode === "any" ? "any" : "all";
   return f;
 }
-function cfCount(f = cat.f) { return Object.keys(cfParams(f)).filter((k) => !["pnames", "perf_mode"].includes(k)).length; }
+function cfCount(f = cat.f) { return Object.keys(cfParams(f)).filter((k) => !["pnames", "perf_mode", "concept_mode"].includes(k)).length; }
 // params object ⇄ query string (lists as repeated keys)
 function paramsToQS(p) {
   const qs = new URLSearchParams();
@@ -7651,6 +7654,7 @@ const SORT_DIRS = {
   size: ["desc", "Largest first", "Smallest first"],
   picture: ["desc", "Best picture first", "Worst picture first"],
   vrquality: ["desc", "Meets your bar first", "Below your bar first"],
+  concepts: ["desc", "Most first", "Fewest first"],
 };
 // a suggestion list opens in its own order, a tier list newest-first — until you pick a sort
 function catSyncSort() {
@@ -7678,7 +7682,7 @@ function catParams(offset, refresh) {
   const sv = $("#cat-sort").value;
   if (sv.startsWith("concept:")) {                // "Most <your concept> first"
     qs.set("sort", "concept");
-    if (!qs.has("concept")) qs.set("concept", sv.slice(8));
+    qs.set("concept", sv.slice(8));
   }
   if (cat.isNew) qs.set("new", "true");
   const q = $("#cat-q").value.trim(); if (q) qs.set("q", q);
@@ -7778,7 +7782,8 @@ function catDraw(d, append, refresh, keepPlace = false, offset = 0) {
     renderCatBulk(); renderCatStorage(d.storage);
     renderCatFChips();
     if (!append && !refresh) catSyncUrl();
-    $("#cat-status").textContent = `${cat.items.length.toLocaleString()} of ${d.total.toLocaleString()}`;
+    $("#cat-status").textContent = `${cat.items.length.toLocaleString()} of ${d.total.toLocaleString()}`
+      + (d.concepts_ready === false && (cat.f.concepts.length || cat.f.conceptsNot.length || $("#cat-sort").value === "concepts") ? " · Peaks is still counting the concepts in each scene. Look again in a few minutes." : "");
   }
 }
 // open the Catalogue on a given list (from a performer, a studio, a statistic…)
@@ -7992,7 +7997,8 @@ function cfChipText(k, i) {
     case "pic": return { low: "Picture below Good", good: "Picture Good or better", excellent: "Picture Excellent or better",
       noscore: "Picture: no score yet", upscaled: "Upscaled picture", unmeasured: "Picture not measured yet" }[f.pic] || "Picture";
     case "picMin": return `Picture ≥ ${f.picMin}`;
-    case "concept": return `◇ ${cxName(f.concept)}`;
+    case "concepts": return `◇ ${cxName(f.concepts[i])}`;
+    case "conceptsNot": return `without ◇ ${cxName(f.conceptsNot[i])}`;
   }
   return k;
 }
@@ -8006,14 +8012,18 @@ function renderCatFChips() {
   f.studios.forEach((_, i) => out.push(chip("studios", i)));
   f.tags.forEach((_, i) => out.push(chip("tags", i)));
   f.tagsNot.forEach((_, i) => out.push(chip("tagsNot", i)));
-  for (const k of ["vr", "saves", "organized", "minO", "pic", "picMin", "concept"]) if (f[k] !== "") out.push(chip(k));
+  f.concepts.forEach((_, i) => out.push(chip("concepts", i)));
+  if (f.concepts.length > 1)
+    out.push(`<button class="fchip mode" data-cxmode title="Scenes with all of these concepts, or with any of them">${f.conceptMode === "any" ? "any of them" : "all of them together"} ⇄</button>`);
+  f.conceptsNot.forEach((_, i) => out.push(chip("conceptsNot", i)));
+  for (const k of ["vr", "saves", "organized", "minO", "pic", "picMin"]) if (f[k] !== "") out.push(chip(k));
   for (const k of ["released", "added", "length", "size"]) if (f[k][0] !== "" || f[k][1] !== "") out.push(chip(k));
   $("#cat-fchips").innerHTML = out.join("");
   $("#btn-cat-clear").hidden = !out.length;
 }
 function cfRemove(k, i) {
   const f = cat.f;
-  if (Array.isArray(f[k]) && ["performers", "studios", "tags", "tagsNot"].includes(k)) f[k].splice(+i, 1);
+  if (Array.isArray(f[k]) && ["performers", "studios", "tags", "tagsNot", "concepts", "conceptsNot"].includes(k)) f[k].splice(+i, 1);
   else if (Array.isArray(f[k])) f[k] = ["", ""];
   else f[k] = "";
   openCatalogue();
@@ -8035,6 +8045,7 @@ window.addEventListener("popstate", () => {
 });
 $("#cat-fchips")?.addEventListener("click", (e) => {
   if (e.target.closest("[data-mode]")) { cat.f.perfMode = cat.f.perfMode === "any" ? "all" : "any"; openCatalogue(); return; }
+  if (e.target.closest("[data-cxmode]")) { cat.f.conceptMode = cat.f.conceptMode === "any" ? "all" : "any"; openCatalogue(); return; }
   const c = e.target.closest(".fchip"); if (!c) return;
   if (e.target.closest(".fx")) { cfRemove(c.dataset.k, c.dataset.i); return; }
   cfEdit({ performer: "performers", picMin: "pic" }[c.dataset.k] || c.dataset.k, c);
@@ -8075,8 +8086,9 @@ function cfEdit(k, anchor) {
       ["upscaled", "Upscaled"], ["noscore", "No score yet"], ["unmeasured", "Not measured yet"], ["", "Any"]], f.pic) +
       `<div class="row">or a score of at least <input data-a type="number" min="0" max="100" step="5" class="num-sm" value="${esc(f.picMin)}" /> <button class="btn sm pri" data-apply>Apply</button></div>`;
   else if (k === "minO") body = `<div class="row">at least <input data-a type="number" min="0" step="1" class="num-sm" value="${esc(f.minO)}" /> Os <button class="btn sm pri" data-apply>Apply</button></div>`;
-  else if (k === "concept") body = cxTrained().length ? opts(cxTrained().map((c) => [c.slug, cxFull(c)]), f.concept)
-    : `<p class="faint small">No concepts taught yet — Concepts.</p>`;
+  else if (k === "concepts" || k === "conceptsNot") body = !cxTrained().length ? `<p class="faint small">No concepts taught yet.</p>`
+    : `<input class="search" data-cxfind placeholder="Find a concept…" aria-label="Find a concept" autocomplete="off" /><div class="fpop-list fpop-cx" data-list></div>
+      <div class="row"><span class="faint small" data-picked></span><span class="grow"></span><button class="btn sm pri" data-close>Done</button></div>`;
   pop.innerHTML = `<div class="fpop-h">${esc(label)}</div>${body}`;
   pop.hidden = false;
   const bar = $("#cat-fbar").getBoundingClientRect(), r = anchor.getBoundingClientRect();
@@ -8096,6 +8108,28 @@ function cfEdit(k, anchor) {
     ap.onclick = go2;
     pop.querySelectorAll("input").forEach((i) => i.onkeydown = (e) => { if (e.key === "Enter") go2(); });
     a.focus();
+  }
+  const cxf = pop.querySelector("[data-cxfind]");
+  if (cxf) {                                             // your concepts, by kind; the list behind it follows each pick
+    const list = pop.querySelector("[data-list]"), other = k === "concepts" ? "conceptsNot" : "concepts";
+    const draw = () => {
+      const q = cxf.value.trim().toLowerCase(), all = cxTrained().filter((c) => cxFull(c).toLowerCase().includes(q)).sort((a, b) => cxFull(a).localeCompare(cxFull(b)));
+      const kinds = [...Object.entries(CX_BK).map(([b, [n]]) => [n, all.filter((c) => c.bucket === b)]), ["Not sorted", all.filter((c) => !CX_BK[c.bucket])]].filter((x) => x[1].length);
+      list.innerHTML = kinds.map(([n, cs]) => `<div class="fpop-k">${n}</div><div class="fpop-cs">${cs.map((c) => { const on = cat.f[k].includes(c.slug); return `<button class="cat-chip ${on ? "on" : ""}" data-pick="${esc(c.slug)}" aria-pressed="${on}">${esc(cxFull(c))}</button>`; }).join("")}</div>`).join("")
+        || '<div class="faint small">No match</div>';
+      pop.querySelector("[data-picked]").textContent = cat.f[k].length ? `${cat.f[k].length} picked` : "Pick as many as you like.";
+    };
+    const pick = (slug) => {
+      const f = cat.f, i = f[k].indexOf(slug);
+      if (i >= 0) f[k].splice(i, 1); else { f[k].push(slug); f[other] = f[other].filter((x) => x !== slug); }
+      const top = list.scrollTop; draw(); list.scrollTop = top;
+      openCatalogue();
+    };
+    list.onclick = (e) => { const b = e.target.closest("[data-pick]"); if (b) { e.stopPropagation(); pick(b.dataset.pick); } };
+    cxf.oninput = draw;
+    cxf.onkeydown = (e) => { const b = list.querySelector("[data-pick]"); if (e.key === "Enter" && cxf.value.trim() && b) { pick(b.dataset.pick); cxf.value = ""; draw(); } if (e.key === "Escape") pop.hidden = true; };
+    pop.querySelector("[data-close]").onclick = () => { pop.hidden = true; };
+    draw(); if (innerWidth > 800) cxf.focus();           // (on a phone the keyboard would cover the list)
   }
   const find = pop.querySelector("[data-find]");
   if (find) {
@@ -8346,6 +8380,7 @@ function catCardHTML(r, i) {
     <div class="cat-body">
       <div class="cat-title">${tierBadge(r.rating100, r.o_counter, { showUnreviewed: true, vr: r.vr })} <span title="${esc(r.path)}">${esc(r.title)}</span></div>
       <div class="cat-who">${esc(who)}</div>
+      ${r.concepts?.length ? `<div class="cat-cx" title="${esc(r.concepts.join(", "))}"><b>◇ ${plural(r.concepts.length, "concept")}</b> ${esc(r.concepts.join(", "))}</div>` : ""}
       <div class="qual">${qualityChips(r)}${r.vr ? "" : picChipHTML(r.picture)}</div>${r.vr ? vrqHTML(r.vrq) : ""}
       ${sigLine(r)}${predLine}${whoLines(r)}${flag}${suggest}${tagLine(r)}
       ${cat.view === "orphans" ? `<div class="orph" data-sid="${esc(r.scene_id)}">${orphHTML(r.scene_id)}</div>` : ""}

@@ -52,6 +52,7 @@ from .settle import FAST_RETRAIN, SettleMixin
 from .hear import HearMixin
 from .motion import MotionMixin
 from .faces import FacesMixin
+from .cxcount import ConceptCountMixin
 from .cxgrade import GONE, ConceptGradeMixin
 from .eyetest import EyeTestMixin
 from .secondlook import SecondLookMixin
@@ -86,7 +87,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
               VerdictMixin, SeedboxMixin, PerfReviewMixin, FindMixin, StudiosMixin,
               PictureMixin, UpgradesMixin, SeedJobsMixin, OrphansMixin,
               ArbiterMixin, MomentCheckMixin, TrendMixin, ConceptsMixin, ConceptGroupsMixin, ZoomMixin, LabMixin, SettleMixin,
-              HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, PoseTrialMixin, EyeTestMixin, SecondLookMixin, CloserMixin, ConceptGradeMixin, BodyCheckMixin, DiscoverMixin, PerfGrabMixin, TimelineMixin, CriteriaMixin,
+              HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, PoseTrialMixin, EyeTestMixin, SecondLookMixin, CloserMixin, ConceptGradeMixin, ConceptCountMixin, BodyCheckMixin, DiscoverMixin, PerfGrabMixin, TimelineMixin, CriteriaMixin,
               PickMarkersMixin, HeadsetMixin, HighlightsMixin, RecipesMixin, FindingsMixin, CheckupMixin, ConceptViewsMixin):
     @property
     def gpu(self) -> GpuLease:
@@ -5842,7 +5843,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
     # sort key → (value of a row or None when it has none, natural order is descending?)
     SORT_DESC_DEFAULT = {"date": True, "duration": True, "title": False, "bitrate": True,
                          "quality": True, "predicted": True, "size": True, "added": True,
-                         "performer": False, "tier": True, "picture": True, "vrquality": True}
+                         "performer": False, "tier": True, "picture": True, "vrquality": True, "concepts": True}
 
     @staticmethod
     def _fold(text: str) -> str:
@@ -5852,7 +5853,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                        if not unicodedata.combining(c)).casefold().strip()
 
     def _sort_rows(self, pool: list[dict], sort: str | None, direction: str | None, *,
-                   in_view: bool, preds: dict, res_rank: dict, pics: dict | None = None) -> list[dict]:
+                   in_view: bool, preds: dict, res_rank: dict, pics: dict | None = None, shows: dict | None = None) -> list[dict]:
         """Order a list. No sort (or 'suggested') keeps a suggestion view's own
         order, and is Newest elsewhere. `direction` 'asc' / 'desc' flips any key
         (absent = its natural direction). Rows missing the value go last either
@@ -5891,6 +5892,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             "quality": quality,
             "predicted": lambda r: (preds.get(r["scene_id"]) or {}).get("expected"),
             "size": lambda r: int(r.get("size") or 0) or None,
+            "concepts": lambda r: (lambda c: None if c is None else len(c))((shows or {}).get(r["scene_id"])),
             "added": lambda r: r.get("created_at") or None,
             "performer": perf,
             # best → worst (ties: newest first, via the date tiebreak below)
@@ -5930,7 +5932,9 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                   size_min: float | None = None, size_max: float | None = None,
                   organized: str | None = None, pic: str | None = None,
                   pic_min: int | None = None, cell: str | None = None,
-                  concept: str | None = None, concept_min: float | None = None) -> dict:
+                  concept: str | None = None, concept_min: float | None = None,
+                  concepts: list[str] | None = None, concept_mode: str = "all",
+                  concepts_not: list[str] | None = None) -> dict:
         """A filtered, sorted page of the library for grading, plus per-tier
         counts (counted before the tier filter, so the chips always show
         what each tier holds within the other filters)."""
@@ -6034,6 +6038,16 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 cscores = {}
             if concept_min is not None:
                 pool = [r for r in pool if cscores.get(r["scene_id"], 0.0) >= concept_min]
+        if concepts:                           # scenes with these of your concepts: all of them, or any
+            has = [self.concept_scenes(c) for c in dict.fromkeys(concepts)]
+            has = set.union(*has) if concept_mode == "any" else set.intersection(*has)
+            pool = [r for r in pool if r["scene_id"] in has]
+        if concepts_not:
+            no = set().union(*(self.concept_scenes(c) for c in concepts_not))
+            pool = [r for r in pool if r["scene_id"] not in no]
+        shows = self.concepts_in()             # {scene: its concepts}, as Review shows them
+        if shows is None and (concepts or concepts_not or sort == "concepts"):
+            self.highlights_warm()             # not worked out yet: behind the scenes, once
         pool_all = pool
         counts = {t: 0 for t in TIERS}
         for r in pool:
@@ -6074,7 +6088,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             pool = sorted(pool, key=lambda r: cscores.get(r["scene_id"], -1.0), reverse=dir != "asc")
         else:
             pool = self._sort_rows(pool, sort, dir, in_view=in_view, preds=preds,
-                                   res_rank={c: i for i, c in enumerate(RES_CLASSES)}, pics=pics)
+                                   res_rank={c: i for i, c in enumerate(RES_CLASSES)}, pics=pics, shows=shows)
         if ids_only:        # a bulk action over the whole list (no cards, no thumbnails)
             return {"ids": [r["scene_id"] for r in pool], "total": len(pool)}
         page = pool[offset: offset + limit]
@@ -6106,6 +6120,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 "picture": pics.get(r["scene_id"]),
                 "vrq": vrq.get(r["scene_id"]) if r.get("vr") else None,
                 "concept": cscores.get(r["scene_id"]) if cscores is not None else None,
+                "concepts": (shows or {}).get(r["scene_id"]),
                 "settle": self.settle_info(r["scene_id"]) if view == "settle" else None,
             })
         grace_new = sum(1 for r in pool_all if (signals.get(r["scene_id"]) or {}).get("new")
@@ -6125,7 +6140,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         return {
             "items": items, "total": len(pool), "counts": counts, "views": views, "drain": drain,
             "grace": {"days": self.cfg.modeling.trim_grace_days, "new_excluded": grace_new},
-            "names": self.tier_display_names(), "offset": offset, "limit": limit,
+            "names": self.tier_display_names(), "offset": offset, "limit": limit, "concepts_ready": shows is not None,
             "tier_state": self.tier_state(),
             "model": self.tier_model_status(), "floor": floor,
             "vr_model": self.vr_model_status() if any(r.get("vr") for r in page) else None,

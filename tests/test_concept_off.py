@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -81,6 +82,9 @@ def test_new_scenes_performers_and_recipes(arrived):  # noqa: F811
     r = s.recipe_save("Mix", ["a"], ["b"])["id"]
     only = s.recipe_save("Only B", ["b"])["id"]
     s.arrivals_run()
+    end = time.monotonic() + 20
+    while s.recipe_board(r)["pending"] and time.monotonic() < end:           # its concepts are scored behind the scenes
+        time.sleep(0.02)
     all_, board, top = s.arrivals()["items"], s.recipe_board(r)["hits"], s._new_counts("concepts")
     for x in s._new_concepts():
         s._hl_concept_scores(x["slug"], compute=True)
