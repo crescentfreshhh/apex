@@ -617,10 +617,11 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             "embed_seconds": hours * 3600.0,
             "sync": bool(s.get("sync", sc.sync)),
             "prune": bool(s.get("prune", sc.prune)),
+            "clip_new": bool(s.get("clip_new")),        # new scenes get the CLIP scan too, after the main one (watch.py)
         }
 
     @_settings_saver
-    def save_schedule(self, embed_hours=None, sync=None, prune=None) -> dict:
+    def save_schedule(self, embed_hours=None, sync=None, prune=None, clip_new=None) -> dict:
         """Persist recurring-embed settings to /config/settings.json."""
 
         s = dict(self._settings())
@@ -630,6 +631,8 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             s["sync"] = bool(sync)
         if prune is not None:
             s["prune"] = bool(prune)
+        if clip_new is not None:
+            s["clip_new"] = bool(clip_new)
         path = self._settings_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic.write_json(path, s, indent=2, trailing_newline=True)
@@ -851,6 +854,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         scanned = self.scenes()
         if scene_ids is not None:
             scanned = [sc for sc in scanned if str(sc.id) in scene_ids]
+        sigs = None
         if hasattr(cache, "signatures"):                   # one pass over the folder (memoized by mtime)…
             sigs = cache.signatures(embedder.name)
             pending = [sc for sc in scanned
@@ -889,15 +893,27 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             if job:
                 job.progress["decoding"] = dict(decoding)
 
-        stats = embed_library(
-            pending, sampler, embedder, cache,
-            batch_size=n_batch,
-            workers=n_workers,
-            total=total, log=_log, on_scene=on_scene,
-            failure_log=failure_log_for(self.cfg),
-            should_stop=(lambda: job.cancelled) if job else None,
-            should_skip=should_skip,
-        )
+        # new to the main model (not just done again at another sampling): owed the CLIP scan. On the
+        # list before the work starts, so a crash halfway doesn't lose the ones that were done
+        new = {str(sc.id): scene_key(sc) for sc in pending if scene_key(sc) not in sigs} if sigs is not None and self._clip_follows(embedder.name) else {}
+        self.add_clip_followup(new)
+        try:
+            stats = embed_library(
+                pending, sampler, embedder, cache,
+                batch_size=n_batch,
+                workers=n_workers,
+                total=total, log=_log, on_scene=on_scene,
+                failure_log=failure_log_for(self.cfg),
+                should_stop=(lambda: job.cancelled) if job else None,
+                should_skip=should_skip,
+            )
+        finally:
+            if new:                            # stopped, rejected or failed: they come back when the main model has them
+                have = cache.signatures(embedder.name)
+                self.drop_clip_followup(i for i, k in new.items() if k not in have)
+        if embedder.name == self._clip_name() and hasattr(cache, "signatures"):
+            have = cache.signatures(embedder.name)
+            self.drop_clip_followup(str(sc.id) for sc in scanned if scene_key(sc) in have)
         if stats.get("skipped_rejected"):
             self._note_rejects_skipped("embed", stats["skipped_rejected"])
         if stats.get("embedded"):              # nothing new → keep the loaded index warm
@@ -2017,6 +2033,8 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 if ok:
                     flog.resolve(key)
                     result["fixed"] += 1
+                    if self._clip_follows(embedder.name) and scene.id is not None:
+                        self.add_clip_followup([scene.id])
                 else:
                     flog.record(
                         key, e.get("scene_id"), scene.path,

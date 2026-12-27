@@ -1160,6 +1160,8 @@ def create_app(cfg=None):
         job.request_cancel()
         if job.kind in PAUSABLE:
             jobs.stop_by_you(job.kind)               # and the scheduler leaves it alone until tomorrow
+        elif (getattr(job, "args", None) or {}).get(CLIP_NEW):
+            jobs.stop_by_you(CLIP_NEW)
         return job.as_dict(log_tail=1)
 
     @app.delete("/api/jobs/waiting/{kind}")
@@ -3985,15 +3987,19 @@ def create_app(cfg=None):
     @app.get("/api/schedule")
     def get_schedule():
         """Recurring-embed settings + how much of the library is embedded."""
-        return {**service.schedule_settings(), **service.embed_status()}
+        return {**service.schedule_settings(), **service.embed_status(), "clip_owed": len(service.clip_followup())}
 
     @app.post("/api/schedule")
     def set_schedule(
         embed_hours: float | None = None,
         sync: bool | None = None,
         prune: bool | None = None,
+        clip_new: bool | None = None,
     ):
-        return service.save_schedule(embed_hours=embed_hours, sync=sync, prune=prune)
+        out = service.save_schedule(embed_hours=embed_hours, sync=sync, prune=prune, clip_new=clip_new)
+        if clip_new:
+            jobs.stopped_until.pop(CLIP_NEW, None)       # saved again: a stop from earlier today is over
+        return out
 
     import os as _os
 
@@ -4292,14 +4298,17 @@ def _start_dupe_drain(service: Service, jobs: JobManager):
 # the folder watch waits for these: an embed holds the model + index in memory,
 # and Stash's scan / generate shouldn't compete with it
 def _scheduled_embed_pass(service: Service, job) -> dict:
-    """The recurring pass: the main model only (text-search / CLIP embeds are a
-    manual choice — never a surprise library-wide backfill), then a sync."""
+    """The recurring pass: the main model only (CLIP is a manual choice, or
+    `clip_followup` for new scenes — never a surprise library-wide backfill), then a sync."""
     s = service.schedule_settings()
     stats = service.run_embed(job)
     if s.get("sync"):
         job.log("--- reconciling cache with Stash (sync) ---")
         stats["sync"] = service.run_sync(job, prune=s.get("prune", False))
     return stats
+
+
+CLIP_NEW = "clip_new"      # the CLIP scan of new scenes: an embed job, but stopping it holds only that
 
 
 def _scheduled_embeds(service: Service, jobs: JobManager, state: dict, secs: float, run) -> str | None:
@@ -4314,6 +4323,9 @@ def _scheduled_embeds(service: Service, jobs: JobManager, state: dict, secs: flo
         if service.embed_followup():
             jobs.start("embed", _way_then(jobs, "Embedding", service.run_embed_followup))
             return "followup"
+        if service.clip_followup_due() and not jobs.stopped_by_you(CLIP_NEW):
+            jobs.start("embed", _way_then(jobs, "Embedding", service.run_clip_followup), args={CLIP_NEW: True})
+            return "clip"
         if secs and secs > 0 and (_t.time() - state["last"]) >= secs:
             jobs.start("embed", _way_then(jobs, "Embedding", run))
             state["last"] = _t.time()
@@ -5081,8 +5093,9 @@ def _scheduler_steps(service: Service, jobs: JobManager, state: dict, _embed_the
             return False
 
     def embeds_next(now):
-        s = secs()
-        return state["last"] + s if s > 0 else None
+        s, again = secs(), service.__dict__.get("_clip_retry", 0.0)
+        due = [t for t in (state["last"] + s if s > 0 else 0.0, again if again > now else 0.0) if t]
+        return min(due) if due else None
 
     def sense_next(timer):
         return lambda now: timer["at"] if timer.get("missed") else None

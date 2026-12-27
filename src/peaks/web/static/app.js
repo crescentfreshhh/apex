@@ -666,6 +666,8 @@ async function loadSchedule() {
     if (h) h.value = d.embed_hours > 0 ? d.embed_hours : 6;
     if (sy) sy.checked = !!d.sync;
     if (pr) pr.checked = !!d.prune;
+    if ($("#sched-clip")) $("#sched-clip").checked = !!d.clip_new;
+    if ($("#sched-owed")) $("#sched-owed").textContent = d.clip_new && d.clip_owed ? `${plural(d.clip_owed, "new scene")} waiting for CLIP` : "";
   } catch { /* dashboard offline */ }
 }
 $("#btn-sched-save")?.addEventListener("click", async () => {
@@ -673,9 +675,9 @@ $("#btn-sched-save")?.addEventListener("click", async () => {
   const hours = on ? (parseFloat($("#sched-hours").value) || 6) : 0;
   try {
     await api("/api/schedule?" + new URLSearchParams({
-      embed_hours: hours, sync: $("#sched-sync").checked, prune: $("#sched-prune").checked,
+      embed_hours: hours, sync: $("#sched-sync").checked, prune: $("#sched-prune").checked, clip_new: $("#sched-clip").checked,
     }), { method: "POST" });
-    $("#sched-status").textContent = on ? `on · every ${hours}h` : "off";
+    $("#sched-status").textContent = on ? `on · every ${hours}h` : `Saved. Auto-embed is off${$("#sched-clip").checked ? "; CLIP follows each ingest" : ""}`;
     loadSchedule();
   } catch (e) { toast(e.message, true); }
 });

@@ -313,9 +313,67 @@ class WatchMixin:
             self._save_followup(set(self.embed_followup()) - set(ids))
         return out
 
+    # --- the CLIP scan new scenes are owed ("Also scan new scenes with CLIP") ------------
+    # A job of its own after the main model's: review never waits for it. Only scenes new to
+    # the main model get on the list, so it can't turn into a pass over the whole library.
+
+    def _clip_owed_path(self) -> Path:
+        return self._state_dir() / "clip_followup.json"
+
+    def _clip_follows(self, model: str) -> bool:
+        return self.schedule_settings()["clip_new"] and model == self._model_name() != self._clip_name()
+
+    def clip_followup(self) -> list[str]:
+        from .. import atomic
+
+        try:
+            return sorted({str(x) for x in atomic.read_json_owned(self._clip_owed_path(), default=None) or []})
+        except Exception:  # noqa: BLE001
+            return []
+
+    CLIP_AGAIN = 1800.0          # it couldn't even run (no GPU memory, model not there): how long before the next try
+
+    def clip_followup_due(self) -> bool:
+        return self.schedule_settings()["clip_new"] and time.time() >= self.__dict__.get("_clip_retry", 0.0) and bool(self.clip_followup())
+
+    def _clip_owed_edit(self, add=(), drop=()) -> None:
+        from .. import atomic
+
+        with self._folder_watch_lock():
+            was = set(self.clip_followup())
+            now = (was | {str(i) for i in add}) - {str(i) for i in drop}
+            if now != was:
+                atomic.write_json(self._clip_owed_path(), sorted(now))
+
+    def add_clip_followup(self, ids) -> None:
+        self._clip_owed_edit(add=ids)
+
+    def drop_clip_followup(self, ids) -> None:
+        self._clip_owed_edit(drop=ids)
+
+    def run_clip_followup(self, job=None) -> dict:
+        """The CLIP scan for the scenes on the list. Each gets one try: what fails is in the
+        failure log like any other. Stopped: the ones not done yet stay on the list."""
+        ids = self.clip_followup()
+        gone = self.settled_rejects(ids)
+        self.drop_clip_followup(gone)
+        ids = [i for i in ids if i not in gone]
+        if not ids:
+            return {"embedded": 0}
+        if job is not None:
+            job.log(f"CLIP scan for {len(ids)} new scene{'s' if len(ids) != 1 else ''}")
+        try:
+            out = self.run_embed(job, model="clip", scene_ids=set(ids), should_skip=self._skip_rejected)
+        except Exception:
+            self._clip_retry = time.time() + self.CLIP_AGAIN
+            raise
+        if job is None or not job.cancelled:
+            self.drop_clip_followup(ids)
+        return out
+
     def embed_new_scenes(self, job, ids) -> dict:
-        """Embed just these scenes with the main model (text-search / CLIP stays
-        a manual pass). Returns run stats plus a one-line summary."""
+        """Embed just these scenes with the main model (CLIP has its own turn:
+        `run_clip_followup`). Returns run stats plus a one-line summary."""
         st = self.run_embed(job, scene_ids={str(i) for i in ids}, should_skip=self._skip_rejected)
         st["summary"] = f"{st.get('embedded', 0)} embedded, {st.get('failed', 0)} failed" + (
             f", {st['skipped_rejected']} rejects skipped" if st.get("skipped_rejected") else "")

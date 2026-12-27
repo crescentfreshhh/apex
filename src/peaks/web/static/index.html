@@ -647,7 +647,9 @@
             <label class="muted">every <input id="sched-hours" type="number" min="0.5" step="0.5" style="width:64px" /> h</label>
             <label class="check" title="After each pass, refresh moved scenes' paths (and drop deleted ones if prune is on)"><input type="checkbox" id="sched-sync" /> then sync</label>
             <label class="check" title="Drop cache entries for scenes deleted from Stash (destructive)"><input type="checkbox" id="sched-prune" /> prune</label>
+            <label class="check" title="CLIP sees colour and detail, for your concepts and text search. It runs after DINOv2, once an ingest is done, on new scenes only: also those from an ingest or the folder watch. For older scenes, use Options → Model → DINOv2 + CLIP"><input type="checkbox" id="sched-clip" /> Also scan new scenes with CLIP</label>
             <button id="btn-sched-save" class="btn sm ghost">Save</button>
+            <span id="sched-owed" class="dim small"></span>
             <span id="sched-status" class="dim"></span>
           </div>
           <pre id="embed-log" class="log" hidden></pre>
