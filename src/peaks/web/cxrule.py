@@ -49,6 +49,12 @@ def counts(q: np.ndarray, t: np.ndarray, scene: np.ndarray, step: np.ndarray, se
     return np.repeat(good, n)
 
 
+def scene_of(rows: np.ndarray, a: np.ndarray) -> np.ndarray:
+    """Which scene each of these frames is from (`a`: where each scene starts): frames in order, so by where the scenes cut them."""
+    at = np.searchsorted(rows, a)
+    return np.repeat(np.arange(len(a)), np.diff(np.r_[at, len(rows)]))
+
+
 def without(q: np.ndarray, t: np.ndarray, aside: np.ndarray, gap: float, per: int) -> np.ndarray:
     """One scene's frames without those set aside and what's beside them. The second look goes by the
     `per` moments a scene is listed with: when it set all of them aside, nothing is left."""
@@ -130,15 +136,18 @@ class RuleMixin:
         g = self._cx_places(idx)
         if not len(on) or not len(g["a"]):
             return out
+        if (np.diff(rows[on]) < 0).any():                            # scenes in another order than the library's
+            on = on[np.argsort(rows[on], kind="stable")]
         r, p = rows[on], q[on]
-        t, scene = g["times"][r], np.searchsorted(g["a"], r, "right") - 1
+        t, scene = g["times"][r], scene_of(r, g["a"])
         step = g["step"][scene]
         ok = counts(p, t, scene, step, secs)
         if aside is not None and len(aside) and (gone := np.isin(r, aside) & ok).any():
             for s in np.unique(scene[gone]):
-                i = np.flatnonzero((scene == s) & ok)
+                x, y = np.searchsorted(scene, (s, s + 1))       # its frames, side by side
+                i = x + np.flatnonzero(ok[x:y])
                 i = i[without(p[i], t[i], gone[i], apart_by(g["first"][s], g["last"][s], PER), PER)]
-                ok[scene == s] = False
+                ok[x:y] = False
                 ok[i] = counts(p[i], t[i], scene[i], step[i], secs)
         out[on[ok]] = True
         return out
@@ -156,7 +165,7 @@ class RuleMixin:
 
     def _cx_scenes_of(self, idx, rows: np.ndarray) -> np.ndarray:
         """Which scenes these frames are from, as places in the index."""
-        return np.unique(np.searchsorted(self._cx_places(idx)["a"], rows, "right") - 1)
+        return np.unique(np.searchsorted(self._cx_places(idx)["a"], rows, "right") - 1) if len(rows) else np.zeros(0, np.int64)
 
     # --- actions from before they had a time -------------------------------------------------------
 

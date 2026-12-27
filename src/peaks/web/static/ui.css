@@ -1187,6 +1187,8 @@ body.picks-off .pick-chip, body.picks-off .pick-mk { display: none !important; }
 #cx-teach .cx-cell { border-width: 3px; } #cx-teach .cx-cell.no { opacity: 1; } #cx-teach .cx-cell.no img { opacity: .4; }
 #cx-teach .cx-cell img { object-fit: contain; } #cx-teach .cx-cell.at { outline: 2px solid var(--fg); outline-offset: 2px; }
 #cx-teach .cx-ans { position: absolute; inset: auto 8px 8px; gap: 8px; } #cx-teach .cx-ans button { min-height: 42px; border: 0; border-radius: 10px; background: rgba(7, 7, 9, .72); font: inherit; font-size: 16px; font-weight: 600; } #cx-teach .cx-ans button:hover { background: rgba(40, 40, 48, .92); }
+#cx-teach .cx-ans [data-cx-u] { flex: 1.3; font-weight: 500; white-space: nowrap; } #cx-teach .cx-cell.unsaid img { opacity: .4; } #cx-teach .unsaid [data-cx-u] { box-shadow: inset 0 0 0 2px var(--fg); }
+#cxy .cx-guess { display: block; top: 6px; left: 6px; } .cxy-o { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
 #cx-teach .yes [data-cx-y] { background: var(--ok); color: #06140c; } #cx-teach .no [data-cx-n] { color: var(--rej); box-shadow: inset 0 0 0 2px var(--rej); }
 .arg-say { display: flex; gap: 8px; margin-top: 8px; } .arg-say input { flex: 1; min-width: 0; }
 .arg-cx { color: var(--accent); font-weight: 600; }
@@ -2195,7 +2197,8 @@ body.pt-on { overflow: hidden; }
 .cxf button { flex: 1; height: 32px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--fg); font-size: 13px; cursor: pointer; }
 .cxf button:hover { border-color: var(--accent); }
 .cxf button[aria-pressed="true"] { background: rgba(var(--accent-rgb), .22); border-color: var(--accent); font-weight: 600; }
-.cxf button[data-say="0"][aria-pressed="true"] { background: rgba(255, 255, 255, .1); border-color: var(--dim); }
+.cxf button[data-say="2"] { display: none; white-space: nowrap; } .asks .cxf button[data-say="2"] { display: block; flex: 1.4; color: var(--dim); }
+.cxf button:is([data-say="0"], [data-say="2"])[aria-pressed="true"] { background: rgba(255, 255, 255, .1); border-color: var(--dim); }
 .tile.cxf-no .thumbwrap > :not(.score) { opacity: .35; } .tile.said .score { background: #000; color: #ff9dba; font-size: 16px; font-weight: 700; }
 /* Concepts: My concepts and Discover share a section, Find is its own */
 #concepts .cx-disc, #concepts.disc .cx-mine, #concepts.disc #cx-check, #concepts.disc #cx-panel, #concepts:not(.disc) #cg { display: none; } #concepts.disc .cx-disc { display: inline; }

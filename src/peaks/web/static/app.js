@@ -90,9 +90,22 @@ async function rawApi(path, opts) {
 // connections to Peaks — with all of them held, every other page waits
 function apiSoon(path, ms = 15000) {
   const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), ms);
+  const t = setTimeout(() => ctl.abort(Object.assign(new Error("Peaks is busy and didn't answer in time. Try again in a moment."), { slow: true })), ms);
   return api(path, { signal: ctl.signal }).finally(() => clearTimeout(t));
 }
+// the same, for something you're waiting to see: busy or out of reach for a moment, it asks again (a little
+// later each time) for as long as `still()`; `wait(e)` is told each time. Anything else is an answer
+async function apiKeep(path, still, wait = () => {}) {
+  for (let k = 0; ; k++) {
+    try { return await apiSoon(path); } catch (e) {
+      if (!(e.slow || e instanceof TypeError) || k >= 40 || !still()) throw e;
+      wait(e); await new Promise((ok) => setTimeout(ok, Math.min(15000, 2000 * (k + 1))));
+      while (document.hidden && still()) await new Promise((ok) => setTimeout(ok, 1000));
+      if (!still()) throw e;
+    }
+  }
+}
+const BUSY = "Peaks is busy right now. Still trying…";
 const api = async (path, opts) => {
   const method = ((opts && opts.method) || "GET").toUpperCase();
   if (method === "GET" && !(opts && opts.body)) {
@@ -1772,12 +1785,13 @@ const fdSide = () => cxList.filter((c) => (c.kind || "visual") === "visual" && !
 const fdKeep = () => lsSet("peaks.fdPicks", [...fdSet("")]);
 const fdStep = () => fd.trail[fd.at];
 const fdIn = (s = fdStep()) => s?.kind === "scene" || s?.kind === "performer";      // more from one scene, or from one performer
+const fdTell = (s = fdStep()) => s?.kind === "concept" && !!(s.teach || s.weak) && fd.to === s.slug;      // where Peaks asks: "Can't tell" is an answer
 const fdKeys = (s) => s?.kind === "concept" || fdIn(s);
 const fdSaid = (h) => { const p = fdSet().get(fdId(h)); return p ? p.label : fd.to && h.saidTo === fd.to ? h.said ?? null : null; };
-const fdRow = '<div class="cxf"><button type="button" data-say="1" aria-pressed="false">Yes</button><button type="button" data-say="0" aria-pressed="false">No</button></div>';
+const fdRow = '<div class="cxf"><button type="button" data-say="1" aria-pressed="false">Yes</button><button type="button" data-say="0" aria-pressed="false">No</button><button type="button" data-say="2" aria-pressed="false" title="Teaches nothing, and it isn\'t asked again (S)">Can\'t tell</button></div>';
 function fdPaint(el) {
   const v = fdSaid(el.fdh);
-  el.classList.toggle("cxf-no", v === 0); el.classList.toggle("said", v != null);
+  el.classList.toggle("cxf-no", v === 0 || v === 2); el.classList.toggle("said", v != null);
   el.querySelectorAll(".cxf button").forEach((b) => b.setAttribute("aria-pressed", String(v === +b.dataset.say)));
 }
 const fdPaintAll = () => document.querySelectorAll("#results .tile, #fd-top .fd-pin").forEach((el) => { if (el.fdh) fdPaint(el); });
@@ -1793,7 +1807,7 @@ function fdAnswer(h, v) {                                               // the s
   const was = fdSaid(h), now = was === v ? null : v;
   fdPut(h, now); fdPaintAll(); fdBar();
   if (!to) return;
-  fd.q = fd.q.then(() => api(`/api/concepts/${encodeURIComponent(to)}/label`, { ...FD_HEAD, body: JSON.stringify({ key: h.key, t: h.time, scene_id: h.scene_id, label: now, rank: h.cx === to ? h.rank ?? null : null }) }))
+  fd.q = fd.q.then(() => cxSend(to, { key: h.key, t: h.time, scene_id: h.scene_id, rank: h.cx === to ? h.rank ?? null : null }, now, was))
     .then((r) => { const x = fdCx(to); if (!x) return; cxStood(x, r); fdTop(); cxdTop(); })
     .catch((x) => {                                                     // one at a time, in the order you gave them
       toast(`That answer wasn't saved: ${x.message}`, true);
@@ -1888,7 +1902,7 @@ async function fdRun(again = false) {
       await fd.q;                                                       // your last answers count
       const d = s.kind === "frame" ? await api(`/api/search/similar?find=true&key=${encodeURIComponent(s.key)}&t=${s.t}${as}` + searchQuery())
         : fdIn(s) ? await api(fdInUrl(s))
-        : s.teach ? { items: await api(fdTeachUrl(s, s.soon || cxDrawNo()) + "&cards=1"), found: { why: "Nothing left to ask about right now." } }
+        : s.teach ? { items: await api(fdTeachUrl(s, s.soon || cxDrawNo()) + "&cards=1"), found: { why: CX_NONE } }
         : s.kind === "concept" ? await api(`/api/search/text?q=${encodeURIComponent(s.name)}&concept=${encodeURIComponent(s.slug)}` + (s.weak ? searchQuery().replace(/top_k=\d+/, `top_k=${FD_WEAK}`) : searchQuery()) + weak)
           : s.kind === "text" ? await api("/api/search/text?q=" + encodeURIComponent(s.q) + searchQuery())
             : s.kind === "picks" ? await api("/api/search/picks", { ...FD_HEAD, body: JSON.stringify({ yes: s.yes, no: s.no, concept: to, per_scene: searchParams().per }) })
@@ -2017,7 +2031,7 @@ function fdTrail() {
 }
 function fdTop() {                                                      // what these results are of
   const el = $("#fd-top"), s = fdStep(), c = s?.kind === "concept" ? fdCx(s.slug) : null; if (!el) return;
-  document.querySelector("#explore > .head").hidden = !!c || fdIn(s); $("#explore").classList.toggle("cxpage", !!c || fdIn(s)); $("#explore").classList.toggle("within", fdIn(s)); $("#explore").classList.toggle("deep", fd.trail.length > 1);
+  document.querySelector("#explore > .head").hidden = !!c || fdIn(s); $("#explore").classList.toggle("cxpage", !!c || fdIn(s)); $("#explore").classList.toggle("within", fdIn(s)); $("#explore").classList.toggle("deep", fd.trail.length > 1); $("#explore").classList.toggle("asks", fdTell(s));
   el.hidden = !(c || s?.kind === "frame" || fdIn(s)); if (el.hidden) { el.innerHTML = ""; el.of = null; return; }
   if (c) {
     const is = JSON.stringify([c.slug, c.name, !!c.trained, !!c.off, !!c.done, c.bucket, (c.frames || []).map((f) => f.thumb)]), how = `<div class="cx-meter">${cxMeter(c)}<span class="faint">${c.yes} yes, ${c.no} no</span></div><div class="small">${cxDn(c)}</div>`;
@@ -2149,16 +2163,16 @@ document.addEventListener("keydown", (e) => {
   const top = $("#content").getBoundingClientRect().top, seen = () => Math.max(0, t.findIndex((x) => x.getBoundingClientRect().top >= top));
   if (step) { e.preventDefault(); s.cur = s.cur == null ? seen() : Math.max(0, Math.min(t.length - 1, s.cur + step)); fdCur(true); }
   else if (e.repeat) return;
-  else if (k === "y" || k === "n") {
+  else if (k === "y" || k === "n" || (k === "s" && fdTell(s))) {
     e.preventDefault(); if (s.cur == null) { s.cur = seen(); return fdCur(true); }          // the first press only shows where you are
     const h = t[s.cur]?.fdh; if (!h) return;
-    fdAnswer(h, k === "y" ? 1 : 0);
+    fdAnswer(h, k === "y" ? 1 : k === "n" ? 0 : 2);
     if (fdSaid(h) != null && s.cur < t.length - 1) { s.cur++; fdCur(true); }
   } else if (k === "m") { const b = $("#fd-next:not([hidden]) [data-fd-next]"); if (b) { e.preventDefault(); b.click(); } }
 });
 // --- on a phone: one big picture at a time. Right is Yes, left is No, or the two buttons. It goes through the
 // list Find is on (a Teach set, or the least sure) and answers the same way; a new set follows the last one.
-const cxD = { open: false, h: null, state: "", home: "", hist: [], skip: new Set(), back: [], last: "", timer: 0, again: null, el: null };
+const cxD = { open: false, h: null, state: "", home: "", hist: [], back: [], last: "", timer: 0, again: null, el: null };
 const cxdPx = () => { const px = Math.min(innerWidth, innerHeight * 16 / 9) * Math.min(devicePixelRatio || 1, 3); return [640, 960, 1280].find((x) => x >= px * 0.95) || 1280; };
 const cxdPic = (h) => `${h.thumb}&size=${cxdPx()}`, cxdCard = () => cxD.el.querySelector(".cxd-card:not(.out)");
 function cxdMake() {
@@ -2166,7 +2180,7 @@ function cxdMake() {
   el.innerHTML = `<div class="cxd-top"><b></b><span class="cxd-sc"></span><span class="cxd-n faint"></span><button class="btn ghost" data-cxd="close" aria-label="Close">✕</button><i class="cxd-bar"><i></i></i></div>
     <div class="cxd-stage"></div><p class="cxd-say faint" aria-live="polite"></p>
     <button class="btn cxd-no" data-cxd="0">No</button><button class="btn pri cxd-yes" data-cxd="1">Yes</button>
-    <button class="btn ghost cxd-un" data-cxd="undo">Undo</button><button class="btn ghost cxd-sk" data-cxd="skip">Skip</button>`;
+    <button class="btn ghost cxd-un" data-cxd="undo">Undo</button><button class="btn ghost cxd-sk" data-cxd="skip">Can't tell</button>`;
   document.body.append(el);
   // the answers go by the finger lifting: a browser drops the click of a tap that comes right after a swipe
   let on = null, did = 0;
@@ -2209,7 +2223,7 @@ async function cxdOpen(slug, list, home = "") {
   const c = cxList.find((x) => x.slug === slug); if (!c || cxD.open) return;
   if (!cxD.el) cxdMake();
   let s = fdStep(); const here = curView === "explore" && s?.kind === "concept" && s.slug === slug;
-  Object.assign(cxD, { open: true, h: null, state: "wait", home, hist: [], skip: new Set(), back: [], last: "" });
+  Object.assign(cxD, { open: true, h: null, state: "wait", home, hist: [], back: [], last: "" });
   document.body.classList.add("deck"); cxD.el.hidden = false;
   if (!here) { if (curView !== "explore") showView("explore"); $("#q").value = ""; cxSetSide(!!c.vr); fdStart({ kind: "concept", slug, name: cxFull(c) }, slug); s = fdStep(); }
   history.pushState({ deck: 1 }, "", location.hash);                    // the phone's back button closes it
@@ -2225,7 +2239,7 @@ async function cxdLoad(fn) {
   cxD.state = s?.err ? "fail" : "none"; cxdDraw();
 }
 function cxdGo() {
-  const s = fdStep(), all = s.items ||= [], open = (h) => fdSaid(h) == null && !cxD.skip.has(fdId(h)), back = cxD.back.shift();
+  const s = fdStep(), all = s.items ||= [], open = (h) => fdSaid(h) == null, back = cxD.back.shift();
   if (back && !all.includes(back)) all.splice(Math.max(0, all.indexOf(cxD.h)), 0, back);
   cxD.h = back || all.slice(all.indexOf(cxD.h) + 1).find(open) || all.find(open) || null;
   cxD.state = cxD.h ? "" : "done"; cxdDraw(); clearTimeout(cxD.timer);
@@ -2236,7 +2250,7 @@ function cxdGo() {
 const cxdReady = () => cxD.open && !cxD.state && !!cxD.h && cxdCard()?.dataset.ok === "1";
 function cxdTop() {
   if (!cxD.open) return;
-  const s = fdStep(), c = fdCx(s.slug), all = s.items || [], n = all.filter((h) => fdSaid(h) != null || cxD.skip.has(fdId(h))).length, q = (x) => cxD.el.querySelector(x);
+  const s = fdStep(), c = fdCx(s.slug), all = s.items || [], n = all.filter((h) => fdSaid(h) != null).length, q = (x) => cxD.el.querySelector(x);
   q(".cxd-top b").textContent = c?.name || s.name; q(".cxd-sc").innerHTML = c ? cxShort(c) : "";
   q(".cxd-n").textContent = cxD.h ? `${Math.min(n + 1, all.length)} of ${all.length}` : ""; q(".cxd-bar i").style.width = `${all.length && cxD.state !== "wait" ? 100 * n / all.length : 0}%`;
   q(".cxd-say").innerHTML = cxD.last; q(".cxd-un").disabled = !cxD.hist.length || cxD.state === "wait"; q(".cxd-sk").disabled = !!cxD.state;
@@ -2244,12 +2258,12 @@ function cxdTop() {
 }
 function cxdDraw() {
   const st = cxD.el.querySelector(".cxd-stage"), h = cxD.h; cxdCard()?.remove();
-  const say = { wait: "Finding frames…", done: "", fail: `<p>${esc(fdStep()?.err || "Couldn't load them")}</p><button class="btn" data-cxd="again">Try again</button>`, none: `<p>${esc(fdStep()?.found?.why || "Nothing left to ask about right now.")}</p><button class="btn" data-cxd="close">Close</button>` }[cxD.state];
+  const say = { wait: "Finding frames…", done: "", fail: `<p>${esc(fdStep()?.err || "Couldn't load them")}</p><button class="btn" data-cxd="again">Try again</button>`, none: `<p>${esc(fdStep()?.found?.why || CX_NONE)}</p><button class="btn" data-cxd="close">Close</button>` }[cxD.state];
   st.insertAdjacentHTML("afterbegin", h ? `<div class="cxd-card"><span class="cxd-wait faint">Loading the picture…</span><img alt="" draggable="false" /><em class="cxd-y">Yes</em><em class="cxd-x">No</em></div>` : `<div class="cxd-card msg">${say ?? ""}</div>`);
   if (h) {
     const card = cxdCard(), im = card.querySelector("img"), w = card.querySelector(".cxd-wait");
     im.onload = () => { card.dataset.ok = "1"; w.remove(); cxdTop(); };
-    im.onerror = () => { im.remove(); w.textContent = "This picture can't be read. Skip it."; };
+    im.onerror = () => { im.remove(); w.textContent = "This picture can't be read. Tap “Can't tell”."; };
     im.src = cxdPic(h);
     const all = fdStep().items, i = all.indexOf(h);                     // the next two, so they're there when you get to them
     all.slice(i + 1, i + 3).forEach((x) => { new Image().src = cxdPic(x); });
@@ -2264,11 +2278,11 @@ function cxdSay(v) {
   cxD.hist.push({ h }); cxD.last = `You said ${v ? "Yes" : "No"}.${p ? ` Peaks: <b>${p >= 0.5 ? `${cxPc(p)}% yes` : `${100 - cxPc(p)}% no`}</b>` : ""}`;
   fdAnswer(h, v); cxdGo();
 }
-function cxdSkip() { if (cxD.state || !cxD.h) return; cxD.hist.push({ h: cxD.h, skip: true }); cxD.skip.add(fdId(cxD.h)); cxD.last = "Skipped."; cxdGo(); }
+function cxdSkip() { if (cxD.state || !cxD.h) return; const h = cxD.h; cxD.hist.push({ h }); cxD.last = "Can't tell. That one doesn't count."; fdAnswer(h, 2); cxdGo(); }
 function cxdUndo() {
   const x = cxD.state === "wait" ? null : cxD.hist.pop(); if (!x) return;
   clearTimeout(cxD.timer);
-  if (x.skip) cxD.skip.delete(fdId(x.h)); else if (fdSaid(x.h) != null) fdAnswer(x.h, fdSaid(x.h));
+  if (fdSaid(x.h) != null) fdAnswer(x.h, fdSaid(x.h));
   cxD.last = "Taken back."; cxD.back.unshift(x.h); cxdGo();
 }
 function cxdBack(h) {                                                   // it wasn't saved: here it is again
@@ -6547,7 +6561,7 @@ const cxTrained = () => cxList.filter((c) => c.trained && !c.off);      // the o
 const cxFull = (c) => c.name + (c.vr ? " (VR)" : "");
 function cxName(slug) { const c = cxList.find((x) => x.slug === slug); return c ? cxFull(c) : slug; }
 async function loadConcepts(render = false) {
-  try { cxList = await api("/api/concepts"); } catch { return; }
+  try { cxList = await api("/api/concepts"); } catch { if (!cxList.length && curView === "concepts") setTimeout(() => { if (!cxList.length && curView === "concepts") loadConcepts(render); }, 5000); return; }
   // "Most <concept> first" in the Catalogue's sort
   const sel = $("#cat-sort");
   if (sel) {
@@ -6849,18 +6863,19 @@ async function cxTeach(slug, home = "") {                  // `home`: where Done
   sc.scrollTop = 0; document.activeElement?.blur?.();
   await cxMore();
 }
+const CX_FEW = "That's all there is left to ask about for now, so this set is shorter.", CX_NONE = "Nothing left to ask about right now. The ones it's unsure of are on its page in Find, under “Least sure first”.";
 async function cxMore() {
   clearTimeout(cxT.timer);
   const g = ++cxT.gen, slug = cxT.slug;
   cxT.items = []; cxT.ans = []; cxT.at = 0; const draw = cxT.soon || cxDrawNo(); cxT.soon = 0; cxT.ready = 0; cxT.cut.clear();
   cxDraw("Finding frames to ask you about…");
   try {
-    const n = cxFit(...cxTeachRoom()).n;                  // as many as fit without scrolling
+    const n = cxT.n = cxFit(...cxTeachRoom()).n;          // as many as fit without scrolling
     await cxT.saves;                                     // your last answers count towards what it asks next
     const items = await api(`/api/concepts/${encodeURIComponent(slug)}/teach?n=${n}&fresh=1&draw=${draw}&skip=${cxSkip()}`);
     if (g !== cxT.gen) return;
     cxT.items = items; items.forEach((x) => cxT.shown.add(String(x.scene_id)));
-    cxDraw(items.length ? "" : "Nothing left to ask about right now.");
+    cxDraw(items.length >= n || !items.length ? (items.length ? "" : CX_NONE) : CX_FEW);
     if (cxScroller().scrollTop > 0) cxScroller().scrollTop = 0;
   } catch (e) { if (g === cxT.gen) cxDraw(e.message); }
 }
@@ -6869,7 +6884,7 @@ async function cxAhead() {                               // a third of the way i
   const left = cxLeft(), all = cxT.items.length, at = left <= Math.max(2, all / 4) ? 2 : all - left >= all / 3 ? 1 : 0;
   if (!all || at <= cxT.ready) return;
   cxT.ready = at;
-  const g = cxT.gen, slug = cxT.slug, n = cxT.items.length, w = cxT.w; cxT.soon ||= cxDrawNo();
+  const g = cxT.gen, slug = cxT.slug, n = cxT.n, w = cxT.w; cxT.soon ||= cxDrawNo();
   try {
     await cxT.saves;
     if (g !== cxT.gen) return;
@@ -6881,11 +6896,11 @@ function cxDraw(say = "") {
   const c = cxList.find((x) => x.slug === cxT.slug) || { name: cxT.slug, yes: 0, no: 0, reliability: "" }, strip = cxStrip(c);
   $("#cx-teach").innerHTML = `<div class="cx-top"><div class="cx-top-t"><span class="faint">Is this</span><h2 title="${esc(c.name)}">${esc(c.name)}${cxTag(c)}</h2>${c.slug ? '<button class="btn sm ghost" data-cx-ren title="Give it another name">Rename</button>' : ""}</div>
       <div class="cx-strip" title="Frames you said yes to">${strip}</div>
-      <span class="cx-keys faint small" tabindex="0" title="Arrows move, Y or N answers (again takes it back), M shows more, Esc when done. ${c.yes ? "Frames like the ones you said yes to, and some near misses." : "A first round: some guesses from the name, some at random. Say yes to one and it follows that look."}">Keys</span><button class="btn" data-cx-more title="Other frames (M)">More</button>
+      <span class="cx-keys faint small" tabindex="0" title="Arrows move, Y or N answers, S is “Can't tell” (again takes it back), M shows more, Esc when done. ${c.yes ? "Frames like the ones you said yes to, and a few that aren't." : "A first round: some guesses from the name, some at random. Say yes to one and it follows that look."}">Keys</span><button class="btn" data-cx-more title="Other frames (M)">More</button>
       ${cxT.queue.length > 1 ? '<button class="btn" data-cx-next>Next concept</button>' : ""}<button class="btn pri" data-cx-close title="Back to the list (Esc)">Done</button></div>
     <div id="cx-count"></div>
     <div class="cx-grid">${cxT.items.map((x, i) => `<div class="cx-cell" data-i="${i}"><img data-frame="${i}" alt="Frame ${i + 1}" />${likeDot(i)}${x.guess != null ? `<em class="cx-guess">Peaks: ${x.guess >= 0.5 ? `${cxPc(x.guess)}% yes` : `${100 - cxPc(x.guess)}% no`}</em>` : ""}
-      <div class="cx-ans"><button data-cx-y>Yes</button><button data-cx-n>No</button></div></div>`).join("")}</div>
+      <div class="cx-ans"><button data-cx-y>Yes</button><button data-cx-n>No</button><button data-cx-u title="Teaches nothing, and it isn't asked again (S)">Can't tell</button></div></div>`).join("")}</div>
     ${say ? `<p class="dim">${esc(say)}</p>` : ""}`;
   cxPaint();
   const f = cxRefit(); cxT.w = f.w;
@@ -6910,14 +6925,18 @@ function cxPaint() {
     if (h && h !== $("#cx-count").offsetHeight) cxRefit();      // the words took another line: make room
   }
   document.querySelectorAll("#cx-teach .cx-cell").forEach((el, i) => {
-    el.classList.toggle("yes", cxT.ans[i] === 1); el.classList.toggle("no", cxT.ans[i] === 0); el.classList.toggle("at", i === cxT.at);
-    el.querySelector("[data-cx-y]").setAttribute("aria-pressed", cxT.ans[i] === 1); el.querySelector("[data-cx-n]").setAttribute("aria-pressed", cxT.ans[i] === 0);
+    el.classList.toggle("yes", cxT.ans[i] === 1); el.classList.toggle("no", cxT.ans[i] === 0); el.classList.toggle("unsaid", cxT.ans[i] === 2); el.classList.toggle("at", i === cxT.at);
+    el.querySelector("[data-cx-y]").setAttribute("aria-pressed", cxT.ans[i] === 1); el.querySelector("[data-cx-n]").setAttribute("aria-pressed", cxT.ans[i] === 0); el.querySelector("[data-cx-u]").setAttribute("aria-pressed", cxT.ans[i] === 2);
   });
 }
 function cxStood(c, r) {                                 // where a concept stands after an answer
   for (const k of ["yes", "no", "next", "accuracy", "scenes", "checks", "reliability", "eyes", "unseen"]) c[k] = r[k];
   if (r.report) { c.trained = !!r.report.trained; cxS.looks.delete(c.slug); }       // what each notch shows is worked out anew
 }
+// one answer to one frame: 1 yes, 0 no, 2 can't tell, null takes it back (`was` says from what)
+const cxSend = (slug, x, v, was) => { const un = v === 2 || (v == null && was === 2);
+  return api(`/api/concepts/${encodeURIComponent(slug)}/${un ? "unclear" : "label"}`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key: x.key, t: x.t ?? x.time, scene_id: x.scene_id, rank: x.rank ?? null, ...(un ? { on: v === 2 } : { label: v ?? null }) }) }); };
 function cxAnswer(i, v) {                                // the same answer again takes it back
   const x = cxT.items[i], slug = cxT.slug; if (!x) return;
   const was = cxT.ans[i], now = was === v ? undefined : v;
@@ -6925,8 +6944,7 @@ function cxAnswer(i, v) {                                // the same answer agai
   const g = cxT.gen;
   cxT.saves = cxT.saves.then(async () => {               // one at a time, in the order you gave them
     try {
-      const r = await api(`/api/concepts/${encodeURIComponent(slug)}/label`, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key: x.key, t: x.t, label: now ?? null, scene_id: x.scene_id, rank: x.rank ?? null }) });
+      const r = await cxSend(slug, x, now, was);
       const c = cxList.find((y) => y.slug === slug);
       if (c) {
         cxStood(c, r);
@@ -6963,9 +6981,9 @@ document.addEventListener("keydown", (e) => {            // (capture: before any
   const k = e.key.toLowerCase(), step = { arrowright: 1, arrowleft: -1, arrowdown: cxT.cols, arrowup: -cxT.cols }[k];
   if (step) { e.preventDefault(); cxMove(cxT.at + step); }
   else if (e.repeat) return;
-  else if (k === "y" || k === "n") {
+  else if (k === "y" || k === "n" || k === "s") {
     e.preventDefault();
-    const i = cxT.at; cxAnswer(i, k === "y" ? 1 : 0);
+    const i = cxT.at; cxAnswer(i, k === "y" ? 1 : k === "n" ? 0 : 2);
     if (cxT.ans[i] !== undefined && i < cxT.items.length - 1) cxMove(i + 1);
   } else if (k === "m") { e.preventDefault(); cxMore(); }
   else if (k === "escape") { e.preventDefault(); cxDone(); }
@@ -6997,8 +7015,8 @@ document.addEventListener("click", async (e) => {
   if (e.target.closest("[data-cx-more]")) return cxMore();
   if (e.target.closest("[data-cx-next]")) return cxNext();
   if (e.target.closest("[data-cx-close]")) return cxDone();
-  const ans = e.target.closest("[data-cx-y], [data-cx-n]");
-  if (ans) cxAnswer(+ans.closest(".cx-cell").dataset.i, ans.hasAttribute("data-cx-y") ? 1 : 0);
+  const ans = e.target.closest("[data-cx-y], [data-cx-n], [data-cx-u]");
+  if (ans) cxAnswer(+ans.closest(".cx-cell").dataset.i, ans.hasAttribute("data-cx-y") ? 1 : ans.hasAttribute("data-cx-u") ? 2 : 0);
 });
 $("#cx-new")?.addEventListener("keydown", (e) => { if (e.key === "Enter") $("#cx-add").click(); });
 
@@ -7083,11 +7101,12 @@ async function cxStrictUsed(slug, last = () => true) {
   if (last() && curView === "explore" && s?.kind === "concept" && s.slug === slug && !s.teach) await fdRun(true);
   else if (s?.kind === "concept" && s.slug === slug && !s.teach) s.items = null;
 }
+const cxStrOf = (slug) => document.querySelector(`[data-cx-str="${CSS.escape(slug)}"]`);
 async function cxStrictLook(slug) {
   const hit = cxS.looks.get(slug); if (hit) return hit;
   const ask = (async () => {
     for (let k = 0; k < 40; k++) {
-      const d = await apiSoon(`/api/concepts/${encodeURIComponent(slug)}/strict`);
+      const d = await apiKeep(`/api/concepts/${encodeURIComponent(slug)}/strict`, () => !!cxStrOf(slug), () => document.querySelectorAll(`[data-cx-str="${CSS.escape(slug)}"] .cx-str-n`).forEach((n) => { n.textContent = BUSY; }));
       if (!d.pending) return d;
       if (d.loading) throw new Error("Peaks is still loading your library's frames");
       await new Promise((ok) => setTimeout(ok, 1000));
@@ -7167,7 +7186,7 @@ async function cxCheckup(only = null) {
   };
   const load = async () => {
     clearTimeout(timer);
-    let n; try { n = await apiSoon(`/api/concepts-checkup?vr=${cxVr}`); } catch (e) { box.innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
+    let n; try { n = await apiKeep(`/api/concepts-checkup?vr=${cxVr}`, () => dlg.open, () => { if (!d) box.innerHTML = `<p class="dim">${BUSY}</p>`; }); } catch (e) { box.innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
     if (!dlg.open) return;
     if (!busy) { d = n; draw(); }                        // (what you switched but didn't save stays switched)
     if ((n.stale || !n.ready) && !n.loading) {
@@ -7222,7 +7241,7 @@ async function cxTimes() {
       <div class="row"><button class="btn sm pri" data-use>${by ? "Use it" : "OK"}</button>${by ? '<button class="btn sm ghost" data-keep>Keep mine</button>' : ""}</div></section>`; };
   const load = async () => {
     clearTimeout(timer);
-    let r; try { r = await apiSoon("/api/concepts-times"); } catch (e) { box.innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
+    let r; try { r = await apiKeep("/api/concepts-times", () => dlg.open, () => { if (!d) box.innerHTML = `<p class="dim">${BUSY}</p>`; }); } catch (e) { box.innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
     if (!dlg.open) return;
     const at = box.scrollTop, same = d && JSON.stringify(d) === JSON.stringify(r); d = r;
     if (!same) { box.innerHTML = (r.items.map(one).join("") || (r.waiting ? "" : '<p class="dim">All done. You can change the time on each action\'s own page.</p>'))
@@ -7258,11 +7277,12 @@ async function cxYesses(slug) {
   const dlg = document.createElement("dialog"), off = new Set(), url = `/api/concepts/${encodeURIComponent(slug)}`, id = (x) => `${x.key}|${x.t}`;
   dlg.id = "cxy"; dlg.className = "dlg"; dlg.setAttribute("aria-label", `Yes frames of ${c.name}`);
   dlg.innerHTML = `<div class="cxk-h"><h2></h2><button class="btn ghost" data-x>Close</button></div><p class="small">Click the ones that don't belong, then remove them or switch them to no.</p>
+    <div class="cxy-o"><div class="seg" role="group" aria-label="Order"><button data-odd="" class="on" aria-pressed="true">Newest first</button><button data-odd="1" aria-pressed="false" title="The ones least like your other yes frames come first">Oddest first</button></div><span class="small faint" role="status"></span></div>
     <div class="cxk-b" tabindex="-1"><p class="dim">Loading…</p></div>
     <div class="cxy-f"><button class="btn del" data-rm disabled>Remove</button><button class="btn" data-no disabled>Switch to no</button><button class="btn ghost" data-clear hidden>Clear</button><span class="small" role="status"></span></div>`;
   document.body.append(dlg);
   const box = dlg.querySelector(".cxk-b"), [rm, no, clear, say] = ["[data-rm]", "[data-no]", "[data-clear]", ".cxy-f span"].map((s) => dlg.querySelector(s));
-  let frames = [], busy = false, least = 3;
+  let frames = [], busy = false, least = 3, odd = false, turn = 0;
   const bar = () => {
     const n = off.size, left = frames.length - n;
     dlg.querySelector("h2").innerHTML = `${esc(c.name)}${cxTag(c)} <span class="faint">${plural(frames.length, "yes frame")}</span>`;
@@ -7270,8 +7290,8 @@ async function cxYesses(slug) {
     rm.textContent = n ? `Remove ${n}` : "Remove"; no.textContent = n ? `Switch ${n} to no` : "Switch to no";
     say.textContent = n && c.trained && left < least ? `That leaves ${left} yes. It needs ${least}, so “${c.name}” stops working until you add more.` : n ? "Remove forgets your answer. No teaches Peaks it's wrong." : "";
   };
-  const draw = () => { box.innerHTML = frames.length ? `<div class="cxk-g">${frames.map((x, i) => `<button class="cx-cell cxk-m cxy-m" data-y="${i}" aria-pressed="false"><img data-lsrc="${esc(x.thumb)}&size=640" alt="Yes frame ${i + 1}" /><span>Selected</span></button>`).join("")}</div>` : '<p class="dim">No yes frames left.</p>'; };
-  const load = async () => { const d = await api(url + "/yes"); frames = d.frames; least = d.least; const have = new Set(frames.map(id)); for (const k of off) if (!have.has(k)) off.delete(k); };
+  const draw = () => { box.innerHTML = frames.length ? `<div class="cxk-g">${frames.map((x, i) => `<button class="cx-cell cxk-m cxy-m" data-y="${i}" aria-pressed="false"><img data-lsrc="${esc(x.thumb)}&size=640" alt="Yes frame ${i + 1}" />${x.fit != null ? `<em class="cx-guess">${cxPc(x.fit)}% like the rest</em>` : ""}<span>Selected</span></button>`).join("")}</div>` : '<p class="dim">No yes frames left.</p>'; };
+  const load = async () => { const g = ++turn, d = await api(url + "/yes" + (odd ? "?odd=true" : "")); if (g !== turn) return; frames = d.frames; least = d.least; const have = new Set(frames.map(id)); for (const k of off) if (!have.has(k)) off.delete(k); };
   const paint = () => { box.querySelectorAll("[data-y]").forEach((b) => { const on = off.has(id(frames[+b.dataset.y])); b.classList.toggle("sel", on); b.setAttribute("aria-pressed", on); }); bar(); };
   const after = async () => {                            // the card, the teaching line and the player follow
     cxS.looks.clear(); hl.facetCache.clear(); hl.facetsFor = null;
@@ -7292,6 +7312,13 @@ async function cxYesses(slug) {
   dlg.addEventListener("click", (e) => {
     if (busy) return;
     if (e.target.closest("[data-x]")) return dlg.close();
+    const o = e.target.closest("[data-odd]"), said = dlg.querySelector(".cxy-o span");
+    if (o) {
+      if (odd === !!o.dataset.odd) return;
+      odd = !!o.dataset.odd; dlg.querySelectorAll("[data-odd]").forEach((x) => { const on = !!x.dataset.odd === odd; x.classList.toggle("on", on); x.setAttribute("aria-pressed", on); });
+      said.textContent = odd ? "Comparing each with the others…" : "";
+      return load().then(() => { draw(); paint(); box.scrollTop = 0; said.textContent = !odd ? "" : frames.some((x) => x.fit != null) ? "Odd isn't wrong: a rare look counts too. You decide." : "It takes a few yes and no answers from different scenes to compare them."; }, (err) => { said.textContent = err.message; });
+    }
     const b = e.target.closest("[data-y]");
     if (b) { const k = id(frames[+b.dataset.y]); off.has(k) ? off.delete(k) : off.add(k); return paint(); }
     if (e.target.closest("[data-clear]")) { off.clear(); return paint(); }

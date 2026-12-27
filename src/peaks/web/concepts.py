@@ -64,6 +64,10 @@ FEWEST = 20                    # its surest scenes: never a claim about fewer
 EYES_FROM, EYES_AGAIN = 20, 12 # marks before "both" is put to the test, and new marks before it's tested again
 EYES_WIN = 0.05                # …and how much better another choice must be to replace the one in use
 OWN_KEPT = 4                   # scenes read from their own file, kept for a moment
+CLEAR = 0.8                    # teaching asks about finds at least this sure (or as sure as most of your own yes frames)
+FILL_FROM = 2000               # fewer of those than a set has room for: from this many next surest, those that don't look like one you couldn't tell
+NEAR_MISS = 4                  # …and before it has learned, one in this many of its look-alikes is a near miss
+UNCLEAR_KEPT = 1000            # frames you couldn't tell, kept per concept
 CLOSE = 4.0                    # seconds: the two models' frames of one moment
 LOAD_AGAIN = 600.0             # no room to load the text-search frames: how long before trying again
 
@@ -405,9 +409,9 @@ class ConceptsMixin:
         model = self._model_name()
         return ((rep.get("eyes_model") or model) if rep.get("model") == model else model) + " best"
 
-    def _cx_note_check(self, slug: str, key: str, t: float, label: int | None, rank: int | None) -> None:
+    def _cx_note_check(self, slug: str, key: str, t: float, label: int | None, rank: int | None, skip: bool = False) -> None:
         """Keep, change or drop the answer to a check (`rank`: how many scenes it was
-        surer of; None for any other mark). The score is worked out again when a set's
+        surer of; None for any other mark). `skip`: you can't tell, so the set is done without it. The score is worked out again when a set's
         checks are all answered, so it doesn't jump with every click."""
         with self._cx_lock():
             reg = self._cx_reg()
@@ -432,12 +436,20 @@ class ConceptsMixin:
                 if now is not None and at in now["left"]:
                     now["left"].discard(at)
                     changed = not now["left"]
+            elif skip and now is not None and at in now["left"]:
+                now["left"].discard(at)
+                if now["left"] or not ch:
+                    return
+                changed = True
+            elif rank is not None and now is not None and not skip and at in {(k, round(now["order_t"][s], 2)) for k, s in now["scene"].items()}:
+                now["left"].add(at)                       # "can't tell" taken back: it's still to be answered
+                return
             elif now is None or not now["due"]:
                 return
             score = v.get("score") if same else None
             if now is not None and (changed or now["due"]):      # `trusted` says if that's enough: checks, or your marks on nearly all of them
                 got = trusted(now["order"], self._cx_known(slug, now), [(c["rank"], c["yes"]) for c in ch])
-                score = {"right": round(got[0], 3), "scenes": got[1]} if got else None if label is None and len(ch) < SCORE_FROM else score
+                score = {"right": round(got[0], 3), "scenes": got[1]} if got else None if label is None and not skip and len(ch) < SCORE_FROM else score
                 now["due"] = False
             v["checks"], v["checks_model"], v["score"] = ch[-KEEP_CHECKS:], model, score
             self._cx_save_reg(reg)
@@ -465,12 +477,46 @@ class ConceptsMixin:
                 self._cx_save_reg(reg)
         return next(c for c in self._visual_concepts() if c["slug"] == slug)
 
-    def concept_yes_frames(self, name_or_slug: str) -> dict:
-        """Every frame you said yes to, newest first: to look over when a concept has shifted."""
+    def concept_yes_frames(self, name_or_slug: str, odd: bool = False) -> dict:
+        """Every frame you said yes to, newest first: to look over when a concept has shifted.
+        `odd`: the ones least like your others first, and how sure it would be of each without it (`fit`)."""
         slug = self._cx_slug_of(name_or_slug)
         yes = sorted((x for x in self._cx_store().for_profile(slug) if x.label == 1 and x.source == "explicit"), key=lambda x: -(x.ts or 0.0))
+        fit = self._cx_fit(slug) if odd else {}
+        if odd:
+            yes.sort(key=lambda x: fit.get((x.key, x.time), 2.0))          # (stable: newest first among equals)
         return {"slug": slug, "name": self._cx_reg()[slug].get("name", slug), "least": MIN_EACH,
-                "frames": [{"key": x.key, "t": x.time, "scene_id": x.scene_id, "thumb": f"/api/frame?key={x.key}&t={x.time:g}"} for x in yes]}
+                "frames": [{"key": x.key, "t": x.time, "scene_id": x.scene_id, "thumb": f"/api/frame?key={x.key}&t={x.time:g}",
+                            **({"fit": round(fit[x.key, x.time], 2)} if (x.key, x.time) in fit else {})} for x in yes]}
+
+    def _cx_fit(self, slug: str) -> dict:
+        """{(key, time): how sure the concept would be of each yes frame, had it learned from the other scenes only}."""
+        from sklearn.model_selection import StratifiedGroupKFold
+
+        idx, X, y, groups, at = self._hl_loaded(self._model_name()), [], [], [], []
+        for x in self._cx_store().for_profile(slug):
+            v = self._cx_vector(idx, x.key, float(x.time))
+            if v is not None:
+                X.append(v), y.append(int(x.label)), groups.append(str(x.scene_id or x.key)), at.append((x.key, x.time))
+        y, groups = np.asarray(y, int), np.asarray(groups)
+        n = min([10, *(len(set(groups[y == c])) for c in (0, 1))])
+        if n < 2:
+            return {}
+        X, eyes = np.stack(X).astype(np.float32), ((self._cx_reg().get(slug) or {}).get("report") or {}).get("eyes")
+        clip = self._cx_clip_name() if eyes in ("both", "detail") else None
+        V = self._cx_clip_vectors(clip, [(k, float(t)) for k, t in at]) if clip else []
+        D = np.stack(V).astype(np.float32) if V and all(v is not None for v in V) else None      # (some not scanned yet: by shape alone)
+        p = np.full(len(y), np.nan)
+        for a, b in StratifiedGroupKFold(n, shuffle=True, random_state=0).split(X, y, groups):
+            if len(set(y[a])) < 2:
+                continue
+            if D is None:
+                w, c = learn(X[a], y[a])
+                p[b] = _sigmoid(X[b] @ w + c)
+            else:
+                m = learn_both(X[a], D[a], y[a], groups[a], eyes, len(a))
+                p[b] = _sigmoid(X[b] @ m["ws"] + D[b] @ m["wd"] + m["b"])
+        return {at[i]: float(p[i]) for i in np.flatnonzero((y == 1) & np.isfinite(p))}
 
     def concept_rename(self, name_or_slug: str, name: str, no=(), yes=()) -> dict:
         """Another name for it. Its id stays, so nothing it learned is touched. `no` / `yes`
@@ -572,6 +618,7 @@ class ConceptsMixin:
                 store.remove(slug)
             (self._cx_dir() / f"{slug}.npz").unlink(missing_ok=True)
             self.__dict__.setdefault("_cx_cache", {}).pop(slug, None)
+        self._cx_unclear_put(slug, None)
         self._cl_forget(slug)
         return {"deleted": slug}
 
@@ -579,8 +626,9 @@ class ConceptsMixin:
 
     def concept_candidates(self, name_or_slug: str, n: int = SEED_N, skip=(), draw: int | None = None, ahead: bool = False) -> list[dict]:
         """Frames to mark yes/no. They follow the look of the frames you said yes to;
-        the name is only a label. Half look-alikes, half near misses; once trained,
-        mostly its strongest finds, and a few it's unsure about. Only a concept with no yes yet
+        the name is only a label. Mostly look-alikes, a few near misses and clear noes; once trained,
+        its strongest finds and a clear no. It never goes looking for what it's unsure of, and leaves out
+        what looks like a frame you couldn't tell: a guess teaches it the wrong thing. Only a concept with no yes yet
         starts from its name (a CLIP text match) and some varied frames.
         Once trained, a third are checks (`check`): the frames its score is made of.
         `skip`: scenes already shown this sitting, so "More" is always new ones.
@@ -592,6 +640,7 @@ class ConceptsMixin:
         if idx.size == 0:
             return []
         done = self._cx_store().labeled_ids(slug)
+        unclear = self._cx_unclear_rows(slug, idx)
         rng = np.random.default_rng(draw)
         side = self._cx_side(idx, self._cx_is_vr(slug))        # flat scenes for a flat concept, VR for VR
         mine = np.flatnonzero(side)
@@ -606,7 +655,7 @@ class ConceptsMixin:
             for i in rows[side[rows]]:
                 i = int(i)
                 sid = idx.scene_ids[i]
-                if str(sid) in seen_scene or (idx.keys[i], round(float(idx.times[i]), 2)) in done:
+                if str(sid) in seen_scene or i in unclear or (idx.keys[i], round(float(idx.times[i]), 2)) in done:
                     continue
                 picked.append(i)
                 seen_scene.add(str(sid))
@@ -631,20 +680,18 @@ class ConceptsMixin:
         if was and p is not None and was[:3] == (draw, id(idx), getattr(idx, "gen", 0)):
             take(was[3], n)                                     # got ready while you answered: kept
         if p is not None:
-            # mostly its strongest finds, in Find's order, so you mostly see the real thing; then a few it's
-            # unsure of, near what you said yes to, and a clear no (more of those while it's short of them)
+            # its strongest finds, in Find's order: when one is wrong, that's plain to see, and teaches it the most.
+            # Then the next surest that you can probably tell, and a clear no (more of those while it's short of them).
+            # Measured on 5,000 photos, 33 things, 132 starts, against asking about what it's unsure of too: 15%
+            # couldn't be told instead of 23% (when you say so), 0.017 behind after 24 answers, level from 84
             easy = 0 if total < 4 else max(1, total // 4) if looks is not None and looks["few_no"] else 1
-            unsure = max(1, total // 6) if total > 1 else int(rng.random() < 0.25)
             strong = self._cx_strongest(slug, idx, p, mark_free=True)
-            take(strong, n - easy - unsure)
-            near = mine if looks is None or looks["spread"] else np.flatnonzero((looks["sim"] >= np.asarray(looks["mid"], np.float32)[looks["look"]]) & side)
-            gap = np.abs(p[near] - 0.5)
-            most = min(len(near), max(deep, 20000))
-            near = near[np.argpartition(gap, most - 1)[:most]] if most else near
-            take(near[np.argsort(np.abs(p[near] - 0.5))], n - easy)
+            take(strong[p[strong] >= self._cx_clear(slug, idx, p)], n - easy)
             other = np.flatnonzero((p < 0.2 if looks is None else looks["sim"] < looks["usual"]) & side)
-            take(rng.permutation(other)[:20000], n)
-            take(strong, n)
+            weak = self._cx_tellable(slug, idx, strong[p[strong] < self._cx_clear(slug, idx, p)][:FILL_FROM], unclear)
+            take(weak, n - easy)
+            take(rng.permutation(other)[:20000], min(n, len(picked) + easy))
+            take(weak, n)
         elif looks is not None:
             self._cx_by_look(looks, total, take, picked, side)
         else:
@@ -676,7 +723,7 @@ class ConceptsMixin:
     def _cx_checks(self, slug: str, idx, p, k: int, skip: set, rng, draw=None, ahead: bool = False) -> dict[int, int]:
         """Up to k frames that make a fair test → {frame: how many scenes it was surer
         of}: the clearest frame of scenes drawn at random from its surest ones, as far
-        as twice where it can be trusted now, none your marks settle already."""
+        as one step past where it can be trusted now, none your marks settle already."""
         if p is None or k < 1 or not self._cx_final(slug):
             return {}
         rows = self._cx_strongest(slug, idx, p)
@@ -684,7 +731,7 @@ class ConceptsMixin:
         v = self._cx_reg().get(slug) or {}
         got = v.get("score") or {}
         line = got["scenes"] if got.get("right", 0) >= GOAL else 0
-        best = {str(idx.scene_ids[i]): int(i) for i in rows[:min(on, 2 * max(2 * FEWEST, line))]}
+        best = {str(idx.scene_ids[i]): int(i) for i in rows[:min(on, max(2 * FEWEST, int(line * 1.25) + 1))]}
         order = list(best)
         rounds = self.__dict__.setdefault("_cx_round", {})
         was = rounds.get(slug) if ahead else rounds.pop(slug, None)
@@ -692,7 +739,8 @@ class ConceptsMixin:
                "scene": {idx.keys[i]: s for s, i in best.items()}}
         known = self._cx_known(slug, now)
         done = self._cx_store().labeled_ids(slug)
-        pool = [n for n, s in enumerate(order) if s not in known
+        unclear = self._cx_unclear_rows(slug, idx)
+        pool = [n for n, s in enumerate(order) if s not in known and best[s] not in unclear
                 and (idx.keys[best[s]], round(now["order_t"][s], 2)) not in done]
         if draw is None:
             pool = [pool[i] for i in rng.permutation(len(pool))]
@@ -771,7 +819,7 @@ class ConceptsMixin:
         sim, look, no = lk["sim"], lk["look"], lk["no"]
         easy = 0 if n < 4 else max(1, n // 4)                   # clear noes, so it learns what it isn't
         k = len(lk["edge"])
-        near = (n - easy) // 2
+        near = (n - easy) // NEAR_MISS
         best = [np.flatnonzero((look == g) & ~no & side) for g in range(k)]
         best = [r[np.argsort(-sim[r])] for r in best]
         for i in range(n - easy - near):
@@ -789,11 +837,87 @@ class ConceptsMixin:
         Find shows them in. A short moment counts as much as one that lasts the whole scene.
         `mark_free`: leaves out scenes you said yes to, and frames you said no to."""
         q = np.where(self._cx_usable(slug, idx) if mark_free else self._cx_side(idx, self._cx_is_vr(slug)), p, -1.0)
+        if mark_free and (unclear := self._cx_unclear_rows(slug, idx)):
+            q[sorted(unclear)] = -1.0
         yes = {x.key for x in self._cx_store().for_profile(slug) if x.label} if mark_free else ()
         spans = sorted(ab for k, ab in idx._key_rows.items() if ab[1] > ab[0] and k not in yes and (idx.key_meta.get(k) or {}).get("scene_id") is not None)
         rows = np.array([a + int(np.argmax(q[a:b])) for a, b in spans], np.int64)
         rows = rows[q[rows] >= 0] if len(rows) else rows
         return rows[np.argsort(-p[rows], kind="stable")]
+
+    def _cx_clear(self, slug: str, idx, p: np.ndarray) -> float:
+        """How sure it has to be of a find to ask about it: `CLEAR`, or, while it knows little and is
+        very sure of nothing, as sure as it is of most of your own yes frames."""
+        mine = []
+        for x in self._cx_store().for_profile(slug):
+            a, b = idx._key_rows.get(x.key, (0, 0))
+            if x.label and b > a:
+                mine.append(p[a + int(np.argmin(np.abs(idx.times[a:b] - x.time)))])
+        return max(0.5, min(CLEAR, float(np.quantile(mine, 0.25)))) if mine else CLEAR
+
+    def _cx_tellable(self, slug: str, idx, rows: np.ndarray, unclear: set) -> np.ndarray:
+        """These frames without the ones that look more like one you couldn't tell than like any you could."""
+        if not unclear or not len(rows):
+            return rows
+        said = []
+        for x in self._cx_store().for_profile(slug):
+            a, b = idx._key_rows.get(x.key, (0, 0))
+            if b > a:
+                said.append(a + int(np.argmin(np.abs(idx.times[a:b] - x.time))))
+        X, U, Y = (np.asarray(idx.take(np.asarray(i, np.int64)), np.float32) for i in (rows, sorted(unclear), sorted(set(said))))
+        return rows[(X @ U.T).max(axis=1) <= ((X @ Y.T).max(axis=1) if len(Y) else -1.0)]
+
+    # --- "can't tell": neither a yes nor a no, and not asked again ---------------------------
+
+    def _cx_unclear_path(self) -> Path:
+        return self._state_dir() / "concept_unclear.json"
+
+    def _cx_unclear(self) -> dict:
+        from .. import atomic
+
+        d = atomic.read_json(self._cx_unclear_path(), default={}, set_aside=True)
+        return d if isinstance(d, dict) else {}
+
+    def _cx_unclear_rows(self, slug: str, idx) -> set[int]:
+        """The frames you couldn't tell for this concept, and those right beside them."""
+        out: set[int] = set()
+        for k, t in self._cx_unclear().get(slug) or ():
+            a, b = idx._key_rows.get(k, (0, 0))
+            out.update((a + np.flatnonzero(np.abs(idx.times[a:b] - t) <= NEAR)).tolist())
+        return out
+
+    def _cx_unclear_put(self, slug: str, key: str | None, t: float = 0.0, on: bool = False) -> bool:
+        """Remember a frame as unclear, or not any more (key None: none of them) → did that change anything?"""
+        from .. import atomic
+
+        at, path = [str(key), round(float(t), 2)], self._cx_unclear_path()
+        if not on and not path.exists():
+            return False
+        with atomic.edit_lock(path):
+            d = self._cx_unclear()
+            was = d.get(slug) or []
+            now = [] if key is None else [x for x in was if x != at] + ([at] if on else [])
+            if now == was:
+                return False
+            d[slug] = now[-UNCLEAR_KEPT:]
+            if not now:
+                del d[slug]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic.write_json(path, d)
+        return True
+
+    def concept_unclear(self, name_or_slug: str, key: str, t: float, on: bool = True, rank: int | None = None) -> dict:
+        """You can't tell whether this frame shows it. It teaches nothing and says nothing about the
+        score, and teaching doesn't ask about it again. An answer you gave it before goes; `on` False takes this back.
+        `rank`: it was offered as a check, with this rank."""
+        slug, at = self._cx_slug_of(name_or_slug), (str(key), round(float(t), 2))
+        if on and at in self._cx_store().labeled_ids(slug):
+            self.concept_label(slug, key, t, None, rank=rank)
+        self._cx_unclear_put(slug, key, t, on)
+        self._cx_note_check(slug, str(key), t, None, rank, skip=on)
+        v = self._cx_reg().get(slug) or {}
+        pos, neg = self._cx_store().counts(slug)
+        return {"slug": slug, "yes": pos, "no": neg, **self._cx_standing(v, pos, neg)}
 
     def concept_random_frames(self, n: int = 24, vr: bool = False) -> list[dict]:
         """A fresh handful of random frames — one per scene, rejects left out — to
@@ -851,6 +975,8 @@ class ConceptsMixin:
             else:
                 store.add(key, float(t), int(label), slug, scene_id=scene_id)
             pos, neg = store.counts(slug)
+        if label is not None:
+            self._cx_unclear_put(slug, key, t)                   # you can tell after all
         self._cx_note_check(slug, key, t, label, rank)
         out = {"slug": slug, "yes": pos, "no": neg}
         was = ((self._cx_reg().get(slug) or {}).get("report") or {}).get("trained")
@@ -1370,7 +1496,7 @@ class ConceptsMixin:
             return [], {"moments": 0, "scenes": 0, "why": self._cx_why_none(slug, idx, raw, usable, min_score, secs)}
         if weakest:
             rows = self._cx_apart(idx, rows, p, 1)[0]
-            done, skip = {x.key for x in self._cx_store().for_profile(slug)}, {str(s) for s in skip}
+            done, skip = {x.key for x in self._cx_store().for_profile(slug)} | {k for k, _ in self._cx_unclear().get(slug) or ()}, {str(s) for s in skip}
             rows = np.array([i for i in rows.tolist() if idx.keys[i] not in done], np.int64)
             left = len(rows)
             rows = np.array([i for i in rows.tolist() if str(idx.scene_ids[i]) not in skip], np.int64)

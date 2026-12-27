@@ -16,6 +16,7 @@ import threading
 import time
 
 import numpy as np
+from .cxrule import scene_of
 
 STRICT = 5                     # notches either way from the middle
 SURE_WRONG = 0.8               # the rest of your marks say the opposite, at least this surely
@@ -209,20 +210,24 @@ class CheckupMixin:
             self._rcp_warm([slug])
             return {"pending": True, "loading": idx is None}
         usable, secs, aside = self._cx_usable(slug, idx), self._cx_secs(slug), self._cl_rows(idx, self._cl_aside(slug))
-        g, steps = self._cx_places(idx), []
+        g, steps = self._cx_places(idx), {}
+        may = np.flatnonzero((shown(p, -STRICT) > 0.49) & usable)       # only these can count at any notch: looked up once
+        q = p[may]
         for v in range(-STRICT, STRICT + 1):
-            rows = self._cx_rows(slug, idx, p, usable, v, secs, aside)
-            edge, n = [], 0
+            sure = shown(q, v)
+            may, q, sure = may[k := sure > 0.49], q[k], sure[k]           # (each notch is stricter than the last)
+            on = self._cx_counts(idx, may, sure, secs, aside)
+            rows, pr, edge, n = may[on], q[on], [], 0
             if len(rows):
-                scene = np.searchsorted(g["a"], rows, "right") - 1
-                o = np.lexsort((-p[rows], scene))            # each scene's strongest, then the scenes that only just make it
-                first = o[np.r_[True, np.diff(scene[o]) > 0]]
-                n = len(first)
-                for i in first[np.argsort(p[rows[first]], kind="stable")][:LOOK_SCENES].tolist():
+                scene = scene_of(rows, g["a"])
+                at = np.r_[0, np.flatnonzero(np.diff(scene)) + 1]
+                best, n = np.maximum.reduceat(pr, at), len(at)
+                for k in np.argsort(best, kind="stable")[:LOOK_SCENES].tolist():      # the scenes that only just make it, each by its strongest
+                    i = at[k] + int(np.argmax(pr[at[k]:at[k + 1] if k + 1 < n else None]))
                     key, t = g["keys"][scene[i]], round(float(idx.times[rows[i]]), 2)
                     edge.append({"key": key, "t": t, "thumb": f"/api/frame?key={key}&t={t:g}"})
-            steps.append({"v": v, "scenes": n, "edge": edge})
-        return {"pending": False, "slug": slug, "strict": self._cx_strict(slug), "secs": secs, "steps": steps}
+            steps[v] = {"v": v, "scenes": n, "edge": edge}
+        return {"pending": False, "slug": slug, "strict": self._cx_strict(slug), "secs": secs, "steps": [steps[v] for v in sorted(steps)]}
 
     def _cx_usable(self, slug: str, idx, hidden: bool = False, store=None) -> np.ndarray:
         """For every frame: on the concept's side, not what you marked "no" (nor 2 s around it),

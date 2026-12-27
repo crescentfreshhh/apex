@@ -3131,9 +3131,10 @@ def create_app(cfg=None):
             raise HTTPException(404, str(exc))
 
     @app.get("/api/concepts/{name}/yes")
-    def concepts_yes(name: str):
+    def concepts_yes(name: str, odd: bool = False):
+        """`odd`: the ones least like the others first."""
         try:
-            return service.concept_yes_frames(name)
+            return service.concept_yes_frames(name, odd)
         except LookupError as exc:
             raise HTTPException(404, str(exc))
 
@@ -3363,6 +3364,17 @@ def create_app(cfg=None):
         slug = service._cx_slug_of(name)
         side = "vr" if service._cx_is_vr(slug) else "flat"
         return [{**x, **(full.get((x["key"], x["t"])) or _hit_light(service, h)), "cx": slug, "said": None, "side": side} for x, h in zip(got, hits)]
+
+    @app.post("/api/concepts/{name}/unclear")
+    def concepts_unclear(name: str, body: dict = Body(...)):
+        """You can't tell whether a frame shows it: no mark, and it isn't asked again."""
+        try:
+            return service.concept_unclear(name, str(body["key"]), float(body["t"]), bool(body.get("on", True)),
+                                           rank=None if body.get("rank") is None else max(0, int(body["rank"])))
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(400, f"bad request: {exc}")
 
     @app.post("/api/concepts/{name}/label")
     def concepts_label(name: str, body: dict = Body(...)):
