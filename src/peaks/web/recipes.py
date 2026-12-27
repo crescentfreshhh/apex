@@ -29,6 +29,14 @@ NEAR = 2.0                 # a mark speaks for the frames this close to it (s)
 KEPT = 12                  # finished mixes kept in memory
 
 
+def _good(p: np.ndarray, on: np.ndarray, has: bool, against=None) -> np.ndarray:
+    """How surely each frame is right for one part of a recipe: over a half where it counts (`on`, see
+    `cxrule`), or for a part to be without, where it doesn't."""
+    if has:
+        return np.where(on, p, np.minimum(p, 0.5))
+    return np.where(on | against, 0.0, np.maximum(1.0 - p, 0.51))
+
+
 class RecipesMixin:
     # --- kept in state/recipes.json -----------------------------------------------------------
 
@@ -200,7 +208,8 @@ class RecipesMixin:
         except OSError:
             marks = 0
         rows_all, reg = self._catalogue_all(), self._cx_reg()
-        strict = [self._cx_strict(s, reg) for s in slugs]
+        store = self._cx_store()
+        strict = [self._cx_rule_sig(s, store, reg) for s in slugs]
         key = (tuple(with_), tuple(without), getattr(idx, "gen", id(idx)), marks, id(rows_all), len(rows_all),
                tuple(strict), self.__dict__.get("_cat_ver", 0), self.__dict__.get("_cat_edit_seq", 0), len(self.hidden_scene_ids()))
         kept = self.__dict__.setdefault("_rcp_kept", {})
@@ -210,16 +219,13 @@ class RecipesMixin:
         allowed = self._rcp_allowed(idx)
         spans = np.array(sorted(idx._key_rows.values()) or [(0, 0)], np.int64)
         keys = sorted(idx._key_rows, key=lambda k: idx._key_rows[k])
-        store = self._cx_store()
         weakest, parts = np.ones(idx.size, np.float32), []
         for i, (slug, p) in enumerate(zip(slugs, probs)):
-            has, p = i < len(with_), shown(p, strict[i])
-            good = p if has else 1.0 - p
-            # your own marks come before its guess: a "no" isn't the concept, a "yes" is
-            against = self._rcp_marked(idx, store, slug, 0 if has else 1)
-            good = np.where(against, 0.0, good)
-            np.minimum(weakest, good, out=weakest)
-            shows = np.flatnonzero((good > 0.5 if has else (p > 0.5) | against) & allowed)
+            has, on = i < len(with_), np.zeros(idx.size, bool)
+            on[self._cx_rows(slug, idx, p, allowed & ~self._rcp_marked(idx, store, slug, 0), aside=self._cl_rows(idx, self._cl_aside(slug, store)))] = True
+            against = None if has else self._rcp_marked(idx, store, slug, 1)       # (your own yes comes before its guess)
+            np.minimum(weakest, _good(shown(p, self._cx_strict(slug, reg)), on, has, against), out=weakest)
+            shows = np.flatnonzero((on if has else on | against) & allowed)
             parts.append({"slug": slug, "with": has,
                           "scenes": int(len(np.unique(np.searchsorted(spans[:, 0], shows, "right")))) if len(shows) else 0})
         rows = np.flatnonzero((weakest > 0.5) & allowed)

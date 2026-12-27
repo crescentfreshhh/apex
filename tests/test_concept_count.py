@@ -48,9 +48,9 @@ def test_a_scene_counts_what_review_shows(taught):
     assert s.concepts_in_run() and not s.concepts_in_run()                 # worked out once, then only when something changed
     got = s.concepts_in()
     want = {str(i): shown(s, str(i)) for i in range(480)}
-    assert {k: set(got[k]) for k in want} == want and len({len(v) for v in want.values()}) >= 3
+    assert {k: set(got[k]) for k in want} == want and len({frozenset(v) for v in want.values()}) >= 3
     assert "480" not in got and "481" not in got                           # the other side: nothing taught there, so not known
-    for v in range(-2, 3, 4):                                              # strictness and sorting change both alike
+    for v in (-2, 2, 5):                                                   # strictness and sorting change both alike
         s.concept_strict(slug(s, "P1"), v)
         s.concept_bucket(slug(s, "P2"), "outfit" if v > 0 else "action")
         assert s.concepts_in_run()

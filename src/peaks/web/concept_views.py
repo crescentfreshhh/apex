@@ -15,6 +15,7 @@ import time
 import numpy as np
 
 from .cxcheckup import shown
+from .recipes import _good
 
 NEW_DAYS = 14                  # added this lately, and not graded yet
 NEW_MOST = 3000                # new scenes looked at, newest first
@@ -65,8 +66,8 @@ class ConceptViewsMixin:
             if s not in probs:
                 return []
             p = shown(probs[s], self._cx_strict(s, reg))
-            good = np.where(self._rcp_marked(idx, store, s, 0 if has else 1)[rows], 0.0, p if has else 1.0 - p)
-            np.minimum(weakest, good, out=weakest)
+            on = self._cx_counts(idx, rows, np.where(self._rcp_marked(idx, store, s, 0)[rows], 0.0, p), self._cx_secs(s, reg), self._cl_rows(idx, self._cl_aside(s, store)))
+            np.minimum(weakest, _good(p, on, has, None if has else self._rcp_marked(idx, store, s, 1)[rows]), out=weakest)
         score = np.zeros(idx.size, np.float32)
         score[rows] = weakest
         hit, _, _ = self._cx_apart(idx, np.sort(rows[weakest > 0.5]), score, per)
@@ -118,9 +119,9 @@ class ConceptViewsMixin:
             marks = self._cx_labels_path().stat().st_mtime_ns
         except OSError:
             marks = 0
-        reg = self._cx_reg()
+        reg, store = self._cx_reg(), self._cx_store()
         parts = {c["slug"] for c in concepts} | {p["slug"] for r in recipes for k in ("with", "without") for p in r[k]}
-        return self._hl_hash(sorted(keys), marks, sorted((s, self._hl_concept_sig(s), self._cx_strict(s, reg)) for s in parts),
+        return self._hl_hash(sorted(keys), marks, sorted((s, self._hl_concept_sig(s), self._cx_rule_sig(s, store, reg)) for s in parts),
                              [(r["id"], [[p["slug"] for p in r[k]] for k in ("with", "without")]) for r in recipes])
 
     def _new_keys(self, idx) -> dict[str, str]:

@@ -151,19 +151,24 @@ class FindingsMixin:
 
     def _fnd_sigs(self, idx, ok: list[dict], graded) -> tuple[str, str] | None:
         """(what the concepts say, that and your grades); None while a concept can't be scored."""
-        cs = [(c["slug"], self._hl_concept_sig(c["slug"]), c["no"], c["strict"]) for c in ok]
+        store, reg = self._cx_store(), self._cx_reg()
+        cs = [(c["slug"], self._hl_concept_sig(c["slug"]), self._cx_rule_sig(c["slug"], store, reg)) for c in ok]
         if any(c[1] is None for c in cs):
             return None
         shows = self._hl_hash(sorted(cs), self._hl_index_sig(self._model_name()))
         return shows, self._hl_hash(shows, sorted((str(r["scene_id"]), y, tuple(r.get("performer_ids") or ())[:4]) for r, y in graded))
 
-    def _fnd_probs(self, slug: str):
+    def _fnd_raw(self, slug: str):
         """Its score for every frame; only kept in memory if it already was."""
         had = slug in (self.__dict__.get("_cx_cache") or {})
         p = self._cx_frame_probs(slug)
         if not had:
             (self.__dict__.get("_cx_cache") or {}).pop(slug, None)
-        return shown(p, self._cx_strict(slug))
+        return p
+
+    def _fnd_probs(self, slug: str):
+        """…by how strict the concept is."""
+        return shown(self._fnd_raw(slug), self._cx_strict(slug))
 
     def _fnd_table(self, idx, slugs: list[str], sig: str) -> tuple[dict, np.ndarray, list]:
         """({scene key: row}, scene × (concepts, then pairs) shown or not, the pairs), for every
@@ -234,7 +239,7 @@ class FindingsMixin:
         w = None
         store = self._cx_store()
         for s in slugs:
-            q = np.where(self._rcp_marked(idx, store, s, 0), 0.0, self._fnd_probs(s))
+            q = np.where(np.unpackbits(self._cx_bits(s, store)[1], count=idx.size), self._fnd_probs(s), 0.0)
             w = q if w is None else np.minimum(w, q)
         best = []
         for key, sid, who in scenes:

@@ -65,6 +65,7 @@ from .highlights import HighlightsMixin
 from .recipes import RecipesMixin
 from .findings import FindingsMixin
 from .cxcheckup import CheckupMixin
+from .cxrule import RuleMixin
 from .concept_views import ConceptViewsMixin
 from .timeline import TimelineMixin
 from .criteria import CriteriaMixin
@@ -87,7 +88,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
               VerdictMixin, SeedboxMixin, PerfReviewMixin, FindMixin, StudiosMixin,
               PictureMixin, UpgradesMixin, SeedJobsMixin, OrphansMixin,
               ArbiterMixin, MomentCheckMixin, TrendMixin, ConceptsMixin, ConceptGroupsMixin, ZoomMixin, LabMixin, SettleMixin,
-              HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, PoseTrialMixin, EyeTestMixin, SecondLookMixin, CloserMixin, ConceptGradeMixin, ConceptCountMixin, BodyCheckMixin, DiscoverMixin, PerfGrabMixin, TimelineMixin, CriteriaMixin,
+              HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, PoseTrialMixin, EyeTestMixin, SecondLookMixin, CloserMixin, ConceptGradeMixin, RuleMixin, ConceptCountMixin, BodyCheckMixin, DiscoverMixin, PerfGrabMixin, TimelineMixin, CriteriaMixin,
               PickMarkersMixin, HeadsetMixin, HighlightsMixin, RecipesMixin, FindingsMixin, CheckupMixin, ConceptViewsMixin):
     @property
     def gpu(self) -> GpuLease:

@@ -50,7 +50,7 @@ def test_the_weakest_part_decides_the_order_and_where_a_scene_starts(mix):
     s, p, put = mix
     put("a", "f0", 5, v=0.99); put("b", "f0", 5, v=0.55)
     put("a", "f0", 25, v=0.8); put("b", "f0", 25, v=0.8)
-    put("a", "f1", 8, v=0.7); put("b", "f1", 8, v=0.7)
+    put("a", "f1", 8, 9, v=0.7); put("b", "f1", 8, 9, v=0.7)
     assert [f["scene_id"] for f in s.recipe_preview(["a", "b"])["frames"]] == ["f0", "f1"]
     r = s.recipe_play(s.recipe_save("x", ["a", "b"])["id"])
     x = next(x for x in r["items"] if x["scene_id"] == "f0")
@@ -73,7 +73,7 @@ def test_rejects_vr_and_deleted_scenes_never_play_and_nothing_repeats(mix, monke
 def test_the_strongest_come_early_more_often(mix):
     s, p, put = mix
     for i in range(N):
-        put("a", f"f{i}", 5, v=0.95 - i * 0.01)
+        put("a", f"f{i}", 5, 6, v=0.95 - i * 0.01)
     rid = s.recipe_save("All", ["a"])["id"]
     place = [[x["scene_id"] for x in s.recipe_play(rid, seed=k)["items"]].index for k in range(200)]
     assert np.mean([f("f0") for f in place]) + 5 < np.mean([f(f"f{N - 1}") for f in place])

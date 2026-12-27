@@ -264,6 +264,7 @@ class HighlightsMixin:
                         self._hl_save()
                 self._hl_unscorable = skip
                 self.concepts_in_run()                   # which scenes have which, for the Catalogue
+                self.concept_times_run()                 # what to set an action's slider to, now that it has to last a while
                 self.highlights_flush()
                 self.checkups_run()                      # marks to look over, and concepts that are the same thing
                 self.arrivals_run()                      # new scenes that match your concepts and recipes
@@ -398,8 +399,8 @@ class HighlightsMixin:
             scores = self._hl_concept_scores(value or "")
             if scores is None:
                 raise LookupError("that concept is still being worked out — try again in a moment")
-            rows = sorted((r for r in pool if scores.get(r["scene_id"], 0) >= self._cx_cut(value or "") and r["scene_id"] != sid),
-                          key=lambda r: -scores[r["scene_id"]])[:RANK_TOP]
+            has = self.concept_scenes(value or "")
+            rows = sorted((r for r in pool if r["scene_id"] in has and r["scene_id"] != sid), key=lambda r: -scores.get(r["scene_id"], 0))[:RANK_TOP]
             starts = self._hl_concept_starts(value or "", [r["scene_id"] for r in rows])
         elif kind == "look":
             means = self._hl_scene_means()
@@ -576,12 +577,12 @@ class HighlightsMixin:
             if sc is None:          # not worked out yet — unless the warm found it can't be scored now
                 pending = pending or slug not in self.__dict__.get("_hl_unscorable", set())
                 continue
-            mine, cut = sc.get(sid, 0), self._cx_cut(slug)
+            mine, has = sc.get(sid, 0), self.concept_scenes(slug)
             vals = [sc[r["scene_id"]] for r in others if r["scene_id"] in sc]
-            if mine < cut or not vals or mine < float(np.percentile(vals, CONCEPT_PCT)):
+            if sid not in has or not vals or mine < float(np.percentile(vals, CONCEPT_PCT)):
                 continue                                          # not one of this scene's standout qualities
-            best = max((r for r in others if sc.get(r["scene_id"], 0) >= cut),
-                       key=lambda r: sc[r["scene_id"]], default=None)
+            best = max((r for r in others if r["scene_id"] in has),
+                       key=lambda r: sc.get(r["scene_id"], 0), default=None)
             if best is not None:
                 chips.append({"kind": "concept", "value": slug, "label": name, "n": None, "side": "right",
                               "thumb": f"/api/scene/{best['scene_id']}/cover",

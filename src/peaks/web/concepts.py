@@ -32,6 +32,8 @@ from pathlib import Path
 import numpy as np
 
 from .cxcheckup import shown
+from .cxrule import NEW_SECS, SURE, apart_by, counts, stretches, without
+from .recipes import NEAR
 
 MIN_EACH = 3              # yes and no marks each before a concept is trained
 SEED_N = 12               # frames offered per teaching round
@@ -49,7 +51,7 @@ def _sigmoid(x):
 
 
 LOOKS, NO_LOOKS = 4, 8         # a concept taught from several batches keeps their looks apart
-STRIPS, SHOWN = 12, 0.6        # in the player: this many concepts of a scene, where it's at least this sure
+SHOWN = 0.6                    # in the player: a solid badge goes by frames at least this sure
 VR_END = "--vr"                # a VR concept's slug
 BUCKETS = ("looks", "outfit", "action")        # what kind of thing a concept is, when you've said: the performer, what's worn, what happens
 OF_MOST = ("looks", "outfit")                  # …these are about the scene as a whole: a badge in the player, and how much of it counts too
@@ -75,25 +77,14 @@ def _badge(times: np.ndarray, p: np.ndarray) -> dict | None:
     return {"share": round(share, 3), "t": round(float(times[int(np.argmax(p))]), 2)}
 
 
-def _stretches(times: np.ndarray, p: np.ndarray) -> list:
-    """Where a concept is on screen: [[from, to, strongest moment, how sure], …]. One
-    frame that dips doesn't break a stretch, and a lone frame has to be a sure one."""
-    n = len(p)
-    pad = np.pad(p, 1, mode="edge")
-    on = np.flatnonzero((pad[:-2] + 2 * p + pad[2:]) / 4 >= SHOWN)
-    if not len(on):
-        return []
-    step = float(np.median(np.diff(times))) if n > 1 else 8.0
+def _spans(t: np.ndarray, p: np.ndarray, on: np.ndarray, step: float, secs: float) -> list:
+    """The frames that count as lines on a timeline: [[from, to, strongest moment, how sure], …]."""
+    i = np.flatnonzero(on)
+    a, lasts = stretches(t[i], np.zeros(len(i), np.int64), np.full(len(i), step), secs)
     out = []
-    for g in np.split(on, np.flatnonzero(np.diff(on) > 2) + 1):
-        own = [i for i in range(int(g[0]), int(g[-1]) + 1) if p[i] >= SHOWN]      # its ends are frames that show it themselves
-        if not own:
-            continue
-        a, b = own[0], own[-1]
-        k = a + int(np.argmax(p[a:b + 1]))
-        if a == b and p[k] < 0.8:
-            continue
-        out.append([round(max(0.0, float(times[a]) - step / 2), 1), round(float(times[b]) + step / 2, 1), round(float(times[k]), 1), round(float(p[k]), 2)])
+    for g, d in zip(np.split(i, a[1:]), lasts.tolist()):
+        k, t0 = g[int(np.argmax(p[g]))], float(t[g[0]]) - step / 2
+        out.append([round(max(0.0, t0), 1), round(t0 + d, 1), round(float(t[k]), 1), round(float(p[k]), 2)])
     return out
 
 
@@ -373,7 +364,7 @@ class ConceptsMixin:
         for lab in self._cx_store():
             if lab.source == "explicit":
                 marks.setdefault(lab.profile, []).append(lab)
-        out, fix = [], self._cku_counts(marks)
+        out, fix, untimed = [], self._cku_counts(marks), set(self._tm_open(reg))
         for slug, v in sorted(reg.items(), key=lambda kv: kv[1].get("created", 0)):
             mine = sorted(marks.get(slug, []), key=lambda x: -(x.ts or 0.0))
             pos = sum(1 for x in mine if x.label == 1)
@@ -384,7 +375,7 @@ class ConceptsMixin:
                     seen.setdefault(x.scene_id or x.key, x)
             rep = v.get("report") or {}
             out.append({"slug": slug, "name": v.get("name", slug), "kind": "visual", "vr": self._cx_is_vr(slug), "yes": pos, "no": neg,
-                        "bucket": v.get("bucket"), "done": self._cx_done(v, mine), "off": bool(v.get("off")), "strict": self._cx_strict(slug, reg), "fix": fix.get(slug, 0),
+                        "bucket": v.get("bucket"), "done": self._cx_done(v, mine), "off": bool(v.get("off")), "strict": self._cx_strict(slug, reg), "secs": self._cx_secs(slug, reg), "untimed": slug in untimed, "fix": fix.get(slug, 0),
                         "trained": bool(rep.get("trained")), **self._cx_standing(v, pos, neg),
                         "trained_at": rep.get("at"),
                         "last": max([x.ts or 0.0 for x in mine] + [v.get("created", 0) or 0]),
@@ -470,7 +461,7 @@ class ConceptsMixin:
             slug = self._cx_find(name, vr, reg)
             if slug is None:
                 slug = self._cx_free_id(name, vr, reg)
-                reg[slug] = {"name": name, "created": time.time(), "report": None}
+                reg[slug] = {"name": name, "created": time.time(), "report": None, "secs": NEW_SECS}     # (how long it has to last, if it's an action)
                 self._cx_save_reg(reg)
         return next(c for c in self._visual_concepts() if c["slug"] == slug)
 
@@ -918,9 +909,9 @@ class ConceptsMixin:
         return v
 
     def scene_concepts(self, scene_id: str) -> dict:
-        """What the player shows: where this scene has your concepts (the strongest
-        few, as stretches), the looks and outfits in it as badges (`brief`: only enough
-        for an action's bar), why each other one isn't there (`hidden`), and the times of its
+        """What the player shows: every concept this scene has by the one rule (`cxrule`), as lines on a
+        timeline (`strips`), a look or an outfit as a badge (`badges`; `brief`: seen in only a few frames);
+        why each other one isn't there, the nearest misses first (`hidden`); and the times of its
         frames, for marking one while you watch. Reads this scene's frames only; nothing is loaded, built or written."""
         sid, idx = str(scene_id), self._hl_loaded(self._model_name())
         key, times, X = self._cx_scene_frames(sid)
@@ -928,15 +919,19 @@ class ConceptsMixin:
         if not len(times):
             return out
         out.update(key=key, times=[round(float(x), 2) for x in times])
-        D = None
+        t, D, store = np.asarray(times, np.float32), None, self._cx_store()
+        step = float(t[-1] - t[0]) / (len(t) - 1) if len(t) > 1 else 8.0
+        marked: dict[str, list] = {}                      # your "no"s in this scene
+        for x in store:
+            if x.key == key and int(x.label) == 0:
+                marked.setdefault(x.profile, []).append(float(x.time))
         for c in self._visual_concepts():
             if c["vr"] != out["vr"]:
                 continue
-            whole = {"slug": c["slug"], "name": c["name"], "bucket": c["bucket"]} if c["bucket"] in OF_MOST else None
+            it = {"slug": c["slug"], "name": c["name"], "bucket": c["bucket"]}
             probe = self._cx_probe(c["slug"]) if not c["off"] and c["reliability"] != "needs more examples" else None
             if probe is None:
-                if whole:
-                    out["hidden"].append({**whole, "why": "off" if c["off"] else "examples", "best": None, "t": None})
+                out["hidden"].append({**it, "why": "off" if c["off"] else "examples", "best": None, "t": None})
                 continue
             p, more = X @ probe[0] + probe[1], self._cx_more(c["slug"])
             if more is not None:
@@ -946,26 +941,57 @@ class ConceptsMixin:
                 if len(seen):
                     p[seen] = X[seen] @ more["ws"] + np.stack([D[i] for i in seen]) @ more["wd"] + more["b"]
             p = shown(_sigmoid(p), c["strict"])
-            spans = _stretches(times, p)
-            if whole:
-                k = int(np.argmax(p))
-                badge = _badge(times, p)
-                if badge or spans:                        # never harder to see than an action
-                    out["badges"].append({**whole, **(badge or {"share": round(float((p >= SHOWN).mean()), 3), "t": round(float(times[k]), 2), "brief": True})})
-                else:
-                    out["hidden"].append({**whole, "why": "noclip" if more is not None and not len(seen) else "low",
-                                          "best": round(float(p[k]), 3), "t": round(float(times[k]), 2)})
-            if spans and c["bucket"] != "looks":          # a look is about the whole scene: no line of its own
+            for at in marked.get(c["slug"], ()):
+                p = np.where(np.abs(t - at) <= NEAR, 0.0, p)
+            on, why = self._cx_scene_rule(c["slug"], key, t, p, step, c["secs"], store)
+            if why:
+                if why["why"] == "low" and more is not None and not len(seen):
+                    why["why"] = "noclip"
+                out["hidden"].append({**it, **why})
+                continue
+            q = np.where(on, p, 0.0)
+            if c["bucket"] in OF_MOST:
+                badge = _badge(times, q)
+                out["badges"].append({**it, **(badge or {"share": round(float(on.mean()), 3), "t": round(float(times[int(np.argmax(q))]), 2), "brief": True})})
+            if c["bucket"] != "looks":                    # a look is about the whole scene: no line of its own
                 top = np.sort(p)[-max(1, len(p) // 10):]
-                out["strips"].append({"slug": c["slug"], "name": c["name"], "score": round(float(top.mean()), 3), "spans": spans})
+                out["strips"].append({"slug": c["slug"], "name": c["name"], "score": round(float(top.mean()), 3), "spans": _spans(t, p, on, step, c["secs"])})
         if out["strips"] or out["badges"]:                # the ones that turn up more in your Légendaires, as last worked out
             best = {c["concepts"][0] for c in self._fnd_read().get("more") or [] if len(c["concepts"]) == 1}
             for s in out["strips"] + out["badges"]:
                 s["best"] = s["slug"] in best
-        out["strips"] = sorted(out["strips"], key=lambda s: -s["score"])[:STRIPS]
+        out["strips"].sort(key=lambda s: -s["score"])
         out["badges"].sort(key=lambda s: ("brief" in s, not s["best"], -s["share"]))
         out["hidden"].sort(key=lambda s: -(s["best"] or 0.0))
         return out
+
+    def _cx_scene_rule(self, slug: str, key: str, t: np.ndarray, p: np.ndarray, step: float, secs: int, store) -> tuple[np.ndarray, dict | None]:
+        """One scene by the rule: (the frames that count, None), or (none, why it isn't there and its nearest frame)."""
+        from .closer import PER
+
+        i, on = np.flatnonzero(p > 0.5), np.zeros(len(p), bool)
+        k = int(np.argmax(p))
+        no = {"best": round(float(p[k]), 3), "t": round(float(t[k]), 2)}
+        if not len(i):
+            return on, {**no, "why": "low"}
+        rule = lambda i: i[counts(p[i], t[i], np.zeros(len(i), np.int64), np.full(len(i), step), secs)]  # noqa: E731
+        hit = rule(i)
+        if len(hit):
+            if gone := [x for x in ((self._cl_recs().get(slug) or {}).get("aside") or ()) if x[0] == key]:
+                now = self._cl_aside(slug, store)
+                at = np.array([(key, round(float(x), 2)) in now for x in t[hit]]) if any((k_, round(float(x), 2)) in now for k_, x in gone) else np.zeros(len(hit), bool)
+                if at.any():
+                    hit = rule(hit[without(p[hit], t[hit], at, apart_by(t[0], t[-1], PER), PER)])
+            if not len(hit):
+                return on, {**no, "why": "aside"}
+            on[hit] = True
+            return on, None
+        if secs:
+            a, lasts = stretches(t[i], np.zeros(len(i), np.int64), np.full(len(i), step), secs)
+            j = int(np.argmax(lasts))
+            g = np.split(i, a[1:])[j]
+            return on, {**no, "t": round(float(t[g[int(np.argmax(p[g]))]]), 2), "why": "short", "on": round(float(lasts[j]), 1), "secs": secs}
+        return on, {**no, "why": "once", "sure": SURE}
 
     def scene_concept_mark(self, scene_id: str, name: str, t: float, label: int) -> dict:
         """Yes or no for the frame nearest `t`, on the scene's own side; a new name
@@ -1321,13 +1347,14 @@ class ConceptsMixin:
         The counts are from before that cut. What the second look set aside (`closer.py`) is left out
         and counted; `closer`: "no" leaves it in, "only" lists just those."""
         from ..search import Hit
+        from .closer import PER
 
         slug = self._cx_slug_of(name_or_slug)
         p = self._cx_frame_probs(slug)
         if p is None:
             raise LookupError("teach this concept first — mark a few yes and no")
         idx = self.index(self._model_name())
-        raw, usable, strict = p, self._cx_usable(slug, idx), self._cx_strict(slug)
+        raw, usable, strict, secs = p, self._cx_usable(slug, idx), self._cx_strict(slug), self._cx_secs(slug)
         aside = np.zeros(0, np.int64) if weakest or closer == "no" else self._cl_rows(idx, self._cl_aside(slug))
         if closer == "only":
             rows = aside[usable[aside]]
@@ -1335,15 +1362,15 @@ class ConceptsMixin:
             return ([Hit(scene_id=idx.scene_ids[i], key=idx.keys[i], time=float(idx.times[i]), score=float(p[i])) for i in rows.tolist()],
                     {"moments": len(rows), "scenes": len({idx.keys[i] for i in rows.tolist()}), **({} if len(rows) else {"why": "Nothing is set aside now."})})
         for at in range(strict, min(strict, 0) - 1, -1):      # so strict that nothing is left: the strictest that shows something
-            p = shown(raw, at)
-            rows = np.flatnonzero((p > 0.5) & usable)
+            rows = self._cx_rows(slug, idx, raw, usable, at, secs)
             if len(rows):
                 break
+        p = shown(raw, at)
         eased = strict - at if len(rows) else 0
         if min_score > 0.5:
             rows = rows[p[rows] >= min_score]
         if not len(rows):
-            return [], {"moments": 0, "scenes": 0, "why": self._cx_why_none(slug, idx, raw, usable, min_score)}
+            return [], {"moments": 0, "scenes": 0, "why": self._cx_why_none(slug, idx, raw, usable, min_score, secs)}
         if weakest:
             rows = self._cx_apart(idx, rows, p, 1)[0]
             done, skip = {x.key for x in self._cx_store().for_profile(slug)}, {str(s) for s in skip}
@@ -1355,16 +1382,29 @@ class ConceptsMixin:
             return ([Hit(scene_id=idx.scene_ids[i], key=idx.keys[i], time=float(idx.times[i]), score=float(p[i])) for i in rows.tolist()],
                     {"moments": left, "scenes": left, "more": more, **({"eased": eased} if eased else {}),
                      **({} if len(rows) else {"why": "That's all of them: you've been through every scene that counts."})})
-        if per_scene is not None:
-            rows, turn, _ = self._cx_apart(idx, rows, p, per_scene)
-            stay = ~np.isin(rows, aside)
-            rows, turn, gone = rows[stay], turn[stay], int((~stay).sum())
-            n_scenes = len({idx.keys[i] for i in rows.tolist()}) if gone else int((turn == 0).sum())
-        else:
-            stay = ~np.isin(rows, aside)
-            rows, gone = rows[stay], int((~stay).sum())
-            n_scenes = len({idx.keys[i] for i in rows.tolist()})
-            turn = np.zeros(len(rows), np.int32)
+        gone, pick = 0, lambda rows, n: self._cx_apart(idx, rows, p, n)[:2] if n is not None else (rows, np.zeros(len(rows), np.int32))  # noqa: E731
+        if not len(aside):
+            n_scenes = len(self._cx_scenes_of(idx, rows))
+            rows, turn = pick(rows, per_scene)
+        else:                                                 # nothing takes the place of what was set aside: it hasn't been looked at
+            gone = int(np.isin(pick(rows, per_scene)[0], aside).sum())
+            had, turn = pick(rows, None if per_scene is None else max(per_scene, PER))
+            rows = self._cx_rows(slug, idx, raw, usable, at, secs, aside)
+            rows = rows[p[rows] >= min_score] if min_score > 0.5 else rows
+            scenes, stay = self._cx_scenes_of(idx, rows), np.isin(had, rows)
+            n_scenes, had, turn = len(scenes), had[stay], turn[stay]
+            left = rows[~np.isin(np.searchsorted(self._cx_places(idx)["a"], rows, "right") - 1, self._cx_scenes_of(idx, had))]
+            if len(left):                                     # (a scene that has it is always listed)
+                more, t2 = pick(left, per_scene)
+                had, turn = np.concatenate([had, more]), np.concatenate([turn, t2])
+            if per_scene is not None and len(had):            # the first few of each scene that are left
+                at_ = np.searchsorted(self._cx_places(idx)["a"], had, "right")
+                o = np.lexsort((turn, at_))
+                new = np.r_[True, np.diff(at_[o]) > 0]
+                nth = np.arange(len(o)) - np.maximum.accumulate(np.where(new, np.arange(len(o)), 0))
+                o, turn = o[nth < per_scene], nth[nth < per_scene].astype(np.int32)
+                had = had[o]
+            rows = had
         found = {"moments": len(rows), "scenes": n_scenes, **({"eased": eased} if eased else {}), **({"aside": gone} if gone else {})}
         if not len(rows):
             return [], {**found, "why": "The second look set all of its finds aside."}
@@ -1419,8 +1459,11 @@ class ConceptsMixin:
             it["side"], it["said"] = "vr" if str(it["scene_id"]) in vrs else "flat", said.get((it["key"], it["time"]))
         return items
 
-    def _cx_why_none(self, slug: str, idx, p: np.ndarray, usable: np.ndarray, min_score: float) -> str:
+    def _cx_why_none(self, slug: str, idx, p: np.ndarray, usable: np.ndarray, min_score: float, secs: int = 0) -> str:
         """Why a concept has nothing to show, in one plain sentence."""
+        if min_score <= 0.5 and (usable & (p > 0.5)).any():
+            return (f"Peaks sees it, but nowhere for {secs} seconds. Pick a shorter time, or “More, looser”." if secs else
+                    "Peaks sees it only in single frames it isn't very sure of. A few more Yes marks should do it.")
         if (usable & (p > 0.5)).any():
             return f"Nothing is as sure as the {min_score:.0%} you asked for."
         n, vr = int((p > 0.5).sum()), self._cx_is_vr(slug)

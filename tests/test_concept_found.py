@@ -49,9 +49,10 @@ def test_only_moments_that_show_it(known):
     s, p, at = known
     hits, found = s.concept_found("look")
     assert (hits, found["moments"], found["scenes"]) == ([], 0, 0) and "10% sure" in found["why"]
-    p[at("f3").start + 4] = 0.51
+    p[at("f3").start + 4], p[at("f3").start + 20] = 0.52, 0.51            # two frames, however far apart
+    p[at("f5").start + 4] = 0.79                                           # one that isn't very sure
     p[at("v3")] = 0.99                                                     # a VR scene isn't this concept's
-    assert [(h.scene_id, h.time) for h in s.concept_search("look", top_k=500)] == [("f3", 8.0)]
+    assert [(h.scene_id, h.time) for h in s.concept_search("look", top_k=500)] == [("f3", 8.0), ("f3", 40.0)]
     assert s.concept_found("look", min_score=0.6)[1]["moments"] == 0
     k = s.index().sid_key["f3"]
     s.concept_label("look", k, 8.0, 0, scene_id="f3")                      # you said no
@@ -130,7 +131,7 @@ def test_find_says_which_concept_a_yes_or_no_teaches(known):
 def _few_sure(s, p, at, monkeypatch, n=22):
     """Only `n` scenes it's sure of, every one of them right."""
     for i in range(n):
-        p[at(f"f{i}").start + 7] = 0.95 - i * 0.01
+        p[at(f"f{i}").start + 7] = 0.95 - i * 0.005
     monkeypatch.setattr(type(s), "_cx_final", lambda self, slug: True)
     monkeypatch.setattr(type(s), "_cx_eyes_model", lambda self, rep: "m")
     monkeypatch.setattr(type(s), "concept_train", lambda self, slug: None)

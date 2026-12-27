@@ -62,19 +62,21 @@ def others(s):
 
 
 @flat
-def test_wrong_finds_go_and_right_ones_stay(two):
+def test_wrong_finds_go_and_right_ones_stay(two, monkeypatch):
     s = two
     was, was_n = s.concept_found(s.d0, top_k=500), s.concept_found(s.dn, top_k=500)
     assert s.closer_due() and s.concept_closer(s.d0)["state"] == "waiting" and not s._cl_dir().exists()          # looking writes nothing
-    before = others(s)
+    before, soon = others(s), []
+    monkeypatch.setattr(type(s), "_cx_warm_soon", lambda self: soon.append(1))
     out = s.run_closer(Job())
-    assert out["looked"] == 2 and out["helps"] == 1 and others(s) == before
+    assert soon == [1] and out["looked"] == 2 and out["helps"] == 1 and others(s) == before
     now, d = s.concept_found(s.d0, top_k=500), s.concept_closer(s.d0)
     gone = set(ids(was)) - set(ids(now))
     right = [a for a in ids(was) if true(s, a)]
     assert d["state"] == "on" and d["checked"] > 100 and d["aside"] == len(s._cl_aside(s.d0)) > 0
     assert sum(not true(s, a) for a in gone) > .3 * (len(was[0]) - len(right)) and sum(true(s, a) for a in gone) <= .06 * len(right)
-    assert now[1]["aside"] == len(gone) and now[1]["moments"] == was[1]["moments"] - len(gone)
+    left = was[1]["moments"] - len(gone)                                       # nothing takes their place; a lone doubtful frame beside one goes too
+    assert now[1]["aside"] == len(gone) and .97 * left <= now[1]["moments"] <= left and set(ids(now)) <= set(ids(s.concept_found(s.d0, closer="no")))
     # the other concept: the same list, nothing kept of it
     assert s.concept_closer(s.dn)["state"] == "no" and s.concept_found(s.dn, top_k=500) == was_n
     assert [p.name for p in (s._cl_dir() / "maps").iterdir() if p.is_dir()] == [s.d0]

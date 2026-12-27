@@ -2299,3 +2299,8 @@ body.kiosk #load-pop { display: none; }
 .fpop-cs { display: flex; flex-wrap: wrap; gap: 6px; }
 .fpop:has(.fpop-cx) { width: 420px; } .fpop .grow { flex: 1; }
 @media (max-width: 800px) { .fpop:has(.fpop-cx) { width: auto; } }
+/* how long an action has to be on screen, and what the card keeps behind a button */
+.cx-tm { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; margin-top: 2px; } .cx-tm .seg.cx-bk { margin: 0; align-self: auto; } .cx-tm .seg.cx-bk > button { white-space: nowrap; padding: 5px 9px; } .cx-tm.lock > * { opacity: .5; } .cx-tm.lock button { cursor: not-allowed; }
+.phone .cx-tm .seg.cx-bk > button { min-height: 44px; } .phone .cxpage .fd-c-t .cx-tm { grid-column: 1 / -1; } .phone .cxpage:not(.fd-open) .cx-tm { display: none; }
+.cxl-more { margin-top: 8px; } .phone .cxl-more { min-height: 44px; }
+@media (min-width: 3000px) { .cx-tm { font-size: 16px; } }

@@ -66,8 +66,8 @@ def two(svc, monkeypatch):  # noqa: F811
     p = {s: np.full(idx.size, 0.05, np.float32) for s in "ab"}
     for i in range(N):
         a, _ = idx._key_rows[idx.sid_key[f"f{i}"]]
-        p["a"][a + 5] = p["b"][a + 6] = (i + 0.5) / N
-        p["b"][a + 5] = 0.4
+        p["a"][a + 5:a + 7] = p["b"][a + 7:a + 9] = (i + 0.5) / N
+        p["b"][a + 5:a + 7] = 0.4
     gen = (getattr(idx, "gen", id(idx)), None)
     fill = lambda: svc.__dict__.setdefault("_cx_cache", {}).update({s: (gen, p[s], None) for s in p})  # noqa: E731
     fill()

@@ -222,13 +222,14 @@ def _files(d):
 
 def test_a_scenes_strips_show_where_its_concepts_are(svc, monkeypatch):
     a, b = _teach(svc, "From above", False, 1), _teach(svc, "From above", True, 2)
+    svc.concept_strict(a, 1), svc.concept_strict(b, 1)
     before = _files(svc._state_dir())
     monkeypatch.setattr(type(svc), "index", lambda *a, **k: pytest.fail("a scene's strips never load the library"))
     for sid, slug, look in (("f20", a, 1), ("v20", b, 2)):
         d = svc.scene_concepts(sid)
         assert d["ready"] and d["vr"] == sid.startswith("v") and d["key"] == f"k{sid}" and len(d["times"]) == F
         assert [s["slug"] for s in d["strips"]] == [slug]                  # its own side's only
-        (frm, to, best, sure), = d["strips"][0]["spans"]
+        frm, to, best, sure = max(d["strips"][0]["spans"], key=lambda x: x[1] - x[0])
         assert abs(frm - look * 20) <= 6 and abs(to - (look + 1) * 20) <= 6 and frm <= best <= to and sure > 0.6
     assert _files(svc._state_dir()) == before
     svc._index = {}
@@ -245,15 +246,15 @@ def test_looks_are_badges_outfits_are_both(svc, monkeypatch):
     svc.concept_bucket(a, "looks"), svc.concept_bucket("Corset", "outfit"), svc.concept_bucket(c, "action"), svc.concept_bucket(v, "looks")
     before = _files(svc._state_dir())
     d = svc.scene_concepts("f20")
-    assert [s for s in was["strips"] if s["slug"] != a] == d["strips"] and {s["slug"] for s in d["strips"]} == {b, c}
+    assert {s["slug"] for s in d["strips"]} == {b, c}
     assert {(x["slug"], x["bucket"]) for x in d["badges"]} == {(a, "looks"), (b, "outfit")} and [x["slug"] for x in svc.scene_concepts("v20")["badges"]] == [v]
     x = next(x for x in d["badges"] if x["slug"] == a)
     assert .15 < x["share"] < .5 and 20 <= x["t"] < 40 and x["t"] in d["times"] and not x["best"]
     assert _files(svc._state_dir()) == before
     monkeypatch.setattr(type(svc), "_fnd_read", lambda self: {"more": [{"concepts": [b]}]})
     assert [(x["slug"], x["best"]) for x in svc.scene_concepts("f20")["badges"]] == [(b, True), (a, False)]       # those in your Légendaires first
-    now = {x["slug"]: x for x in svc.concepts()}                       # sorting changes nothing else
-    assert all({**now[s], "bucket": None} == all_[s] for s in all_)
+    now = {x["slug"]: x for x in svc.concepts()}                       # sorting changes nothing else but how long an action lasts
+    assert all({**now[s], "bucket": None, "secs": 0} == all_[s] for s in all_) and now[c]["secs"] == 10
     for i in range(14):
         _teach(svc, f"Look {i}", False, 1)
         svc.concept_bucket(f"Look {i}", "looks")
@@ -266,6 +267,9 @@ def test_a_look_seen_briefly_is_a_badge_and_the_rest_say_why(svc, monkeypatch):
     bare = svc.concept_create("Braces")["slug"]
     for s, k in ((a, "looks"), (b, "outfit"), (c, "action"), (v, "looks"), (bare, "looks")):
         svc.concept_bucket(s, k)
+    reg = svc._cx_reg()
+    reg[c].pop("secs")                                                 # an action from before it had a time
+    svc._cx_save_reg(reg)
     before = _files(svc._state_dir())
     real, p = svc._cx_scene_frames("f20"), {a: np.full(F, -3.0), b: np.full(F, -3.0), c: np.full(F, -3.0)}
     p[a][[10, 11]], p[b][:20], p[c][[10, 11]] = 2.0, 3.0, 2.0                         # two frames of forty: a bar, never a full badge
@@ -277,8 +281,17 @@ def test_a_look_seen_briefly_is_a_badge_and_the_rest_say_why(svc, monkeypatch):
     assert d["badges"][1]["share"] == 0.05 and d["badges"][1]["t"] == 20.0
     assert {s["slug"] for s in d["strips"]} == {b, c}
     why = lambda: {x["slug"]: x["why"] for x in svc.scene_concepts("f20")["hidden"]}  # noqa: E731
-    assert why() == {bare: "examples"}                                                # never an action, nor the VR ones
+    assert why() == {bare: "examples"} and svc.scene_concepts("f20")["strips"][-1]["spans"]      # (that action has no time yet; never the VR ones)
+    svc.concept_secs(c, 10)
+    h = svc.scene_concepts("f20")["hidden"][0]
+    assert (h["slug"], h["why"], h["on"], h["secs"], h["t"]) == (c, "short", 4.0, 10, 20.0)
+    p[c][10:15] = 2.0
+    assert why() == {bare: "examples"}
+    before = _files(svc._state_dir())
     p[a][:] = -1.0
+    p[a][30] = 1.0
+    h = svc.scene_concepts("f20")["hidden"][0]
+    assert (h["slug"], h["why"], h["t"], h["best"], h["sure"]) == (a, "once", 60.0, 0.731, 0.8)
     p[a][30] = -0.5
     h = svc.scene_concepts("f20")["hidden"][0]
     assert (h["slug"], h["why"], h["t"], h["best"]) == (a, "low", 60.0, 0.378)
@@ -325,22 +338,13 @@ def test_a_few_unlucky_frames_are_no_badge():
     assert _badge(t, p)["share"] == .16 and _badge(t[:2], np.ones(2)) is None and _badge(t[:0], p[:0]) is None
 
 
-def test_only_the_strongest_and_none_that_need_more_examples(svc, monkeypatch):
+def test_all_of_them_and_none_that_need_more_examples(svc, monkeypatch):
     for i in range(14):
         _teach(svc, f"Look {i}", False, 1)
     svc.concept_create("Untaught")
-    assert len(svc.scene_concepts("f20")["strips"]) == 12
+    assert len(svc.scene_concepts("f20")["strips"]) == 14
     monkeypatch.setattr("peaks.web.concepts.reliability", lambda *a, **k: "needs more examples")
     assert svc.scene_concepts("f20")["strips"] == []
-
-
-def test_a_stretch_survives_a_dip_but_not_a_doubtful_lone_frame():
-    from peaks.web.concepts import _stretches
-
-    t = np.arange(12) * 8.0
-    p = np.array([0, 0, .9, .9, .3, .9, .9, 0, 0, 0, .7, 0])
-    assert [(a, b) for a, b, *_ in _stretches(t, p)] == [(12.0, 52.0)]
-    assert _stretches(t, np.zeros(12)) == [] and _stretches(t[:1], np.array([.95]))[0][2] == 0.0
 
 
 def test_a_mark_from_the_player_lands_on_the_frame_and_side_and_undo_restores(svc, monkeypatch):

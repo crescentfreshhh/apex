@@ -27,6 +27,7 @@ from ..atomic import edit_lock, write_json
 from ..gpu import gpu_owned
 from . import eyetest
 from . import secondlook as sl
+from .cxrule import VERSION as RULE
 
 EYE = "v3"                 # the model that looks: it did better than the library's own
 GROWN = 0.2                # marks changed by this share: ask again whether it helps
@@ -138,6 +139,7 @@ class CloserMixin:
             raise ValueError("the second look is for flat concepts")
         self._cl_fit()
         self._cl_set(slug, off=not on)
+        self._cx_warm_soon()
         if not on:                                     # what was decided stays, for when you turn it on again
             shutil.rmtree(self._cl_dir() / "maps" / slug, ignore_errors=True)
         return self.concept_closer(slug)
@@ -167,7 +169,7 @@ class CloserMixin:
 
     def _cl_sig(self, slug: str, marks) -> str:
         """What a verdict was made from: the marks, how strict it is, and the library."""
-        return self._hl_hash(self._cl_msig(marks), self._cx_strict(slug), self._hl_index_sig(self._model_name()))
+        return self._hl_hash(self._cl_msig(marks), self._cx_strict(slug), RULE, self._cx_secs(slug), self._hl_index_sig(self._model_name()))
 
     def _cl_msig(self, marks) -> str:
         return self._hl_hash(sorted((*_at(m.key, m.time), int(m.label)) for m in marks))
@@ -215,6 +217,7 @@ class CloserMixin:
         finally:
             self.__dict__.pop("_cl_eye", None)
             self._ey_free()
+            self._cx_warm_soon()                       # what was set aside doesn't count any more, in the Catalogue either
 
     def _cl_run(self, job) -> dict:
         from .. import sampling

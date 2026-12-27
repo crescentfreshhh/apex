@@ -85,11 +85,6 @@ class CheckupMixin:
         v = (self._cx_reg() if reg is None else reg).get(slug) or {}
         return max(-STRICT, min(STRICT, int(v.get("strict") or 0)))
 
-    def _cx_cut(self, slug: str, reg: dict | None = None) -> float:
-        """The score where this concept counts as shown."""
-        k = float(np.exp(0.5 * self._cx_strict(slug, reg)))
-        return k / (1 + k)
-
     def concept_strict(self, name_or_slug: str, value: int) -> dict:
         slug = self._cx_slug_of(name_or_slug)
         value = max(-STRICT, min(STRICT, int(value)))
@@ -101,7 +96,9 @@ class CheckupMixin:
                 reg[slug]["strict"] = value
             else:
                 reg[slug].pop("strict", None)
+            reg[slug].pop("secs_was", None)
             self._cx_save_reg(reg)
+        self._cx_warm_soon()
         return {"slug": slug, "strict": value}
 
     def concept_bucket(self, name_or_slug: str, value: str | None) -> dict:
@@ -117,6 +114,7 @@ class CheckupMixin:
             else:
                 reg[slug].pop("bucket", None)
             self._cx_save_reg(reg)
+        self._cx_warm_soon()                             # (an action has to last a while)
         return {"slug": slug, "bucket": value or None}
 
     def _cx_models(self) -> list:
@@ -210,26 +208,27 @@ class CheckupMixin:
         if p is None:
             self._rcp_warm([slug])
             return {"pending": True, "loading": idx is None}
-        ok = np.where(self._cx_usable(slug, idx), p, 0.0)
-        keys = sorted((k for k, (a, b) in idx._key_rows.items() if b > a), key=lambda k: idx._key_rows[k][0])
-        best = np.maximum.reduceat(ok, [idx._key_rows[k][0] for k in keys])
-        order = np.argsort(-best, kind="stable")
-        steps = []
+        usable, secs, aside = self._cx_usable(slug, idx), self._cx_secs(slug), self._cl_rows(idx, self._cl_aside(slug))
+        g, steps = self._cx_places(idx), []
         for v in range(-STRICT, STRICT + 1):
-            n = int((shown(best, v) > 0.5).sum())
-            edge = []
-            for i in order[max(0, n - LOOK_SCENES):n][::-1]:
-                a, b = idx._key_rows[keys[i]]
-                t = round(float(idx.times[a + int(np.argmax(ok[a:b]))]), 2)
-                edge.append({"key": keys[i], "t": t, "thumb": f"/api/frame?key={keys[i]}&t={t:g}"})
+            rows = self._cx_rows(slug, idx, p, usable, v, secs, aside)
+            edge, n = [], 0
+            if len(rows):
+                scene = np.searchsorted(g["a"], rows, "right") - 1
+                o = np.lexsort((-p[rows], scene))            # each scene's strongest, then the scenes that only just make it
+                first = o[np.r_[True, np.diff(scene[o]) > 0]]
+                n = len(first)
+                for i in first[np.argsort(p[rows[first]], kind="stable")][:LOOK_SCENES].tolist():
+                    key, t = g["keys"][scene[i]], round(float(idx.times[rows[i]]), 2)
+                    edge.append({"key": key, "t": t, "thumb": f"/api/frame?key={key}&t={t:g}"})
             steps.append({"v": v, "scenes": n, "edge": edge})
-        return {"pending": False, "slug": slug, "strict": self._cx_strict(slug), "steps": steps}
+        return {"pending": False, "slug": slug, "strict": self._cx_strict(slug), "secs": secs, "steps": steps}
 
-    def _cx_usable(self, slug: str, idx) -> np.ndarray:
+    def _cx_usable(self, slug: str, idx, hidden: bool = False, store=None) -> np.ndarray:
         """For every frame: on the concept's side, not what you marked "no" (nor 2 s around it),
-        nor from a scene you marked for deletion."""
-        ok = self._cx_side(idx, self._cx_is_vr(slug)) & ~self._rcp_marked(idx, self._cx_store(), slug, 0)
-        for sid in self.hidden_scene_ids():
+        nor (without `hidden`) from a scene you marked for deletion."""
+        ok = self._cx_side(idx, self._cx_is_vr(slug)) & ~self._rcp_marked(idx, self._cx_store() if store is None else store, slug, 0)
+        for sid in () if hidden else self.hidden_scene_ids():
             if (key := idx.sid_key.get(str(sid))) in idx._key_rows:
                 a, b = idx._key_rows[key]
                 ok[a:b] = False
@@ -237,17 +236,17 @@ class CheckupMixin:
 
     def _cx_bits(self, slug: str, store=None) -> tuple[str, np.ndarray] | None:
         """(what it was made from, for every frame: does it show the concept? packed), kept so that a
-        change to one concept doesn't score the others again. None while it can't be scored."""
+        change to one concept doesn't score the others again (see `cxrule`). None while it can't be scored."""
         idx, sig = self._hl_loaded(self._model_name()), self._hl_concept_sig(slug)
         if sig is None or idx is None:
             return None
         store = self._cx_store() if store is None else store
-        no = sorted((x.key, round(float(x.time), 2)) for x in store.for_profile(slug) if int(x.label) == 0)
-        sig = self._hl_hash(sig, self._cx_strict(slug), no)
+        sig = self._hl_hash(sig, self._cx_rule_sig(slug, store), sorted(self._cx_vr_scenes()))
         kept = self.__dict__.setdefault("_cx_bit_mem", {})
         hit = kept.get(slug)
         if hit is None or hit[0] != sig:
-            on = (self._fnd_probs(slug) > 0.5) & ~self._rcp_marked(idx, store, slug, 0)
+            on = np.zeros(idx.size, bool)
+            on[self._cx_rows(slug, idx, self._fnd_raw(slug), self._cx_usable(slug, idx, True, store), aside=self._cl_rows(idx, self._cl_aside(slug, store)))] = True
             hit = kept[slug] = (sig, np.packbits(on))
         return hit
 

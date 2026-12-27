@@ -3149,6 +3149,28 @@ def create_app(cfg=None):
     def concepts_strict(name: str, body: dict = Body(...)):
         return _rcp(service.concept_strict, name, body.get("value") or 0)
 
+    @app.post("/api/concepts/{name}/secs")
+    def concepts_secs(name: str, body: dict = Body(...)):
+        """{value: 0 | 5 | 10 | 30 | 60}: how long an action has to be on screen."""
+        try:
+            value = int(body.get("value"))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "pick one of the times")
+        return _rcp(service.concept_secs, name, value)
+
+    @app.get("/api/concepts-times")
+    def concepts_times():
+        """What to set each action's slider to, now that it has to last a while: as the background worked it out."""
+        return service.concept_times()
+
+    @app.post("/api/concepts-times")
+    def concepts_times_answer(body: dict = Body(...)):
+        """{slug, use, to}: go by what was suggested, or keep yours. {slug, undo: true}: as it was."""
+        slug = str(body.get("slug") or "")
+        if body.get("undo"):
+            return _rcp(service.concept_time_undo, slug)
+        return _rcp(service.concept_time_answer, slug, bool(body.get("use")), body.get("to"))
+
     @app.post("/api/concepts/{name}/bucket")
     def concepts_bucket(name: str, body: dict = Body(...)):
         """{bucket: looks | outfit | action | null}: what kind of thing it is."""
@@ -4926,7 +4948,7 @@ import re as _re
 # telemetry writes that still matter to the scheduler (the pause, the folder watch,
 # the seedbox jobs, stopping a job)
 _WAKES = ("/api/hold", "/api/watch", "/api/seedjob", "/api/jobs/")
-_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|recipes|concepts/[^/]+/strict$|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
+_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|recipes|concepts/[^/]+/(strict|secs)$|concepts-times$|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
                          r"seedjobs?|prefs/|labels$|memory/|criteria$|scene/[^/]+/criteria|performer/[^/]+/criteria|"
                          r"moments/(check|feedback)|pick/|search/picks$)")
 
