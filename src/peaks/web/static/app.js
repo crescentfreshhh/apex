@@ -9243,7 +9243,7 @@ function drawJobTray(running) {
   const pgWho = (running.find((j) => j.kind === "perf-grab") || {}).progress?.who || null;
   if (pollJobTray.pgWho !== undefined && pollJobTray.pgWho !== pgWho && pollJobTray.pgWho) loadNotes();   // one finished
   pollJobTray.pgWho = pgWho;
-  pollJobTray.prev = [...kinds];
+  pollJobTray.prev = [...kinds]; pollJobTray.names = running.map((j) => JOB_LABEL[j.kind] || j.kind);
   const badge = $("#nav-ct-jobs");
   if (badge) { badge.hidden = !running.length; badge.textContent = running.length || ""; }
   tray.hidden = !running.length;
@@ -11346,6 +11346,7 @@ function liveConnect() {
   liveOn("warm", (w) => drawWarm(w));
   liveOn("version", (d) => { if (live.version != null && d.v !== live.version) refreshSidebarLazy(); live.version = d.v; });
   liveOn("lines", () => actlogKick(500));
+  liveOn("load", loadGot);
 }
 // the Activity log follows the stream: refetched when something happened, at most once a second
 function actlogKick(min) {
@@ -11359,6 +11360,91 @@ function liveClose() {
   live.ok = false;
 }
 document.addEventListener("visibilitychange", () => { document.hidden ? liveClose() : liveConnect(); });
+
+// --- the load meter in the corner: how hard the server is working ---------------------------------
+const LD = { d: null, miss: 0, history: [], pop: null, from: null };
+const LD_W = { calm: "Calm", busy: "Busy", maxed: "Maxed", gone: "Not answering", none: "Measuring…" };
+const LD_ON = { cpu: "CPU", mem: "Memory", gpu: "GPU", pages: "Pages waiting" };
+const ldState = () => (LD.miss >= 3 ? "gone" : LD.d ? LD.d.level : "none");
+function loadGot(d) {
+  LD.miss = 0; if (!d || d.at === LD.d?.at) return;
+  LD.d = d; LD.history.push(d); LD.history = LD.history.filter((x) => x.at > d.at - 300);
+  loadDraw();
+}
+function loadDraw() {
+  const s = ldState(), d = LD.d, el = $("#load"), dot = $("#load-dot"); if (!el) return;
+  const on = s === "gone" || !d || !d.on ? "" : d.on === "pages" ? LD_ON.pages : `${LD_ON[d.on]} ${d.pct}%`;
+  el.className = dot.className = ""; el.classList.add("load", `ld-${s}`); dot.classList.add("load-dot", `ld-${s}`);
+  el.querySelector("i").style.width = `${s === "gone" || !d ? 0 : Math.max(3, d.pct)}%`;
+  el.querySelector(".ld-w").textContent = LD_W[s]; el.querySelector(".ld-on").textContent = on;
+  dot.hidden = s === "calm" || s === "none"; dot.setAttribute("aria-label", `Server load: ${LD_W[s]}${on ? `, ${on}` : ""}`); dot.title = `${LD_W[s]}${on ? ` · ${on}` : ""}`;
+  if (LD.pop) loadPopDraw();
+}
+setInterval(() => { if (document.hidden) { LD.miss = 0; return; } if (++LD.miss === 3) loadDraw(); }, 5000);       // 15 s of silence while you're looking
+const ldBar = (pct, r) => (pct == null ? "" : `<span class="ld-bar ld-${["calm", "busy", "maxed"][r]}"><i style="width:${Math.max(1, pct)}%"></i></span>`);
+function ldRows(d) {
+  const r = (v, a, b) => (b && v > b ? 2 : v > a ? 1 : 0), row = (n, v, note, bar = "") => `<div class="ld-r"><span>${n}</span><b>${v}</b>${bar}${note ? `<small>${note}</small>` : ""}</div>`, out = [];
+  const other = d.cpu == null ? 0 : d.cpu - d.cpu_own;
+  out.push(row("Processor", `${d.cpu ?? d.cpu_own}%`, d.cpu == null ? "What Peaks uses of the whole server" : `Peaks uses ${d.cpu_own}%${other >= 30 && other > d.cpu_own ? ". Most of it is something else on the server" : ""}`, ldBar(d.cpu ?? d.cpu_own, r(d.cpu ?? 0, 70, 92))));
+  if (d.mem_gb != null) out.push(row("Memory", d.mem_of ? `${d.mem_gb} of ${d.mem_of} GB` : `${d.mem_gb} GB`, d.mem_of ? "Of the limit Peaks keeps to. It frees some at 90%" : "", ldBar(d.mem, r(d.mem, 80, 90))));
+  if (d.gpu != null) out.push(row("Graphics card", `${d.gpu}%`, `${d.gpu_gb}${d.gpu_of ? ` of ${d.gpu_of}` : ""} GB of its memory in use`, ldBar(d.gpu, r(d.gpu, 90))));
+  if (d.disk != null) out.push(row("Waiting on disks", `${d.disk}%`, "Time the processor sat idle for a disk"));
+  const wait = d.waiting || d.late >= 1, p = d.pages, t = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`);
+  out.push(row("Pages", wait ? "Waiting" : p ? t(p.mid_ms) : "Nothing asked", d.waiting ? `${plural(d.waiting, "request")} waiting in line` : d.late >= 1 ? `Everything paused for ${d.late} s` : p ? `Typical answer in the last minute. The slowest take ${t(p.slow_ms)}` : "No page asked for anything in the last minute"));
+  return out.join("");
+}
+// one line: the processor, which every server can tell. The number under the pointer is said above it
+function ldGraph() {
+  const xs = LD.history.filter((x) => x.cpu != null); if (xs.length < 3) return '<p class="faint small">The graph fills in as it measures.</p>';
+  const end = xs.at(-1).at, X = (x) => 300 - (end - x.at), Y = (x) => 56 - x.cpu * .54; let path = "", was = null;
+  for (const x of xs) { path += `${was && x.at - was.at < 15 ? "L" : "M"}${X(x).toFixed(1)} ${Y(x).toFixed(1)}`; was = x; }
+  const top = Math.max(...xs.map((x) => x.cpu));
+  return `<div class="ld-g"><div class="row between small"><span class="dim">Processor, last 5 minutes</span><span class="ld-at dim">highest ${top}%</span></div>
+    <svg viewBox="0 0 300 58" preserveAspectRatio="none" role="img" aria-label="Processor over the last 5 minutes: now ${xs.at(-1).cpu}%, highest ${top}%"><path class="g" d="M0 2H300M0 29H300M0 56H300"/><path class="l" d="${path}"/><path class="x" d=""/></svg>
+    <div class="row between small faint"><span>5 min ago</span><span>now</span></div></div>`;
+}
+function loadPopDraw() {
+  const el = LD.pop, s = ldState(), d = LD.d, jobs = pollJobTray.names || [];
+  const say = { calm: "Plenty of room.", busy: "Working hard. Pages may be a bit slower.", maxed: d?.on === "pages" ? "Pages are waiting their turn." : "Flat out. Expect slow pages until it eases.", gone: "Peaks hasn't answered for 15 seconds or more. It may be restarting, or stuck on something heavy.", none: "The first reading takes a few seconds." }[s];
+  el.querySelector(".ld-h").innerHTML = `<b class="ld-${s}"><i></i>${LD_W[s]}</b><span>${say}</span>`;
+  el.querySelector(".ld-rows").innerHTML = d && s !== "gone" ? ldRows(d) : "";
+  if (!LD.over) el.querySelector(".ld-graph").innerHTML = d && s !== "gone" ? ldGraph() : "";
+  el.querySelector(".ld-jobs").innerHTML = `<span class="dim">Running:</span> ${jobs.length ? jobs.map(esc).join(", ") : "nothing"}`;
+  el.querySelector("[data-ld-hold]").textContent = hold.until ? "Resume jobs" : "Pause jobs for an hour";
+}
+function loadClose(back = false) {
+  if (!LD.pop) return;
+  LD.pop.remove(); LD.pop = null; LD.over = false; $("#load").setAttribute("aria-expanded", "false"); $("#load-dot").setAttribute("aria-expanded", "false");
+  if (back) LD.from?.focus();
+}
+async function loadOpen(from) {
+  if (LD.pop) return loadClose(true);
+  const el = LD.pop = document.createElement("div"); LD.from = from; from.setAttribute("aria-expanded", "true");
+  el.id = "load-pop"; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Server load"); el.tabIndex = -1;
+  el.innerHTML = `<div class="ld-h"></div><div class="ld-rows"></div><div class="ld-graph"></div><div class="ld-jobs small"></div>
+    <div class="row"><button class="btn sm" data-ld-hold></button><button class="btn sm ghost" data-ld-act>Open Activity</button><span class="grow"></span><button class="btn sm ghost" data-ld-x>Close</button></div>`;
+  document.body.append(el); loadPopDraw(); el.focus({ preventScroll: true });
+  el.addEventListener("click", async (e) => {
+    if (e.target.closest("[data-ld-x]")) return loadClose(true);
+    if (e.target.closest("[data-ld-act]")) { loadClose(); return go("activity"); }
+    const b = e.target.closest("[data-ld-hold]"); if (b) { b.disabled = true; await holdFlip(); b.disabled = false; if (LD.pop === el) loadPopDraw(); }
+  });
+  el.addEventListener("pointermove", (e) => {
+    const svg = e.target.closest("svg"); if (!svg) { if (LD.over) { LD.over = false; loadPopDraw(); } return; }
+    const r = svg.getBoundingClientRect(), xs = LD.history.filter((x) => x.cpu != null), end = LD.over || (LD.over = xs.at(-1).at), at = end - 300 * (1 - (e.clientX - r.left) / r.width);
+    const x = xs.reduce((a, b) => (Math.abs(b.at - at) < Math.abs(a.at - at) ? b : a)), px = 300 - (end - x.at);
+    svg.querySelector(".x").setAttribute("d", `M${px} 0V58`);
+    el.querySelector(".ld-at").textContent = `${x.cpu}% at ${new Date(x.at * 1000).toLocaleTimeString()}`;
+  });
+  el.addEventListener("pointerleave", () => { if (LD.over) { LD.over = false; loadPopDraw(); } });
+  try {
+    const d = await api("/api/perf/load"), has = new Set(LD.history.map((x) => x.at));
+    LD.history = [...d.history.filter((x) => !has.has(x.at)), ...LD.history].sort((a, b) => a.at - b.at);
+    if (LD.pop === el) loadPopDraw();
+  } catch { /* the live readings go on */ }
+}
+document.addEventListener("click", (e) => { const b = e.target.closest("[data-load]"); if (b) loadOpen(b); else if (LD.pop && !e.target.closest("#load-pop") && e.target.isConnected) loadClose(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && LD.pop) { e.stopPropagation(); loadClose(true); } }, true);
 liveConnect();
 
 // --- idle warm-up: what you'll open next, fetched while you're away ------------------------------
@@ -11870,8 +11956,8 @@ async function holdLoad() {
   } catch { return; }
   holdDraw();
 }
-$("#btn-hold")?.addEventListener("click", async (e) => {
-  const b = e.currentTarget; b.disabled = true;
+async function holdFlip() {                               // the top bar's button, and the load panel's
+  const b = $("#btn-hold"); b.disabled = true;
   try {
     if (hold.until) {
       const r = await api("/api/hold", { method: "DELETE" });
@@ -11886,6 +11972,7 @@ $("#btn-hold")?.addEventListener("click", async (e) => {
   b.disabled = false;
   holdDraw();
   if (typeof pollJobTray === "function") pollJobTray();
-});
+}
+$("#btn-hold")?.addEventListener("click", holdFlip);
 holdLoad();
 setInterval(() => { if (!document.hidden && !live.ok) holdLoad(); }, 30000);

@@ -30,6 +30,7 @@
       <button class="area" data-area="system" title="System — Activity, Range, Seedbox, Settings"><span class="ic">⚙</span><span class="lb">System</span><span class="ab" hidden></span></button>
     </nav>
     <div class="spacer"></div>
+    <button class="load" id="load" data-load aria-haspopup="dialog" aria-expanded="false" title="How hard the server is working"><span class="ld-bar"><i></i></span><b class="ld-w">Measuring…</b><span class="ld-on"></span></button>
     <div class="conn" title="Stash connection"><span class="dot" id="conn-dot"></span><span id="conn">connecting…</span></div>
   </aside>
 
@@ -64,6 +65,7 @@
       <div id="job-tray" class="tray" hidden title="Background jobs — click for Activity"></div>
       <button id="btn-hold" class="btn ghost" title="Pause all automatic jobs for an hour. Anything you start yourself still runs. Click again to carry on">⏸ Pause jobs</button>
       <button id="btn-top-ingest" class="btn ghost" title="Scan → identify → auto tag in Stash, then embed + duplicate-check the new scenes">⤓ Ingest</button>
+      <button class="load-dot" id="load-dot" data-load aria-haspopup="dialog" hidden><i></i></button>
       <button id="btn-logout" class="btn ghost" title="Lock (sign out)" hidden>🔒</button>
     </div>
     <div id="side-smart" class="side-smart subbar" hidden>

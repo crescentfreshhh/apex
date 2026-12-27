@@ -159,7 +159,7 @@ def floor_state(service, jobs) -> dict:
 
 
 def gpu_load(now: float | None = None) -> dict | None:
-    """{util %, mem_mb} from nvidia-smi (cached 5 s), or None without a GPU."""
+    """{util %, mem_mb, total_mb} from nvidia-smi (cached 5 s), or None without a GPU."""
     now = time.time() if now is None else now
     if now - _GPU["at"] < 5:
         return _GPU["value"]
@@ -169,10 +169,10 @@ def gpu_load(now: float | None = None) -> dict | None:
         _GPU["value"] = None
         return None
     try:
-        out = subprocess.run([exe, "--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader,nounits"],
+        out = subprocess.run([exe, "--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
                              capture_output=True, text=True, timeout=3).stdout.strip().splitlines()[0]
-        util, mem = (float(x) for x in out.split(","))
-        _GPU["value"] = {"util": round(util), "mem_mb": round(mem)}
+        util, mem, *total = (float(x) for x in out.split(","))
+        _GPU["value"] = {"util": round(util), "mem_mb": round(mem), **({"total_mb": round(total[0])} if total else {})}
     except Exception:  # noqa: BLE001 — a GPU that can't answer just isn't shown
         _GPU["value"] = None
     return _GPU["value"]

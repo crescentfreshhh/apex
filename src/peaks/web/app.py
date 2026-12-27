@@ -11,8 +11,10 @@ from __future__ import annotations
 import logging
 import sys
 import threading
+import time
 from pathlib import Path
 
+from . import loadmeter
 from .jobs import JobManager
 
 try:                                   # routes taking the raw request resolve this name
@@ -548,9 +550,16 @@ def create_app(cfg=None):
         async def _beat():                    # the freeze watchdog's heartbeat from the event loop
             while True:
                 forensics.loop_beat()
+                t = time.monotonic()
                 await asyncio.sleep(1.0)
+                loadmeter.METER.late(time.monotonic() - t - 1.0)
         app.state._loop_beat = asyncio.get_running_loop().create_task(_beat())
         forensics.start_hang_watch()
+
+    @app.get("/api/perf/load")
+    async def perf_load():
+        """The load meter's last 5 minutes; the live stream brings each new reading."""
+        return {"now": _load_now(), "history": list(loadmeter.METER.history)}
 
     @app.get("/api/perf/hangs")
     def perf_hangs():
@@ -1093,12 +1102,15 @@ def create_app(cfg=None):
                 yield _sse(ch, data)
             if once:
                 return
-            quiet = 0.0
+            quiet, load = 0.0, None
             while True:
                 await asyncio.sleep(LiveFeed.TICK)
                 if await request.is_disconnected():
                     return
                 out = await tick()
+                now = _load_now()                       # here, not in tick: it must answer when every worker is taken
+                if now is not None and now is not load:
+                    load = out["load"] = now
                 for ch, data in out.items():
                     yield _sse(ch, data)
                 quiet = 0.0 if out else quiet + LiveFeed.TICK
@@ -4095,6 +4107,17 @@ def _sse(event: str, data) -> str:
     return f"event: {event}\ndata: {_json.dumps(data, separators=(',', ':'), default=str)}\n\n"
 
 
+def _load_now() -> dict | None:
+    """The load meter's reading, with how many page requests are waiting for a worker. On the event loop."""
+    import anyio
+
+    try:
+        waiting = anyio.to_thread.current_default_thread_limiter().statistics().tasks_waiting
+    except Exception:  # noqa: BLE001
+        waiting = 0
+    return loadmeter.METER.read(waiting)
+
+
 class LiveFeed:
     """What /api/events pushes, read from memory only (no disk, no Stash):
     `tick()` returns the channels that changed since the last tick.
@@ -4102,6 +4125,7 @@ class LiveFeed:
     jobs     the running jobs (as /api/jobs/running), at most once a second
     hold     {held, until} — the client counts the seconds down itself
     warm     the "Loading your library" banner state, at most every 2 s while loading
+    load     how hard the server is working (loadmeter; added by the stream itself), every 3 s
     version  the server's data version: the library changed (refresh the counts)
     lines    new job log lines [{t, kind, job, msg}]"""
 

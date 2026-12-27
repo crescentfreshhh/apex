@@ -483,7 +483,7 @@ def test_the_floor_day_and_readouts_are_counts_only(env):
     for name in ("a.mp4", "Show A", "v.mp4", "Secret"):
         assert name not in blob
     g = gpu_load()
-    assert g is None or set(g) == {"util", "mem_mb"}
+    assert g is None or {"util", "mem_mb"} <= set(g) <= {"util", "mem_mb", "total_mb"}
     # the pull bay draws one belt per concurrent download
     assert st["stations"]["pull"]["parallel"] == svc.seedjob_settings()["parallel"]
     svc.save_seedjob_settings({"parallel": 6})
