@@ -1014,17 +1014,19 @@ def test_a_grade_follows_the_renamers_move_without_a_sync(svc, monkeypatch):
 def test_bulk_grades_are_followed_in_batched_reads(svc, monkeypatch):
     _no_worker(svc, monkeypatch)
     st = svc.client()
-    calls = []
+    import threading
+
+    calls, me = [], threading.get_ident()
     real = st.scene_details
-    monkeypatch.setattr(st, "scene_details", lambda ids: (calls.append(set(map(str, ids))), real(ids))[1])
+    monkeypatch.setattr(st, "scene_details", lambda ids: (threading.get_ident() == me and calls.append(set(map(str, ids))), real(ids))[1])
     graded = {str(i) for i in range(30, 50)}
     svc.grade_bulk(None, sorted(graded), "merveilleuse")
     for i in range(30, 50):
         st.s[str(i)]["path"] = f"/data/Merveilleuse/{i}.mp4"
     calls.clear()
     assert svc._path_watch_tick(now=__import__("time").monotonic() + 1000) == 20
-    # (background readers — a catalogue refresh, a retrain — may also call Stash:
-    # count only reads of the watched scenes)
+    # (background readers — a catalogue refresh, a retrain — may also call Stash, for these
+    # scenes too: count only this thread's reads of them)
     watched_reads = [c for c in calls if c & graded]
     assert watched_reads == [graded]                            # one read for all twenty
 
