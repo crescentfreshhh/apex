@@ -737,7 +737,15 @@ def test_index_rebuilds_as_cache_grows(tmp_path):
     cache.save("B", "dinov2", np.array([0.0], dtype="float32"),
                np.array([[0, 1, 0, 0]], dtype="float32"), meta={"scene_id": "2"})
     assert svc.index("dinov2").size == 1
-    assert svc.index("dinov2", refresh=True).size == 2
+    # — in the background: the page asking goes on with the loaded one
+    svc._model_name = lambda *a: "dinov2"
+    svc._index_grown = float("-inf")
+    assert svc.index("dinov2", refresh=True).size == 1
+    import time
+    end = time.monotonic() + 10
+    while svc.index("dinov2").size != 2 and time.monotonic() < end:
+        time.sleep(0.01)
+    assert svc.index("dinov2").size == 2
 
 
 def test_autotrain_due_needs_threshold_and_both_classes(tmp_path):
