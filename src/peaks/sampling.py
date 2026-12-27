@@ -159,8 +159,9 @@ def _decoders_alive() -> int:
     return len(alive)
 
 
-def decoder_wait(max_wait: float = 1800.0) -> None:
-    """Before starting a decoder: while you're watching, wait for the running one."""
+def decoder_wait(max_wait: float = 1800.0, give_up=None) -> None:
+    """Before starting a decoder: while you're watching, wait for the running one.
+    `give_up()`: it isn't wanted any more, so don't."""
     import time
 
     if not _watching():
@@ -168,6 +169,8 @@ def decoder_wait(max_wait: float = 1800.0) -> None:
     t0 = time.time()
     with _DEC["cv"]:
         while _watching() and time.time() - t0 < max_wait:
+            if give_up is not None and give_up():
+                return
             _DEC["pending"] = [t for t in _DEC["pending"] if time.time() - t < 15]
             if not _decoders_alive() and not _DEC["pending"]:
                 break
@@ -246,6 +249,13 @@ def run_low(cmd: list, timeout: float | None = None, text: bool = False) -> subp
 
 class SamplerError(RuntimeError):
     pass
+
+
+class SamplerAborted(SamplerError):
+    """Nobody wants this scene's frames any more (stopped, rejected, deleted): not a failure."""
+
+
+ABORT_POLL = 0.25          # seconds between looks at whether a running decode is still wanted
 
 
 def decode_threads_for(workers: int) -> int:
@@ -717,7 +727,20 @@ class FrameSampler:
         fb.decode_threads = self.decode_threads
         fb.vr_test = self.vr_test
         fb.vr_interval = self.vr_interval
+        fb.should_abort = self.should_abort
         return fb
+
+    # `should_abort(path)`: asked while a scene decodes; True ends it at once (SamplerAborted)
+    should_abort = None
+
+    def _check_wanted(self, path: str) -> None:
+        if self.should_abort is not None and self.should_abort(path):
+            raise SamplerAborted(f"not wanted any more: {path}")
+
+    def _wait_turn(self, path: str) -> None:
+        """This decoder's turn (see `decoder_wait`), unless it isn't wanted by then."""
+        decoder_wait(give_up=(lambda: self.should_abort(path)) if self.should_abort is not None else None)
+        self._check_wanted(path)
 
     def _iter_frames_sparse(self, path: str, *, resize_short: int, crop: int):
         """Seek-based sampling, run in a CHILD PROCESS with a hard kill-timeout.
@@ -730,6 +753,7 @@ class FrameSampler:
         import multiprocessing as mp
         import os
         import tempfile
+        import time
 
         import numpy as np  # lazy
 
@@ -752,10 +776,22 @@ class FrameSampler:
                   int(getattr(self, "decode_threads", 0) or 0), self._is_vr(path)),
         )
         try:
-            decoder_wait()
+            self._wait_turn(path)
             proc.start()
             lower_priority(proc.pid)        # like every decoder a job starts: you come first
-            proc.join(self.scene_timeout if self.scene_timeout else None)
+            if self.should_abort is None:
+                proc.join(self.scene_timeout if self.scene_timeout else None)
+            else:
+                end = time.monotonic() + self.scene_timeout if self.scene_timeout else None
+                while proc.is_alive() and (end is None or time.monotonic() < end):
+                    proc.join(ABORT_POLL)
+                    if proc.is_alive():
+                        try:
+                            self._check_wanted(path)
+                        except SamplerAborted:
+                            proc.kill()                      # (it only reads, and its output is thrown away)
+                            proc.join()
+                            raise
             if proc.is_alive():
                 proc.terminate()
                 proc.join(5)
@@ -818,7 +854,7 @@ class FrameSampler:
             "-",
         ]
         try:
-            decoder_wait()
+            self._wait_turn(path)
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             lower_priority(proc.pid)
         except FileNotFoundError as exc:
@@ -849,13 +885,20 @@ class FrameSampler:
         i = 0
         try:
             while True:
-                try:
-                    chunk = frames.get(timeout=stall)
-                except Empty:
-                    raise SamplerError(
-                        f"no frame for {stall:.0f}s on {path} "
-                        "(stalled/pathological decode?) — killed"
-                    )
+                waited = 0.0
+                while True:
+                    self._check_wanted(path)
+                    step = stall if self.should_abort is None else min(ABORT_POLL, stall or ABORT_POLL)
+                    try:
+                        chunk = frames.get(timeout=step)
+                        break
+                    except Empty:
+                        waited += step
+                        if stall and waited >= stall:
+                            raise SamplerError(
+                                f"no frame for {stall:.0f}s on {path} "
+                                "(stalled/pathological decode?) — killed"
+                            )
                 if chunk is None:
                     break
                 arr = np.frombuffer(chunk, dtype=np.uint8).reshape(crop, crop, 3)

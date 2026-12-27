@@ -355,7 +355,7 @@ class WatchMixin:
         """The CLIP scan for the scenes on the list. Each gets one try: what fails is in the
         failure log like any other. Stopped: the ones not done yet stay on the list."""
         ids = self.clip_followup()
-        gone = self.settled_rejects(ids)
+        gone = {i for i in ids if self._skip_new(i) in ("skip", "gone")}
         self.drop_clip_followup(gone)
         ids = [i for i in ids if i not in gone]
         if not ids:
@@ -363,7 +363,7 @@ class WatchMixin:
         if job is not None:
             job.log(f"CLIP scan for {len(ids)} new scene{'s' if len(ids) != 1 else ''}")
         try:
-            out = self.run_embed(job, model="clip", scene_ids=set(ids), should_skip=self._skip_rejected)
+            out = self.run_embed(job, model="clip", scene_ids=set(ids), should_skip=self._skip_new)
         except Exception:
             self._clip_retry = time.time() + self.CLIP_AGAIN
             raise
@@ -374,7 +374,7 @@ class WatchMixin:
     def embed_new_scenes(self, job, ids) -> dict:
         """Embed just these scenes with the main model (CLIP has its own turn:
         `run_clip_followup`). Returns run stats plus a one-line summary."""
-        st = self.run_embed(job, scene_ids={str(i) for i in ids}, should_skip=self._skip_rejected)
+        st = self.run_embed(job, scene_ids={str(i) for i in ids}, should_skip=self._skip_new)
         st["summary"] = f"{st.get('embedded', 0)} embedded, {st.get('failed', 0)} failed" + (
             f", {st['skipped_rejected']} rejects skipped" if st.get("skipped_rejected") else "")
         return st

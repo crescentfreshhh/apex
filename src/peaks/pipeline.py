@@ -23,7 +23,7 @@ import numpy as np
 from .cache import EmbeddingCache, path_key
 from .embedding import Embedder
 from .models import Scene
-from .sampling import FrameSampler
+from .sampling import FrameSampler, SamplerAborted
 from .scoring import Segment, extract_segments, normalize_scores, smooth
 
 Logger = Callable[[str], None]
@@ -67,6 +67,23 @@ def resolve_references_dir(base: str | Path, tag: str) -> Path:
     return sub if sub.is_dir() else Path(base)
 
 
+_DROP = {"skip": "rejected", "gone": "deleted"}      # what `should_skip` can say of a scene that's to be dropped
+
+
+def _abort_when(sampler, should_stop, should_skip, decoding: dict) -> None:
+    """Have the sampler end a decode as soon as you stop the job, or reject or delete the scene:
+    one can take minutes. `decoding`: {path: scene}, filled in as each starts."""
+    if not hasattr(sampler, "should_abort"):             # a stand-in
+        return
+
+    def gone(path) -> bool:
+        if should_stop and should_stop():
+            return True
+        scene = decoding.get(path)
+        return scene is not None and should_skip is not None and should_skip(scene) in _DROP
+    sampler.should_abort = gone if should_stop or should_skip else None
+
+
 def _skipping(scenes: Iterable[Scene], should_skip, log: Logger, counts: dict, sleep=None):
     """The scenes in order, minus the ones `should_skip(scene)` calls "skip"
     (rejected while the ingest ran). "wait" (rejected seconds ago — still
@@ -80,14 +97,14 @@ def _skipping(scenes: Iterable[Scene], should_skip, log: Logger, counts: dict, s
         return
     later: deque = deque()
 
-    def _drop(sc):
+    def _drop(sc, v):
         counts["skipped_rejected"] = counts.get("skipped_rejected", 0) + 1
-        log(f"  - scene {sc.id} skipped: rejected")
+        log(f"  - scene {sc.id} skipped: {_DROP[v]}")
 
     for sc in scenes:
         v = should_skip(sc)
-        if v == "skip":
-            _drop(sc)
+        if v in _DROP:
+            _drop(sc, v)
         elif v == "wait":
             later.append(sc)
         else:
@@ -96,8 +113,8 @@ def _skipping(scenes: Iterable[Scene], should_skip, log: Logger, counts: dict, s
     while later:
         sc = later.popleft()
         v = should_skip(sc)
-        if v == "skip":
-            _drop(sc)
+        if v in _DROP:
+            _drop(sc, v)
         elif v == "wait" and asked < 20:          # the undo window is a few seconds
             later.append(sc)
             asked += 1
@@ -182,12 +199,14 @@ def embed_library(
         sampler.decode_threads = decode_threads_for(workers)
     skips: dict = {}
     scenes = _skipping(scenes, should_skip, log, skips)
+    decoding: dict = {}
+    _abort_when(sampler, should_stop, should_skip, decoding)
     if workers > 1 and use_raw:
         out = _embed_library_parallel(
             scenes, sampler, embedder, cache,
             signature=signature, batch_size=batch_size, total=total,
             workers=workers, log=log, failure_log=failure_log,
-            should_stop=should_stop, should_skip=should_skip, skips=skips, on_scene=on_scene,
+            should_stop=should_stop, should_skip=should_skip, skips=skips, on_scene=on_scene, decoding=decoding,
         )
         out["skipped_rejected"] = skips.get("skipped_rejected", 0)
         return out
@@ -210,6 +229,7 @@ def embed_library(
             stats["failed"] += 1
             continue
         started = _time.monotonic()
+        decoding[scene.path] = scene
         _note(on_scene, "start", scene)
         try:
             times: list[float] = []
@@ -280,11 +300,19 @@ def embed_library(
                 f"  + {progress}scene {scene.id}: {len(times)} frames "
                 f"in {dt:.1f}s{eta}"
             )
+        except SamplerAborted:
+            if should_stop and should_stop():
+                log(f"  ⏹ stop requested — scene {scene.id} left for next time")
+                break
+            v = should_skip(scene) if should_skip else None
+            skips["skipped_rejected"] = skips.get("skipped_rejected", 0) + 1
+            log(f"  - scene {scene.id} skipped: {_DROP.get(v, 'rejected')}")
         except Exception as exc:  # keep the batch going; log the casualty
             log(f"  ! scene {scene.id} failed: {exc}")
             stats["failed"] += 1
             _record_failure(scene, key, exc)
         finally:
+            decoding.pop(scene.path, None)
             _note(on_scene, "end", scene)
     if stats["embedded"]:
         stats["seconds_per_scene"] = round(embed_seconds / stats["embedded"], 2)
@@ -318,6 +346,7 @@ def _embed_library_parallel(
     should_skip: Callable[[Scene], str | None] | None = None,
     skips: dict | None = None,
     on_scene: Callable[[str, Scene], None] | None = None,
+    decoding: dict | None = None,
 ) -> dict:
     """Raw-path embed with `workers` scenes decoding concurrently.
 
@@ -338,10 +367,16 @@ def _embed_library_parallel(
         return bool(should_stop and should_stop())
 
     def _decode(scene: Scene):
+        if decoding is not None:
+            decoding[scene.path] = scene
         _note(on_scene, "start", scene)
         try:
             return _decode_frames(scene)
+        except SamplerAborted:
+            return None                                   # stopped, or not wanted: `_finish` says which
         finally:
+            if decoding is not None:
+                decoding.pop(scene.path, None)
             _note(on_scene, "end", scene)
 
     def _decode_frames(scene: Scene):
@@ -369,11 +404,12 @@ def _embed_library_parallel(
 
     def _rejected(scene: Scene) -> bool:
         """You rejected it while it was being decoded (asked before the wait for that, and after)."""
-        if should_skip is None or should_skip(scene) != "skip":
+        v = should_skip(scene) if should_skip is not None else None
+        if v not in _DROP:
             return False
         if skips is not None:
             skips["skipped_rejected"] = skips.get("skipped_rejected", 0) + 1
-        log(f"  - scene {scene.id} skipped: rejected")
+        log(f"  - scene {scene.id} skipped: {_DROP[v]}")
         return True
 
     def _finish(entry) -> None:
@@ -388,7 +424,7 @@ def _embed_library_parallel(
             return
         try:
             got = future.result()
-            if got is None or _stopping() or _rejected(scene):
+            if _stopping() or _rejected(scene) or got is None:
                 return
             times, frames = got
             chunks = []

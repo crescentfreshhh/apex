@@ -878,8 +878,13 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 f"· workers={n_workers} · batch={n_batch}"
             )
 
+        if should_skip is None:
+            should_skip = self._skip_rejected
+
         def _log(msg):
             log(msg)
+            if job and msg.startswith("  - scene "):         # dropped: there's one less to do
+                job.progress["total"] = max(job.progress.get("done", 0), job.progress["total"] - 1)
             if job:
                 job.progress["done"] = (
                     job.progress.get("done", 0) + (1 if msg.lstrip().startswith("+") else 0)
@@ -2025,6 +2030,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                             [scene], sampler, embedder, cache,
                             batch_size=self.cfg.embedding.batch_size,
                             total=1, log=lines.append,
+                            should_stop=(lambda: job.cancelled) if job else None,
                         )
                     except Exception as exc:  # noqa: BLE001
                         st = {"embedded": 0}
@@ -2034,8 +2040,13 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                         log(f"  ✓ scene {scene.id}: fixed via "
                             f"{mode}/hwaccel={hw or 'off'}/{pipe}")
                         break
+                    if job and job.cancelled:                # it didn't fail: you stopped it
+                        break
                     last = next((ln for ln in lines if "fail" in ln.lower()), "")
                     log(f"    · {mode}/{hw or 'off'}/{pipe} didn't work")
+                if not ok and job and job.cancelled:
+                    log(f"  ⏹ stop requested — scene {scene.id} left for next time")
+                    break
                 if ok:
                     flog.resolve(key)
                     result["fixed"] += 1
@@ -6507,7 +6518,21 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         return "skip" if ((now if now is not None else time.time()) - t) >= self.REJECT_SETTLE else "wait"
 
     def _skip_rejected(self, scene) -> str | None:
-        return self.reject_settled(str(getattr(scene, "id", scene)))
+        """Is there still a point in embedding it? Asked before, and all the while it's read."""
+        import os
+
+        sid, path = str(getattr(scene, "id", scene)), getattr(scene, "path", None)
+        if sid in self.__dict__.get("_peaks_deleted", ()):
+            return "gone"
+        if (v := self.reject_settled(sid)) is not None:
+            return v
+        if path and not os.path.exists(path) and os.path.isdir(os.path.dirname(path)):
+            return "gone"                      # deleted elsewhere (its folder's there, so it isn't a missing disk)
+        return None
+
+    def _skip_new(self, scene) -> str | None:
+        """…for scenes that just came in: those rejected before Peaks was restarted count too."""
+        return self._skip_rejected(scene) or ("skip" if str(getattr(scene, "id", scene)) in self.hidden_scene_ids() else None)
 
     def settled_rejects(self, ids) -> set[str]:
         return {str(i) for i in ids if self.reject_settled(str(i)) == "skip"}
