@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -32,6 +33,7 @@ from .cxrule import VERSION as RULE
 EYE = "v3"                 # the model that looks: it did better than the library's own
 GROWN = 0.2                # marks changed by this share: ask again whether it helps
 QUIET = 300.0              # seconds after your last answer, so it doesn't learn after every one
+CHECK = 60.0               # after new scenes: how long the look at what they changed gets, before it's asked again
 PER = 3                    # moments a scene, as they're listed
 
 
@@ -168,20 +170,32 @@ class CloserMixin:
         return None if grown(was, [min(x, eyetest.MOST) for x in n]) else {"helps": False, "marks": list(n)}
 
     def _cl_sig(self, slug: str, marks) -> str:
-        """What a verdict was made from: the marks, how strict it is, and the library."""
-        return self._hl_hash(self._cl_msig(marks), self._cx_strict(slug), RULE, self._cx_secs(slug), self._hl_index_sig(self._model_name()))
+        """What a verdict was made from, but for the library (`_cl_lib`): the marks and how strict it is."""
+        return self._hl_hash(self._cl_msig(marks), self._cx_strict(slug), RULE, self._cx_secs(slug))
+
+    def _cl_lib(self) -> str | None:
+        """…and which frames there were to find."""
+        return self._hl_frames_sig(self._model_name())
 
     def _cl_msig(self, marks) -> str:
         return self._hl_hash(sorted((*_at(m.key, m.time), int(m.label)) for m in marks))
 
     def _cl_todo(self) -> list[tuple[str, str]]:
         """[(concept, "ask" whether it helps | "again": it does, but there's something new)], in order."""
-        self.closer_after = 0.0
+        todo, _, self.closer_after = self._cl_ahead()
+        return todo
+
+    def _cl_ahead(self) -> tuple[list, list, float]:
+        """(what there is to do; the concepts `closer_check` has to go through first: only the library
+        changed, so there's nothing to do unless that's among their best finds; when to look again at
+        one you were teaching just now, 0: none)."""
+        unchecked, after = [], 0.0
         if self._hl_loaded(self._model_name()) is None:
-            return []
+            return [], [], after
         store, recs, reg, now, out = self._cx_store(), self._cl_recs(), self._cx_reg(), time.time(), []
         gain = {c["slug"]: c["right"].get(EYE, 0) - c["today"] for c in (self._sl_state().get("result") or {}).get("concepts") or []
                 if (c.get("used") or {}).get(EYE)}
+        lib = self._cl_lib()
         for slug in reg:
             marks = [] if self._cx_is_vr(slug) else store.for_profile(slug)      # VR frames aren't what it was tested on
             n = [sum(int(m.label) == x for m in marks) for x in (1, 0)]
@@ -189,20 +203,67 @@ class CloserMixin:
             if min(n) < sl.LEAST or rec.get("off") or self._cx_probe(slug) is None:
                 continue
             ask = "helps" not in rec or grown(rec["marks"], n)
-            if not ask and not (rec["helps"] and rec.get("sig") != self._cl_sig(slug, marks)):
-                continue
+            if not ask:
+                if not rec["helps"]:
+                    continue
+                # (a verdict from before the library was kept apart: the check says whether it still stands)
+                same = rec.get("sig") == self._cl_sig(slug, marks) or ("lib" not in rec and rec.get("msig") == self._cl_msig(marks))
+                if same and rec.get("lib") == lib:
+                    continue
+                if same and rec.get("new") != lib:
+                    unchecked.append(slug)
+                    continue
             quiet = max(float(m.ts or 0) for m in marks) + QUIET
             if now < quiet:
-                self.closer_after = min(self.closer_after or quiet, quiet)
+                after = min(after or quiet, quiet)
                 continue
             if ask:
                 out.append((0 if rec.get("helps") else 1, -gain.get(slug, 0.0), slug, "ask"))
             else:
                 out.append((0, -gain.get(slug, 0.0), slug, "again"))
-        return [(slug, what) for *_, slug, what in sorted(out)]
+        return [(slug, what) for *_, slug, what in sorted(out)], unchecked, after
 
     def closer_due(self) -> bool:
-        return bool(self._cl_todo())
+        """Is there anything for the job? When new scenes have to be checked first, that starts by
+        itself, and the scheduler asks again a little later (`closer_after`)."""
+        todo, unchecked, self.closer_after = self._cl_ahead()
+        if todo:
+            return True
+        if unchecked:
+            self.closer_after = min(self.closer_after or float("inf"), time.time() + CHECK)
+            lk = self.__dict__.setdefault("_cl_check_lk", threading.Lock())
+            if not lk.locked():
+                threading.Thread(target=self.closer_check, daemon=True, name="peaks-closer-check").start()
+        return False
+
+    def closer_check(self) -> int:
+        """Only the library changed: are a concept's best finds still the ones that were looked at?
+        Then its verdict stands; else it's for the job (→ how many are). No model, no video."""
+        lk = self.__dict__.setdefault("_cl_check_lk", threading.Lock())
+        if not lk.acquire(blocking=False):
+            return 0
+        try:
+            new = 0
+            for slug in self._cl_ahead()[1]:
+                lib, marks, rec = self._cl_lib(), self._cx_store().for_profile(slug), self._cl_recs().get(slug) or {}
+                if lib is None or rec.get("msig") != self._cl_msig(marks):
+                    continue
+                sig = self._cl_sig(slug, marks)
+                try:
+                    stands = self._cl_scored(slug) and rec.get("finds") == self._cl_fsig(self._cl_finds(slug))
+                except Exception:  # noqa: BLE001 — can't tell: the job finds out
+                    stands = False
+                self._cl_set(slug, **({"sig": sig, "lib": lib} if stands else {"new": lib}))
+                new += not stands
+            return new
+        finally:
+            lk.release()
+
+    def _cl_scored(self, slug: str) -> bool:
+        """Can its finds be told by everything it learned from, without loading anything?"""
+        idx = self._hl_loaded(self._model_name())
+        return self._cx_more(slug) is None or self._cx_clip(load=False) is not None or (
+            idx is not None and self._cx_kept_probs(slug, idx) is not None)
 
     # --- the job ---------------------------------------------------------------------------------
 
@@ -266,16 +327,16 @@ class CloserMixin:
         idx = self._hl_loaded(self._model_name())
         marks = self._cx_store().for_profile(slug)
         n = [sum(int(m.label) == x for m in marks) for x in (1, 0)]
-        sig, msig, was = self._cl_sig(slug, marks), self._cl_msig(marks), self._cl_recs().get(slug) or {}
+        sig, lib, msig, was = self._cl_sig(slug, marks), self._cl_lib(), self._cl_msig(marks), self._cl_recs().get(slug) or {}
         if what == "again" and was.get("msig") == msig and was.get("finds") == self._cl_fsig(finds := self._cl_finds(slug)):
-            self._cl_set(slug, sig=sig)                # new scenes, but none among its best
-            return {**was, "sig": sig}
+            self._cl_set(slug, sig=sig, lib=lib)       # new scenes, but none among its best
+            return {**was, "sig": sig, "lib": lib}
         here = lambda: (r := self._cx_reg().get(slug)) is not None and not (self._cl_recs().get(slug) or {}).get("off")  # noqa: E731
         look = lambda frames, doing: self._cl_look(slug, frames, paths, wait, stage, lambda: stopped() or not here(), log, f"{name}: {doing}", idx)  # noqa: E731
 
         def no(why=None):
             shutil.rmtree(self._cl_dir() / "maps" / slug, ignore_errors=True)
-            rec = {"helps": False, "marks": n, "sig": sig, "msig": msig, "aside": [], "checked": 0, "why": why, "at": time.time()}
+            rec = {"helps": False, "marks": n, "sig": sig, "lib": lib, "msig": msig, "aside": [], "checked": 0, "why": why, "at": time.time()}
             self._cl_set(slug, **rec)
             return rec
         its = [(*_at(m.key, m.time), str(m.scene_id or (idx.key_meta.get(m.key) or {}).get("scene_id")), int(m.label)) for m in self._cl_marks(marks) if m.key in idx._key_rows]
@@ -304,7 +365,7 @@ class CloserMixin:
         if not look([(*_at(h.key, h.time), str(h.scene_id)) for h in finds], "looking at its best finds"):
             return None
         aside, seen = self._cl_sort(slug, finds, study, clip, got, idx)
-        rec = {"helps": True, "marks": n, "sig": sig, "msig": msig, "finds": self._cl_fsig(finds), "aside": aside, "checked": seen, "why": None, "at": time.time()}
+        rec = {"helps": True, "marks": n, "sig": sig, "lib": lib, "msig": msig, "finds": self._cl_fsig(finds), "aside": aside, "checked": seen, "why": None, "at": time.time()}
         if not here():
             return None
         self._cl_set(slug, **rec)
@@ -317,7 +378,7 @@ class CloserMixin:
     def _cl_finds(self, slug: str) -> list:
         """What's listed first: every scene's best before anyone's second."""
         clip = self._cx_clip_name()
-        if self._cx_more(slug) is not None and self._cx_clip(load=False) is None:
+        if not self._cl_scored(slug):
             self._cx_load_clip(clip)                   # it goes by both models, as on its page
         return self.concept_found(slug, top_k=sl.FINDS, per_scene=PER, closer="no")[0]
 

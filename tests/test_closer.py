@@ -3,6 +3,7 @@ other one stays as it is, and what you answered always wins."""
 
 import os
 import sys
+import threading
 import time
 
 import numpy as np
@@ -203,11 +204,48 @@ def test_new_scenes_that_change_nothing_cost_nothing(two, monkeypatch):
     s = two
     s.run_closer(Job())
     n = s._cl_aside(s.d0)
-    s._cl_edit(lambda d: d["concepts"][s.d0].update(sig="as it was before new scenes"))
+    job = s.run_closer
     monkeypatch.setattr(C.sl, "Study", None)
+    for was in ({"lib": "as it was before new scenes"}, {"lib": None, "sig": "from before the two were apart"}):
+        s._cl_edit(lambda d: d["concepts"][s.d0].update(was))
+        if was["lib"] is None:
+            s._cl_edit(lambda d: d["concepts"][s.d0].pop("lib"))
+        s.looked.clear()
+        assert not s.closer_due() and s.closer_after > time.time()          # it checks first, and asks again
+        for t in threading.enumerate():
+            if t.name == "peaks-closer-check":
+                t.join()
+        assert not s.closer_due() and not s.closer_after and not s._cl_ahead()[1]      # nothing for the job
+        assert s._cl_aside(s.d0) == n and not s.looked
+    s._cl_edit(lambda d: d["concepts"][s.d0].update(lib="", new=s._cl_lib()))         # …and the job, asked anyway, does nothing either
+    assert s.closer_due() and job(Job())["helps"] == 1 and s._cl_aside(s.d0) == n and not s.looked and not s.closer_due()
+
+
+@flat
+def test_a_new_scene_among_the_best_reads_only_its_own_frames(two, monkeypatch):
+    s = two
+    s.run_closer(Job())
+    had, idx = kept(s), s.index()
+    k = s._cl_finds(s.d0)[0].key
+    whole = s._cl_finds
+    # as if the best scene had only just come
+    s._cl_edit(lambda d: d["concepts"][s.d0].update(lib="before", finds=s._cl_fsig([h for h in whole(s.d0) if h.key != k])))
+    mine = {f.name for f in (s._cl_dir() / "maps" / s.d0).glob("*.npy") if f.name in {s._cl_file(s.d0, k, float(t)).name for t in idx.times[slice(*idx._key_rows[k])]}}
+    for f in mine:
+        (s._cl_dir() / "maps" / s.d0 / f).unlink()
     s.looked.clear()
-    assert s.closer_due() and s.run_closer(Job())["helps"] == 1
-    assert s._cl_aside(s.d0) == n and not s.looked and not s.closer_due()
+    assert s._cl_todo() == [] and s.closer_check() == 1 and s.closer_due()
+    aside = s._cl_aside(s.d0)
+    s.run_closer(Job())
+    assert {f"k{i}" for _, i, _ in s.looked} == {k} and kept(s) == had and s._cl_aside(s.d0) == aside and not s.closer_due()
+
+
+@flat
+def test_teaching_and_the_slider_are_asked_as_before(two):
+    s = two
+    s.run_closer(Job())
+    s.concept_strict(s.d0, 2)
+    assert s._cl_todo() == [(s.d0, "again")]
 
 
 @flat
