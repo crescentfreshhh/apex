@@ -367,22 +367,28 @@ def _embed_library_parallel(
         )
         return np.asarray(times, dtype=np.float32), stacked
 
+    def _rejected(scene: Scene) -> bool:
+        """You rejected it while it was being decoded (asked before the wait for that, and after)."""
+        if should_skip is None or should_skip(scene) != "skip":
+            return False
+        if skips is not None:
+            skips["skipped_rejected"] = skips.get("skipped_rejected", 0) + 1
+        log(f"  - scene {scene.id} skipped: rejected")
+        return True
+
     def _finish(entry) -> None:
         nonlocal processed
         scene, key, future = entry
         processed += 1
-        if should_skip is not None and should_skip(scene) == "skip":    # rejected while it decoded
+        if _rejected(scene):
             future.cancel()
-            if skips is not None:
-                skips["skipped_rejected"] = skips.get("skipped_rejected", 0) + 1
-            log(f"  - scene {scene.id} skipped: rejected")
             return
         if _stopping():                                   # paused: in-flight scenes wait for next time
             future.cancel()
             return
         try:
             got = future.result()
-            if got is None or _stopping():
+            if got is None or _stopping() or _rejected(scene):
                 return
             times, frames = got
             chunks = []

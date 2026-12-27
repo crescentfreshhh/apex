@@ -79,6 +79,18 @@ def test_a_reject_made_while_its_scene_decodes_skips_the_gpu(tmp_path):
     assert stats["embedded"] == 2 and stats["skipped_rejected"] == 1
 
 
+def test_a_reject_made_while_waiting_for_the_decode_counts_too(tmp_path):
+    rejected = set()
+
+    def slow(path):
+        time.sleep(.2)                              # the loop is already waiting for it by now
+        rejected.add("1")
+    cache = EmbeddingCache(tmp_path)
+    stats = embed_library([_scene("1")], _Raw(on_decode=slow), _emb(), cache, workers=2, log=lambda *_: None,
+                          should_skip=lambda sc: "skip" if sc.id in rejected else None)
+    assert not cache.has("k1", "fake") and stats["embedded"] == 0 and stats["skipped_rejected"] == 1
+
+
 def test_without_should_skip_nothing_changes(tmp_path):
     stats = embed_library([_scene(i) for i in "12"], _Raw(), _emb(), EmbeddingCache(tmp_path), log=lambda *_: None)
     assert stats["embedded"] == 2 and stats["skipped_rejected"] == 0
