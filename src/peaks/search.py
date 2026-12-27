@@ -116,6 +116,7 @@ class SearchIndex:
         self.key_meta: dict[str, dict] = {}  # key -> {scene_id, path}
         self._bf16 = False  # storage: bfloat16 bits (uint16) vs float32
         self.scene_st: dict[str, list[int]] = {}   # key -> the frame file's [size, mtime], when known: which scenes changed
+        self.missed = 0                      # scenes left out: there was no room on the disk
         self._sid_key: tuple | None = None   # (len(key_meta), {scene_id: key}) — built once, not per call
 
     @property
@@ -172,7 +173,7 @@ class SearchIndex:
         if n == 0:
             return np.zeros((0,), dtype=np.float32)
         if n <= 2 * chunk and not self._bf16:
-            return np.asarray(fn(self.matrix))
+            return np.asarray(fn(self.matrix[:]))
 
         def one(s: slice):
             if not self._bf16:
@@ -243,22 +244,52 @@ class SearchIndex:
             all_scenes.extend([meta.get("scene_id")] * (b - a))
         self.keys, self.scene_ids = all_keys, all_scenes
 
-    def _from_snapshot(self, keys: list[str], stats: dict, on_progress=None) -> bool:
+    def _adopt_file(self, matrix, times, order: list[tuple[str, int, int, dict]], bf16: bool) -> None:
+        """The same, from rows of the snapshot's file, where not all of them are in use."""
+        from . import index_snapshot as snap
+
+        view, at = snap.in_use(matrix, [(a, b) for _, a, b, _ in order])
+        if len(times) != len(view):
+            times = np.concatenate([times[a:b] for _, a, b, _ in order])
+        self._adopt(view, times, [(k, *ab, m) for (k, _, _, m), ab in zip(order, at)], bf16)
+
+    def _stored(self, keys: list[str], bf16: bool, on_progress=None):
+        """(key, times, rows as the index stores them, meta) of these scenes' files, one at a time."""
+        for i, key in enumerate(keys):
+            if on_progress and i % 50 == 0:
+                on_progress(i, len(keys))
+            try:
+                times, vecs, meta = self.cache.load(key, self.model_name)
+            except Exception:  # noqa: BLE001 — an unreadable one is left out
+                continue
+            if vecs.shape[0]:
+                yield key, times, _f32_to_bf16(vecs) if bf16 else np.asarray(vecs, np.float32), meta
+
+    def _from_snapshot(self, keys: list[str], stats: dict, on_progress=None, again: bool = True) -> bool:
         from . import index_snapshot as snap
 
         s = snap.read(self.cache, self.model_name)
         if s is None:
             return False
-        man, scenes = s["man"], s["man"]["scenes"]
+        man, scenes = s["man"], s["man"]["scenes"]       # its rows go by the file: not all of them may be in use
         wanted = [k for k in keys if k in stats]
         same = [k for k in wanted if k in scenes and scenes[k]["st"] == stats[k]]
         same_set = set(same)
         fresh = [k for k in wanted if k not in same_set]
         old = sorted(((k, *scenes[k]["rows"]) for k in same), key=lambda x: x[1])
         if not fresh and len(same) == len(scenes):              # nothing changed: map it
-            self._adopt(s["matrix"], s["times"], [(k, a, b, scenes[k]) for k, a, b in old], man["bf16"])
+            self._adopt_file(s["matrix"], s["times"], [(k, a, b, scenes[k]) for k, a, b in old], man["bf16"])
             return True
-        # a few scenes changed: keep the rest, read only those files
+        if old and isinstance(s["matrix"], np.memmap) and not snap.tidy_due(s, old):
+            got = snap.grow(self.cache, self.model_name, s, old, self._stored(fresh, man["bf16"], on_progress), stats,
+                            lambda n: _index_dtype_for(n, man["dim"]) == "bfloat16")
+            if got is not None:
+                self._adopt_file(got["matrix"], got["times"], got["order"], man["bf16"])
+                self.missed = got["missed"]
+                return True
+            if again:                                           # another build saved first: from what it saved
+                return self._from_snapshot(keys, stats, on_progress, again=False)
+        # a good part of the file isn't in use any more (or it can't grow): written anew
         loaded = []
         for i, key in enumerate(fresh):
             if on_progress and i % 50 == 0:

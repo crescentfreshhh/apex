@@ -147,8 +147,9 @@ def test_full_build_and_patch_are_mapped_from_disk_and_match(cache, monkeypatch,
     time.sleep(0.01)
     patched = SearchIndex(cache, MODEL).build()
     assert patched.on_disk and "k50" in patched._key_rows
-    assert set(_gens(cache)).isdisjoint(old_gens)                       # the old generation is gone…
-    assert _search(built, q)                                            # …yet the old map still reads
+    now = _gens(cache)                                                  # the matrix file grew; the rest is new
+    assert len(now) == 2 and [g for g in now if g in old_gens] == [g for g in old_gens if g.startswith("matrix-")]
+    assert _search(built, q)                                            # …and the old map still reads
     monkeypatch.setenv("PEAKS_INDEX_SNAPSHOT", "0")
     assert sorted(_search(patched, q)) == sorted(_search(SearchIndex(cache, MODEL).build(), q))
 

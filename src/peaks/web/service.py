@@ -2086,7 +2086,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
 
             last = self.__dict__.setdefault("_refresh_checked", {})
             if _t.time() - last.get(model, 0.0) < 300:    # a live view's "any new scenes?": every 5 min at most
-                refresh = False                            # (each yes rewrote the whole 4 GB snapshot)
+                refresh = False
             else:
                 last[model] = _t.time()
         if refresh and idx is not None and idx.size and not _rebuild and model == self._model_name():
@@ -2145,7 +2145,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         try:
             t0 = _t.monotonic()
             idx = SearchIndex(cache, model).build(keys, on_progress=progress)
-            idx.source_key_count = len(keys)
+            idx.source_key_count = len(keys) - idx.missed       # (those it had no room for are tried again)
             if model == self._model_name():
                 self._index_took, self._index_grown = _t.monotonic() - t0, _t.monotonic()
             with self._index_lock:
@@ -2243,9 +2243,10 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         per_row = 24 if snap.enabled() else None
         try:
             man = json.loads((snap.snap_dir(cache, model) / "manifest.json").read_text())
+            n = int(man["live"] if man.get("total") is None else man["total"])
             if per_row:
-                return int(man["total"]) * per_row
-            return int(man["total"]) * int(man["dim"]) * (2 if man["bf16"] else 4)
+                return n * per_row
+            return n * int(man["dim"]) * (2 if man["bf16"] else 4)
         except Exception:  # noqa: BLE001
             pass
         f16 = 0
@@ -2325,8 +2326,8 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
 
     def _grow_index(self, model: str) -> bool:
         """Bring the loaded library up to date while scenes are still being embedded.
-        Each time writes the whole matrix again (10 GB on a big library), so it waits
-        thirty times as long as the last one took: an hour at most, minutes on a small one."""
+        Each time everything made from it is brought up to date too, so it waits thirty times
+        as long as the last one took: five minutes at least, an hour at most."""
         import time as _t
 
         with self._index_lock:
@@ -2362,7 +2363,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             finally:
                 self._index_rebuilding = None
             self._index_took, self._index_grown = _t.monotonic() - t0, _t.monotonic()
-            idx.source_key_count = len(keys)
+            idx.source_key_count = len(keys) - idx.missed
             with self._index_lock:
                 if self._index.get(m) is before:      # nothing newer was installed while this built
                     self._index[m] = idx

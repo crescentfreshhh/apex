@@ -9,7 +9,8 @@ scenes, then re-checks them exactly on the real frames — but only a short wind
 around each scene's best sketch frame, so the disk reads stay tiny.
 
 Built in the background from the loaded index; kept beside the index snapshot so
-a restart doesn't rebuild it.
+a restart doesn't rebuild it. When the library changes, a scene whose frames are
+from the same file keeps its rows, and only the others are read.
 """
 
 from __future__ import annotations
@@ -34,8 +35,10 @@ def _projection(d: int, dim: int = DIM, seed: int = 7) -> np.ndarray:
 
 
 class Sketch:
-    def __init__(self, rows: np.ndarray, vecs: np.ndarray, scale: np.ndarray, proj: np.ndarray, sig: str):
+    def __init__(self, rows: np.ndarray, vecs: np.ndarray, scale: np.ndarray, proj: np.ndarray, sig: str,
+                 of: dict | None = None):
         self.rows, self.vecs, self.scale, self.proj, self.sig = rows, vecs, scale, proj, sig
+        self.of = of or {}          # scene key → (its file's size, date, how many frames, its first row here), where that's known
 
     @property
     def nbytes(self) -> int:
@@ -44,28 +47,42 @@ class Sketch:
     # --- making it ---------------------------------------------------------------------
 
     @classmethod
-    def build(cls, idx, sig: str, stride: int = STRIDE, dim: int = DIM, stop=None) -> "Sketch | None":
-        """One pass over the index (in chunks, so memory stays small)."""
+    def build(cls, idx, sig: str, stride: int = STRIDE, dim: int = DIM, stop=None,
+              was: "Sketch | None" = None) -> "Sketch | None":
+        """One pass over the index (in chunks, so memory stays small): over the scenes that `was`,
+        the last sketch, doesn't have as they are now."""
         if idx.size == 0:
             return None
-        rows = []
-        for a, b in sorted(idx._key_rows.values()):
+        proj = _projection(idx.dim, dim)
+        had = was.of if was is not None and was.vecs.shape[1] == dim and np.array_equal(was.proj, proj) else {}
+        rows, st, of, keep, pos = [], getattr(idx, "scene_st", None) or {}, {}, [], 0
+        for a, b, k in sorted((a, b, k) for k, (a, b) in idx._key_rows.items()):
             if b > a:
                 rows.append(np.arange(a, b, stride, dtype=np.int64))
+                n = len(rows[-1])
+                if k in st:
+                    of[k] = (*st[k], b - a, pos)
+                    if had.get(k, ())[:3] == of[k][:3]:
+                        keep.append((pos, had[k][3], n))
+                pos += n
         rows = np.concatenate(rows) if rows else np.zeros((0,), np.int64)
-        proj = _projection(idx.dim, dim)
         vecs = np.empty((len(rows), dim), dtype=np.int8)
         scale = np.empty((len(rows),), dtype=np.float16)
+        new = np.ones(len(rows), bool)
+        for at, frm, n in keep:
+            vecs[at:at + n], scale[at:at + n], new[at:at + n] = was.vecs[frm:frm + n], was.scale[frm:frm + n], False
+        new = np.flatnonzero(new)
 
         def one(s: slice) -> None:
-            p = idx.take(rows[s]) @ proj                              # float32 (n, dim)
+            i = new[s]
+            p = idx.take(rows[i]) @ proj                              # float32 (n, dim)
             m = np.maximum(np.abs(p).max(axis=1), 1e-6)
-            vecs[s] = np.clip(np.rint(p / m[:, None] * 127), -127, 127).astype(np.int8)
-            scale[s] = (m / 127).astype(np.float16)
-        for _ in cores.each(one, cores.split(len(rows), _CHUNK)):
+            vecs[i] = np.clip(np.rint(p / m[:, None] * 127), -127, 127).astype(np.int8)
+            scale[i] = (m / 127).astype(np.float16)
+        for _ in cores.each(one, cores.split(len(new), _CHUNK)) if len(new) else ():
             if stop is not None and stop():
                 return None
-        return cls(rows, vecs, scale, proj, sig)
+        return cls(rows, vecs, scale, proj, sig, of)
 
     # --- keeping it --------------------------------------------------------------------
 
@@ -75,16 +92,21 @@ class Sketch:
         path.parent.mkdir(parents=True, exist_ok=True)
         with atomic.temp_for(path) as tmp:
             with open(tmp, "wb") as fh:
-                np.savez(fh, rows=self.rows, vecs=self.vecs, scale=self.scale, proj=self.proj, sig=np.array(self.sig))
+                np.savez(fh, rows=self.rows, vecs=self.vecs, scale=self.scale, proj=self.proj, sig=np.array(self.sig),
+                         of_keys=np.array(list(self.of), dtype=str), of=np.array(list(self.of.values()), np.int64).reshape(-1, 4))
 
     @classmethod
-    def load(cls, path: Path, sig: str) -> "Sketch | None":
+    def load(cls, path: Path, sig: str | None) -> "Sketch | None":
+        """The one that was made from `sig` (None: whichever it is)."""
+        import zipfile
+
         try:
             with np.load(path) as z:
-                if str(z["sig"]) != sig:
+                if sig is not None and str(z["sig"]) != sig:
                     return None
-                return cls(z["rows"], z["vecs"], z["scale"], z["proj"], sig)
-        except (OSError, ValueError, KeyError):
+                of = {k: tuple(x) for k, x in zip(z["of_keys"].tolist(), z["of"].tolist())} if "of" in z.files else None
+                return cls(z["rows"], z["vecs"], z["scale"], z["proj"], str(z["sig"]), of)
+        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
             return None
 
     # --- searching ---------------------------------------------------------------------

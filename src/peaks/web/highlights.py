@@ -342,7 +342,9 @@ class HighlightsMixin:
                 have = self.__dict__.get("_hl_sketches", {}).get(model)
                 if have is not None and have.sig == sig:
                     return have                         # the build we waited for made it
-                got = sk.Sketch.build(idx, sig, stop=lambda: self._hl_loaded(model) is not idx)
+                if have is None:                        # after a restart: the last one kept, for the scenes that are the same
+                    have = next((x for p in d.glob("sketch-*.npz") if (x := sk.Sketch.load(p, None)) is not None), None)
+                got = sk.Sketch.build(idx, sig, stop=lambda: self._hl_loaded(model) is not idx, was=have)
                 if got is None:
                     return None
                 self.__dict__.setdefault("_hl_sketches", {})[model] = got
