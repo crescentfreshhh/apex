@@ -2281,3 +2281,8 @@ body.deck #results { display: none; } body.deck .viewer { z-index: 70; } body.de
 body.kiosk #load-pop { display: none; }
 @media (prefers-reduced-motion: reduce) { .ld-bar i { transition: none; } }
 .cx-str.lock > input, .cx-str.lock > .faint { opacity: .4; } .cx-str.lock > input { cursor: not-allowed; } .cx-str.lock .cx-str-n { color: var(--dim); }
+/* a look seen only briefly, and the ones that aren't shown, with why */
+.cxl-b.brief { border-style: dashed; border-color: rgba(var(--accent-rgb), .6); background: none; color: var(--dim); }
+.cxl-hid { margin-top: 10px; } .cxl-hid summary { width: fit-content; cursor: pointer; color: var(--dim); } .cxl-hid summary:hover { color: var(--fg); }
+.cxl-hid div { padding: 6px 0; border-bottom: 1px solid rgba(255, 255, 255, .06); overflow-wrap: anywhere; } .cxl-hid small { display: block; font-size: .92em; color: var(--dim); }
+.cxl-hid button { background: none; border: 0; padding: 0; font: inherit; color: var(--fg); text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 3px; } .cxl-hid button:hover { text-decoration-color: currentColor; }

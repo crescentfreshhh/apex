@@ -919,18 +919,24 @@ class ConceptsMixin:
 
     def scene_concepts(self, scene_id: str) -> dict:
         """What the player shows: where this scene has your concepts (the strongest
-        few, as stretches), the looks and outfits in it as badges, and the times of its
+        few, as stretches), the looks and outfits in it as badges (`brief`: only enough
+        for an action's bar), why each other one isn't there (`hidden`), and the times of its
         frames, for marking one while you watch. Reads this scene's frames only; nothing is loaded, built or written."""
         sid, idx = str(scene_id), self._hl_loaded(self._model_name())
         key, times, X = self._cx_scene_frames(sid)
-        out = {"ready": idx is not None or key is not None, "vr": sid in self._cx_vr_scenes(), "key": None, "times": [], "strips": [], "badges": []}
+        out = {"ready": idx is not None or key is not None, "vr": sid in self._cx_vr_scenes(), "key": None, "times": [], "strips": [], "badges": [], "hidden": []}
         if not len(times):
             return out
         out.update(key=key, times=[round(float(x), 2) for x in times])
         D = None
         for c in self._visual_concepts():
-            probe = self._cx_probe(c["slug"]) if not c["off"] and c["vr"] == out["vr"] and c["reliability"] != "needs more examples" else None
+            if c["vr"] != out["vr"]:
+                continue
+            whole = {"slug": c["slug"], "name": c["name"], "bucket": c["bucket"]} if c["bucket"] in OF_MOST else None
+            probe = self._cx_probe(c["slug"]) if not c["off"] and c["reliability"] != "needs more examples" else None
             if probe is None:
+                if whole:
+                    out["hidden"].append({**whole, "why": "off" if c["off"] else "examples", "best": None, "t": None})
                 continue
             p, more = X @ probe[0] + probe[1], self._cx_more(c["slug"])
             if more is not None:
@@ -940,11 +946,16 @@ class ConceptsMixin:
                 if len(seen):
                     p[seen] = X[seen] @ more["ws"] + np.stack([D[i] for i in seen]) @ more["wd"] + more["b"]
             p = shown(_sigmoid(p), c["strict"])
-            badge = _badge(times, p) if c["bucket"] in OF_MOST else None
-            if badge:
-                out["badges"].append({"slug": c["slug"], "name": c["name"], "bucket": c["bucket"], **badge})
-            spans = _stretches(times, p) if c["bucket"] != "looks" else None      # a look is there throughout: no line of its own
-            if spans:
+            spans = _stretches(times, p)
+            if whole:
+                k = int(np.argmax(p))
+                badge = _badge(times, p)
+                if badge or spans:                        # never harder to see than an action
+                    out["badges"].append({**whole, **(badge or {"share": round(float((p >= SHOWN).mean()), 3), "t": round(float(times[k]), 2), "brief": True})})
+                else:
+                    out["hidden"].append({**whole, "why": "noclip" if more is not None and not len(seen) else "low",
+                                          "best": round(float(p[k]), 3), "t": round(float(times[k]), 2)})
+            if spans and c["bucket"] != "looks":          # a look is about the whole scene: no line of its own
                 top = np.sort(p)[-max(1, len(p) // 10):]
                 out["strips"].append({"slug": c["slug"], "name": c["name"], "score": round(float(top.mean()), 3), "spans": spans})
         if out["strips"] or out["badges"]:                # the ones that turn up more in your Légendaires, as last worked out
@@ -952,7 +963,8 @@ class ConceptsMixin:
             for s in out["strips"] + out["badges"]:
                 s["best"] = s["slug"] in best
         out["strips"] = sorted(out["strips"], key=lambda s: -s["score"])[:STRIPS]
-        out["badges"].sort(key=lambda s: (not s["best"], -s["share"]))
+        out["badges"].sort(key=lambda s: ("brief" in s, not s["best"], -s["share"]))
+        out["hidden"].sort(key=lambda s: -(s["best"] or 0.0))
         return out
 
     def scene_concept_mark(self, scene_id: str, name: str, t: float, label: int) -> dict:

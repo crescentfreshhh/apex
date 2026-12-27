@@ -232,7 +232,7 @@ def test_a_scenes_strips_show_where_its_concepts_are(svc, monkeypatch):
         assert abs(frm - look * 20) <= 6 and abs(to - (look + 1) * 20) <= 6 and frm <= best <= to and sure > 0.6
     assert _files(svc._state_dir()) == before
     svc._index = {}
-    none = {"vr": False, "key": None, "times": [], "strips": [], "badges": []}
+    none = {"vr": False, "key": None, "times": [], "strips": [], "badges": [], "hidden": []}
     assert svc.scene_concepts("f20") == {"ready": True, **none}                    # nothing loaded and no file of its own: not scanned
     assert svc.scene_concepts("nobody") == {"ready": False, **none}
 
@@ -258,6 +258,40 @@ def test_looks_are_badges_outfits_are_both(svc, monkeypatch):
         _teach(svc, f"Look {i}", False, 1)
         svc.concept_bucket(f"Look {i}", "looks")
     assert len(svc.scene_concepts("f20")["strips"]) == 2 and len(svc.scene_concepts("f20")["badges"]) == 16       # they take no line from the rest
+
+
+def test_a_look_seen_briefly_is_a_badge_and_the_rest_say_why(svc, monkeypatch):
+    a, b, c = (_teach(svc, n, False, look) for n, look in (("Neon hair", 1), ("Corset", 2), ("From above", 1)))
+    v = _teach(svc, "Freckles", True, 1)
+    bare = svc.concept_create("Braces")["slug"]
+    for s, k in ((a, "looks"), (b, "outfit"), (c, "action"), (v, "looks"), (bare, "looks")):
+        svc.concept_bucket(s, k)
+    before = _files(svc._state_dir())
+    real, p = svc._cx_scene_frames("f20"), {a: np.full(F, -3.0), b: np.full(F, -3.0), c: np.full(F, -3.0)}
+    p[a][[10, 11]], p[b][:20], p[c][[10, 11]] = 2.0, 3.0, 2.0                         # two frames of forty: a bar, never a full badge
+    X = np.zeros((F, F), np.float32) + np.eye(F, dtype=np.float32)
+    monkeypatch.setattr(type(svc), "_cx_scene_frames", lambda self, sid: (real[0], real[1], X))
+    monkeypatch.setattr(type(svc), "_cx_probe", lambda self, slug: (p[slug], 0.0) if slug in p else None)
+    d = svc.scene_concepts("f20")
+    assert [(x["slug"], bool(x.get("brief"))) for x in d["badges"]] == [(b, False), (a, True)]     # the full ones first
+    assert d["badges"][1]["share"] == 0.05 and d["badges"][1]["t"] == 20.0
+    assert {s["slug"] for s in d["strips"]} == {b, c}
+    why = lambda: {x["slug"]: x["why"] for x in svc.scene_concepts("f20")["hidden"]}  # noqa: E731
+    assert why() == {bare: "examples"}                                                # never an action, nor the VR ones
+    p[a][:] = -1.0
+    p[a][30] = -0.5
+    h = svc.scene_concepts("f20")["hidden"][0]
+    assert (h["slug"], h["why"], h["t"], h["best"]) == (a, "low", 60.0, 0.378)
+    more = {"eyes": "detail", "ws": np.zeros(F, np.float32), "wd": np.ones(3, np.float32), "b": -2.0}
+    monkeypatch.setattr(type(svc), "_cx_more", lambda self, slug: more if slug == a else None)
+    seen = [None] * F
+    monkeypatch.setattr(type(svc), "_cx_clip_vectors", lambda self, clip, at: seen)
+    assert why() == {a: "noclip", bare: "examples"}
+    seen[0] = np.zeros(3, np.float32)
+    assert why() == {a: "low", bare: "examples"}
+    assert _files(svc._state_dir()) == before
+    svc.concept_on(a, False)
+    assert why() == {a: "off", bare: "examples"}
 
 
 def test_a_bucket_stays_with_the_concept(svc):

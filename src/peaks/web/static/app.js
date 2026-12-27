@@ -5559,6 +5559,8 @@ function pickTick(v) {
 // the box shows that frame, with the ones before and after an arrow away.
 let cxlOn = (() => { try { return localStorage.getItem("peaks.cxStrips") !== "0"; } catch { return true; } })();
 const CXL_MUCH = 0.4;                          // a look or outfit in this much of the scene: a solid badge, else an outlined one
+const CXL_WHY = { low: (n) => `Not seen here. Best frame ${n}%`, examples: () => "Needs more examples", off: () => "Turned off",
+  noclip: (n) => `No CLIP scan of this scene yet, so by shape alone. Best frame ${n}%` };      // why a look or outfit has no badge
 const cxlW = new WeakMap();                    // video → {sid, d, p, el}
 const cxlEl = (v) => $(v.id === "rv-v" ? "#rv-cxl" : "#viewer-cxl");
 const cxlShow = (v) => cxlOn || (v.id === "rv-v" && rvWide());            // Review's side panel always has them
@@ -5590,11 +5592,14 @@ function cxlDraw(v) {
   const side = v.id === "rv-v" && rvWide(), badges = d.badges || [], list = d.strips.map((s, i) => [s, i]);
   if (side) { list.sort((a, b) => !!b[0].best - !!a[0].best); $("#rv-cx-key").hidden = ![...d.strips, ...badges].some((s) => s.best); } else list.splice(5);
   const dur = v.duration || (d.times.length ? d.times[d.times.length - 1] + 8 : 0);
-  el.innerHTML = (!d.strips.length && !badges.length) || !dur ? `<div class="cxl-none">${!d.ready ? (side ? "Peaks is still starting. They show in a minute." : "") : !d.times.length ? "Peaks hasn't looked at this scene yet." : "None of your concepts here. Press C to teach one."}</div>`
+  const hidden = side && dur ? d.hidden || [] : [], open = !!el.querySelector(".cxl-hid[open]");
+  el.innerHTML = ((!d.strips.length && !badges.length) || !dur ? `<div class="cxl-none">${!d.ready ? (side ? "Peaks is still starting. They show in a minute." : "") : !d.times.length ? "Peaks hasn't looked at this scene yet." : "None of your concepts here. Press C to teach one."}</div>`
     : (badges.length ? `<div class="cxl-bs">${badges.map((b, i) => { const pc = Math.max(1, Math.round(100 * b.share));
-      return `<button class="cxl-b ${b.share >= CXL_MUCH ? "much" : ""}" data-b="${i}" title="${esc(b.name)}: in ${pc}% of the scene${b.best ? ". It turns up more in your Légendaires" : ""}. Click to check it">${b.best ? "<i>★</i> " : ""}${esc(b.name)}</button>`; }).join("")}</div>` : "")
+      return `<button class="cxl-b ${b.brief ? "brief" : b.share >= CXL_MUCH ? "much" : ""}" data-b="${i}" title="${esc(b.name)}: ${b.brief ? "seen briefly, " : ""}in ${pc}% of the scene${b.best ? ". It turns up more in your Légendaires" : ""}. Click to check it">${b.best ? "<i>★</i> " : ""}${esc(b.name)}</button>`; }).join("")}</div>` : "")
       + `<div class="cxl-rows">` + list.map(([s, i]) => `<div class="cxl-r" data-s="${i}"><button class="cxl-n" title="${esc(s.name)}: go to its strongest moment${side && s.best ? ". It turns up more in your Légendaires" : ""}">${side && s.best ? "<i>★</i> " : ""}${esc(s.name)}</button>
-      <div class="cxl-t">${s.spans.map(([a, b, t, p]) => `<i data-at="${a}" style="left:${(100 * a / dur).toFixed(2)}%;width:${(100 * (Math.min(b, dur) - a) / dur).toFixed(2)}%;opacity:${(0.35 + 0.65 * Math.max(0, (p - 0.5) * 2)).toFixed(2)}" title="${esc(s.name)} ${fmt(a)}–${fmt(Math.min(b, dur))}"></i>`).join("")}</div></div>`).join("") + `${list.length ? '<div class="cxl-ph"><i></i></div>' : ""}</div>`;
+      <div class="cxl-t">${s.spans.map(([a, b, t, p]) => `<i data-at="${a}" style="left:${(100 * a / dur).toFixed(2)}%;width:${(100 * (Math.min(b, dur) - a) / dur).toFixed(2)}%;opacity:${(0.35 + 0.65 * Math.max(0, (p - 0.5) * 2)).toFixed(2)}" title="${esc(s.name)} ${fmt(a)}–${fmt(Math.min(b, dur))}"></i>`).join("")}</div></div>`).join("") + `${list.length ? '<div class="cxl-ph"><i></i></div>' : ""}</div>`)
+    + (hidden.length ? `<details class="cxl-hid" ${open ? "open" : ""}><summary>${hidden.length} ${hidden.length === 1 ? "look or outfit" : "looks and outfits"} not shown</summary>${hidden.map((h, i) =>
+      `<div>${h.t == null ? `<span>${esc(h.name)}</span>` : `<button data-h="${i}" title="Check its best frame">${esc(h.name)}</button>`}<small>${CXL_WHY[h.why](Math.round(100 * (h.best || 0)))}</small></div>`).join("")}</details>` : "");
   cxlHead(v);
 }
 function cxlHead(v) { const i = cxlShow(v) && cxlEl(v)?.querySelector(".cxl-ph i"); if (i && v.duration) i.style.left = (100 * v.currentTime / v.duration).toFixed(2) + "%"; }
@@ -5607,9 +5612,9 @@ document.addEventListener("click", (e) => {
     return;
   }
   if (e.target.closest(".cxm-open")) { const v = cxlVideo(); e.target.closest("button").blur(); return cxM.v ? cxmClose() : cxmOpen(v); }
-  const badge = e.target.closest(".cxl-b");
+  const badge = e.target.closest(".cxl-b, .cxl-hid [data-h]");
   if (badge) {                                             // its clearest frame, with the box to say yes or no
-    const v = badge.closest("#viewer-cxl") ? $("#viewer-v") : $("#rv-v"), b = cxlW.get(v)?.d?.badges?.[+badge.dataset.b]; if (!b || cxM.busy) return;
+    const v = badge.closest("#viewer-cxl") ? $("#viewer-v") : $("#rv-v"), of = cxlW.get(v)?.d, b = badge.dataset.h ? of?.hidden?.[+badge.dataset.h] : of?.badges?.[+badge.dataset.b]; if (!b || cxM.busy) return;
     badge.blur(); const play = cxM.v ? cxM.play : !v.paused; if (cxM.v) cxmClose(false);
     v.pause(); rv.touched = true; v.currentTime = b.t; if (v.id === "rv-v") rvLanded(b.t);
     return cxmOpen(v, { t: b.t, name: b.name, play });
