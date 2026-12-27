@@ -2619,8 +2619,9 @@ def create_app(cfg=None):
 
     @app.get("/api/scene/{scene_id}/concepts")
     async def scene_concepts(scene_id: str):
-        """Where the scene has your concepts, and its frames' times (peaks.web.concepts)."""
-        return await _side("scene-side", 6, service.scene_concepts, scene_id)
+        """Where the scene has your concepts, and its frames' times (peaks.web.concepts). Not in
+        the picks' lane: when that one is full of slow asks, this still gets its turn."""
+        return await _side("scene-quick", 4, service.scene_concepts, scene_id)
 
     @app.post("/api/scene/{scene_id}/concept-mark")
     def scene_concept_mark(scene_id: str, body: dict = Body(...)):
@@ -3416,7 +3417,7 @@ def create_app(cfg=None):
 
     @app.get("/api/scene/{scene_id}/criteria")
     async def scene_criteria(scene_id: str):
-        return await _side("scene-side", 6, service.criteria_for_scene, scene_id)
+        return await _side("scene-quick", 4, service.criteria_for_scene, scene_id)
 
     @app.post("/api/scene/{scene_id}/criteria")
     def scene_criteria_set(scene_id: str, body: dict = Body(...)):

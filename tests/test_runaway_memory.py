@@ -139,3 +139,55 @@ def test_slow_player_extras_never_take_every_worker(monkeypatch, tmp_path):
             assert done.count(200) == 10 and done.count(503) == 30
     finally:
         release.set()
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_a_scenes_concepts_come_while_the_library_is_rebuilt(monkeypatch, tmp_path, slow):
+    """While an Embed's rebuild runs the library can be gone for minutes. "What made it?" waited for
+    it, and a few scenes of that left no turn for their concepts. Now neither waits, whatever the picks do."""
+    import asyncio
+
+    from test_ingest import _api
+
+    httpx = pytest.importorskip("httpx")
+    import peaks.web.service as svc_mod
+    from peaks.config import Config
+    from peaks.web.criteria import ASPECTS
+
+    from fakestash import FakeStash
+
+    st = FakeStash({str(i): {"rating100": 100, "o_counter": 18} for i in range(8)})
+    cfg = Config()
+    cfg.embedding.cache_dir = str(tmp_path / "cache")
+    cfg.modeling.dir = str(tmp_path / "models")
+    cfg.modeling.labels_path = str(tmp_path / "labels.json")
+    monkeypatch.setattr(svc_mod.Service, "client", lambda self: st)
+    monkeypatch.setattr(svc_mod.Service, "_meta_client", lambda self: st)
+    s = svc_mod.Service(cfg)
+    s._catalogue_all()
+    c, release = _api(s, monkeypatch), threading.Event()
+
+    def loading(*a, **k):
+        release.wait(12)
+        raise RuntimeError("not loaded")
+
+    monkeypatch.setattr(s, "index", loading)
+    s._crit_last = (("before",), {a: {"labels": 0, "used": False, "scores": {}} for a in ASPECTS})      # learned earlier
+    monkeypatch.setattr(s, "scene_picks", lambda sid: slow and release.wait(12) and [])
+
+    async def run():                                         # one loop for all of them, as on the real server
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=c.app), base_url="http://testserver") as a:
+            stuck = [asyncio.create_task(a.get(f"/api/scene/{i}/picks")) for i in range(8)]
+            await asyncio.sleep(0.4)
+            t0 = time.monotonic()
+            got = await asyncio.gather(*(a.get(f"/api/scene/{i}/{k}") for k in ("criteria", "concepts") for i in range(8)))
+            took, waiting = time.monotonic() - t0, sum(not t.done() for t in stuck)
+            release.set()
+            await asyncio.gather(*stuck, return_exceptions=True)
+            return [r.status_code for r in got], took, waiting
+
+    try:
+        codes, took, waiting = asyncio.run(run())
+    finally:
+        release.set()
+    assert codes == [200] * 16 and took < 1.5 and (waiting >= 6 or not slow)

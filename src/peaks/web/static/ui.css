@@ -409,7 +409,7 @@ input[type=checkbox] { accent-color: var(--accent); }
 .rv.stack .qi .pic { width: 100%; height: 0; padding-top: 56.25%; }
 .rv-player:fullscreen { border-radius: 0; aspect-ratio: auto; }
 .rv-player:fullscreen video { height: 100vh; }
-@media (max-width: 1100px) { .rv.stack .rv-side { grid-template-columns: 1fr; } }
+@media (max-width: 1100px) { .rv.stack .rv-side { grid-template-columns: minmax(0, 1fr); } }
 
 /* Review queue while an ingest runs */
 .chip-live { height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid rgba(var(--accent-rgb),.5); background: rgba(var(--accent-rgb),.1);
@@ -2286,3 +2286,8 @@ body.kiosk #load-pop { display: none; }
 .cxl-hid { margin-top: 10px; } .cxl-hid summary { width: fit-content; cursor: pointer; color: var(--dim); } .cxl-hid summary:hover { color: var(--fg); }
 .cxl-hid div { padding: 6px 0; border-bottom: 1px solid rgba(255, 255, 255, .06); overflow-wrap: anywhere; } .cxl-hid small { display: block; font-size: .92em; color: var(--dim); }
 .cxl-hid button { background: none; border: 0; padding: 0; font: inherit; color: var(--fg); text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 3px; } .cxl-hid button:hover { text-decoration-color: currentColor; }
+/* a scene's concepts while they're on their way, and their card on a phone: the first one under the grades */
+.cxl-none.wait { animation: cxl-wait .2s .4s backwards; } @keyframes cxl-wait { from { opacity: 0; } } .cxl-none .btn { margin-left: 8px; }
+.rv.cxc:not(.wide) { --cxl: 0px; } .rv.cxc:not(.wide) #rv-s-cx { display: block; order: -1; } .rv.cxc:not(.wide) .cxl-toggle { display: none; }
+.rv.cxc:not(.wide) #rv-cxl { font-size: 14px; } .rv.cxc:not(.wide) #rv-cxl .cxl-b { height: 36px; } .rv.cxc:not(.wide) #rv-cxl .cxl-r { height: 36px; } .rv.cxc:not(.wide) #rv-cxl .cxl-n { align-self: stretch; } .rv.cxc:not(.wide) #rv-cxl .cxl-t { height: 14px; }
+.rv.cxc:not(.wide) .cxl-hid summary, .rv.cxc:not(.wide) .cxl-hid button { padding: 8px 0; }

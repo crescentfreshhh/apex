@@ -2436,6 +2436,7 @@ function closeViewer() {
   if (cxM.v === v) cxmClose(false);
   try { v.pause(); } catch {}
   v.removeAttribute("src"); v.load(); V.hidden = true;
+  cxlResume();                                             // Review's scene behind it, if its concepts hadn't come yet
 }
 $("#viewer-close").addEventListener("click", closeViewer);
 $("#viewer-heat").addEventListener("click", (e) => {
@@ -4584,9 +4585,15 @@ function critHTML(sid, c) {
         <button class="crit-b ${v > 0 ? "on" : ""}" data-crit="${esc(sid)}" data-a="${a}" data-v="${v > 0 ? 0 : 1}" aria-label="${w} better">▲</button><button class="crit-b ${v < 0 ? "on" : ""}" data-crit="${esc(sid)}" data-a="${a}" data-v="${v < 0 ? 0 : -1}" aria-label="${w} worse">▼</button>${a === "outfit" ? ` <a class="small faint" href="#" data-crit-word title="Teach Peaks a word for it — heels, lingerie, fishnets…">+word</a>` : ""}</span>`;
     }).join("");
 }
-async function critLoad(sid) {
+const critHere = (sid) => $("#rv-crit")?.dataset.critSid === sid && $("#review").classList.contains("active") && !hlShowing() && !document.hidden;
+document.addEventListener("visibilitychange", () => { const el = $("#rv-crit"), sid = el?.dataset.critSid; if (sid && !el.firstChild && critHere(sid)) critLoad(sid); });
+async function critLoad(sid, n = 0) {
   sid = String(sid);
-  let c; try { c = await critFetch(sid); } catch { return; }
+  let c; try { c = await critFetch(sid); }
+  catch {                                                          // Review's scene asks again, while it's the one on screen
+    if (n < CXL_AGAIN.length && critHere(sid)) setTimeout(() => { if (critHere(sid)) critLoad(sid, n + 1); }, CXL_AGAIN[n]);
+    return;
+  }
   if (!c) return;
   // the rows are looked up now, not before asking: one you've moved to another scene is left alone
   document.querySelectorAll(`.crit[data-crit-sid="${CSS.escape(sid)}"]`).forEach((el) => { el.innerHTML = critHTML(sid, c); });
@@ -5561,9 +5568,11 @@ let cxlOn = (() => { try { return localStorage.getItem("peaks.cxStrips") !== "0"
 const CXL_MUCH = 0.4;                          // a look or outfit in this much of the scene: a solid badge, else an outlined one
 const CXL_WHY = { low: (n) => `Not seen here. Best frame ${n}%`, examples: () => "Needs more examples", off: () => "Turned off",
   noclip: (n) => `No CLIP scan of this scene yet, so by shape alone. Best frame ${n}%` };      // why a look or outfit has no badge
-const cxlW = new WeakMap();                    // video → {sid, d, p, el}
+const cxlW = new WeakMap();                    // video → {sid, d, p: asking now, n: tries that failed, t: the next one, bad: gave up}
+const CXL_AGAIN = [2000, 4000, 8000, 15000];   // the server didn't answer: how long before each next try
 const cxlEl = (v) => $(v.id === "rv-v" ? "#rv-cxl" : "#viewer-cxl");
-const cxlShow = (v) => cxlOn || (v.id === "rv-v" && rvWide());            // Review's side panel always has them
+const cxlCard = (v) => v.id === "rv-v" && rvCard();                       // a card of its own in Review: beside the video, or under it on a phone
+const cxlShow = (v) => cxlOn || cxlCard(v);                               // …which always has them
 const cxlVideo = () => ($("#viewer").hidden ? ($("#review").classList.contains("active") ? $("#rv-v") : null) : $("#viewer-v"));
 function cxlPaintToggle() {
   document.body.classList.toggle("cxl-on", cxlOn);
@@ -5571,29 +5580,49 @@ function cxlPaintToggle() {
     b.title = cxlOn ? "Your concepts are shown under the video. Click to hide them" : "Show where this scene has your concepts"; });
 }
 cxlPaintToggle();
-function cxlGet(v, again = false) {                          // the scene's strips and frame times, asked for once
+function cxlGet(v, again = false) {                          // the scene's strips and frame times: asked for till they come
   const st = cxlW.get(v); if (!st) return Promise.reject(new Error("nothing is playing"));
   if (!st.p || again) {
-    const p = st.p = apiSoon(`/api/scene/${encodeURIComponent(st.sid)}/concepts`);
-    p.then((d) => { if (cxlW.get(v) === st && st.p === p) { st.d = d; cxlDraw(v); } }).catch(() => { if (st.p === p) st.p = null; });
+    clearTimeout(st.t);
+    const p = st.p = apiSoon(`/api/scene/${encodeURIComponent(st.sid)}/concepts`), mine = () => cxlW.get(v) === st && st.p === p;
+    p.then((d) => { if (!mine()) return; st.d = d; st.n = 0; st.bad = false; cxlDraw(v); }, () => {
+      if (!mine()) return;
+      st.p = null; const wait = CXL_AGAIN[st.n || 0]; st.n = (st.n || 0) + 1;
+      if (wait) st.t = setTimeout(() => cxlResume(v, st), wait); else st.bad = true;
+      cxlDraw(v);
+    });
+    if (!st.d) cxlDraw(v);
   }
   return st.p;
 }
+// the next try, only for the scene on screen: anything else asks again when you're back at it
+function cxlResume(v = cxlVideo(), st = v && cxlW.get(v)) {
+  if (st && !document.hidden && cxlVideo() === v && cxlW.get(v) === st && !st.d && !st.p && !st.bad && cxlShow(v)) cxlGet(v).catch(() => {});
+}
+document.addEventListener("visibilitychange", () => cxlResume());
 function cxlSetup(v, sid) {
   const was = cxlW.get(v);
-  if (was && was.sid === sid) return;
+  if (was && was.sid === sid) return cxlResume(v);
   if (cxM.v === v) cxmClose(false);
+  clearTimeout(was?.t);
   cxlW.set(v, { sid, d: null, p: null }); cxlEl(v).innerHTML = "";
   if (!v._cxlWired) { v._cxlWired = true; v.addEventListener("timeupdate", () => cxlHead(v)); v.addEventListener("loadedmetadata", () => cxlDraw(v)); }
   if (cxlShow(v)) cxlGet(v).catch(() => {});
 }
 function cxlDraw(v) {
-  const el = cxlEl(v), st = cxlW.get(v), d = st?.d; if (!el || !d || !cxlShow(v)) return;
-  const side = v.id === "rv-v" && rvWide(), badges = d.badges || [], list = d.strips.map((s, i) => [s, i]);
+  const el = cxlEl(v), st = cxlW.get(v), d = st?.d; if (!el || !st || !cxlShow(v)) return;
+  if (!d) {                                                 // not here yet, and it says so
+    const say = st.bad ? `Couldn't load your concepts for this scene. <button class="btn sm" data-cxl-again>Try again</button>` : "Looking for your concepts…";
+    if (cxlCard(v)) $("#rv-cx-key").hidden = true;
+    if (el.dataset.say !== say || !el.firstChild) { el.dataset.say = say; el.innerHTML = `<div class="cxl-none ${st.bad ? "" : "wait"}" role="status">${say}</div>`; }
+    return;
+  }
+  delete el.dataset.say;
+  const side = cxlCard(v), badges = d.badges || [], list = d.strips.map((s, i) => [s, i]);
   if (side) { list.sort((a, b) => !!b[0].best - !!a[0].best); $("#rv-cx-key").hidden = ![...d.strips, ...badges].some((s) => s.best); } else list.splice(5);
   const dur = v.duration || (d.times.length ? d.times[d.times.length - 1] + 8 : 0);
   const hidden = side && dur ? d.hidden || [] : [], open = !!el.querySelector(".cxl-hid[open]");
-  el.innerHTML = ((!d.strips.length && !badges.length) || !dur ? `<div class="cxl-none">${!d.ready ? (side ? "Peaks is still starting. They show in a minute." : "") : !d.times.length ? "Peaks hasn't looked at this scene yet." : "None of your concepts here. Press C to teach one."}</div>`
+  el.innerHTML = ((!d.strips.length && !badges.length) || !dur ? `<div class="cxl-none">${!d.ready ? (side ? "Peaks is still starting. They show in a minute." : "") : !d.times.length ? "Peaks hasn't looked at this scene yet." : `None of your concepts here. ${innerWidth <= 640 ? "Tap + Concept" : "Press C"} to teach one.`}</div>`
     : (badges.length ? `<div class="cxl-bs">${badges.map((b, i) => { const pc = Math.max(1, Math.round(100 * b.share));
       return `<button class="cxl-b ${b.brief ? "brief" : b.share >= CXL_MUCH ? "much" : ""}" data-b="${i}" title="${esc(b.name)}: ${b.brief ? "seen briefly, " : ""}in ${pc}% of the scene${b.best ? ". It turns up more in your Légendaires" : ""}. Click to check it">${b.best ? "<i>★</i> " : ""}${esc(b.name)}</button>`; }).join("")}</div>` : "")
       + `<div class="cxl-rows">` + list.map(([s, i]) => `<div class="cxl-r" data-s="${i}"><button class="cxl-n" title="${esc(s.name)}: go to its strongest moment${side && s.best ? ". It turns up more in your Légendaires" : ""}">${side && s.best ? "<i>★</i> " : ""}${esc(s.name)}</button>
@@ -5603,7 +5632,10 @@ function cxlDraw(v) {
   cxlHead(v);
 }
 function cxlHead(v) { const i = cxlShow(v) && cxlEl(v)?.querySelector(".cxl-ph i"); if (i && v.duration) i.style.left = (100 * v.currentTime / v.duration).toFixed(2) + "%"; }
-function cxlGo(v, t) { rv.touched = true; v.currentTime = Math.max(0, t); if (v.id === "rv-v") rvLanded(v.currentTime); v.play().catch(() => {}); }
+function cxlSee(v) {                                         // on a phone the card is below the video: back up to it
+  if (cxlCard(v) && !rvWide()) $("#content").scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+}
+function cxlGo(v, t) { cxlSee(v); rv.touched = true; v.currentTime = Math.max(0, t); if (v.id === "rv-v") rvLanded(v.currentTime); v.play().catch(() => {}); }
 document.addEventListener("click", (e) => {
   if (e.target.closest(".cxl-toggle")) {
     cxlOn = !cxlOn; try { localStorage.setItem("peaks.cxStrips", cxlOn ? "1" : "0"); } catch { /* private window */ }
@@ -5611,11 +5643,13 @@ document.addEventListener("click", (e) => {
     for (const v of [$("#rv-v"), $("#viewer-v")]) if (cxlOn && cxlW.has(v) && v === cxlVideo()) { cxlGet(v).catch(() => {}); cxlDraw(v); }
     return;
   }
+  const redo = e.target.closest("[data-cxl-again]");
+  if (redo) { const v = redo.closest("#viewer-cxl") ? $("#viewer-v") : $("#rv-v"), st = cxlW.get(v); if (st) { st.n = 0; st.bad = false; cxlGet(v).catch(() => {}); } return; }
   if (e.target.closest(".cxm-open")) { const v = cxlVideo(); e.target.closest("button").blur(); return cxM.v ? cxmClose() : cxmOpen(v); }
   const badge = e.target.closest(".cxl-b, .cxl-hid [data-h]");
   if (badge) {                                             // its clearest frame, with the box to say yes or no
     const v = badge.closest("#viewer-cxl") ? $("#viewer-v") : $("#rv-v"), of = cxlW.get(v)?.d, b = badge.dataset.h ? of?.hidden?.[+badge.dataset.h] : of?.badges?.[+badge.dataset.b]; if (!b || cxM.busy) return;
-    badge.blur(); const play = cxM.v ? cxM.play : !v.paused; if (cxM.v) cxmClose(false);
+    badge.blur(); cxlSee(v); const play = cxM.v ? cxM.play : !v.paused; if (cxM.v) cxmClose(false);
     v.pause(); rv.touched = true; v.currentTime = b.t; if (v.id === "rv-v") rvLanded(b.t);
     return cxmOpen(v, { t: b.t, name: b.name, play });
   }
@@ -9876,6 +9910,7 @@ function renderReview() {
 // --- Review on a wide screen: the video as large as it can be, one bar under it, the rest beside it ---------
 // The parts are the ones Highlights and phones use; they move into the bar and the panel, and back home.
 const rvWide = () => innerWidth > 1100 && !$("#review").classList.contains("hl");
+const rvCard = () => rvWide() || (innerWidth <= 640 && !$("#review").classList.contains("hl"));      // the concepts have their own card
 const rvHomes = new Map();
 function rvPut(slot, els, on) {
   if (!rvHomes.size) for (const s of ["#rv .head", "#rv .rv-ht", "#rv-file", "#rv-pos", "#rv-settle", "#rv-cxl", "#rv-crit", "#rv-grades", "#rv-prev", "#rv-next"]) { const el = $(s), m = document.createComment(s); el.before(m); rvHomes.set(el, m); }
@@ -9890,13 +9925,15 @@ function rvPlace() {
   rvPut("#rv-list", [q("#rv-pos")], on);
   rvPut("#rv-id", [q("#rv .rv-ht")], on);
   rvPut("#rv-s-settle", [q("#rv-settle")], on);
-  if (!full) rvPut("#rv-s-cx", [q("#rv-cxl")], on);
+  const card = rvCard(); box.classList.toggle("cxc", card);
+  if (!full) rvPut("#rv-s-cx", [q("#rv-cxl")], card);
   rvPut("#rv-s-crit", [q("#rv-crit")], on);
   const bar = [q("#rv-prev"), q("#rv-grades"), q("#rv-next"), q("#rv-file")];
   if (on && full) rvPut("#rv-bar", bar.filter((x) => x.classList.contains("rv-nav-b")), false);      // full screen shows only the player: its arrows ride along
   else rvPut("#rv-bar", bar, on);
   if ($("#review").classList.contains("active") && !hlShowing()) $("#side-smart").hidden = on && !box.hidden;      // its lists open from the panel
-  if (rvPlace.was !== on) { rvPlace.was = on; const v = $("#rv-v"); if (on && cxlW.has(v)) cxlGet(v).catch(() => {}); cxlDraw(v); }
+  rvPlace.was = on;
+  if (rvPlace.card !== card) { rvPlace.card = card; const v = $("#rv-v"); cxlResume(v); cxlDraw(v); }
   rvFit();
 }
 // the video takes the room that's left once the bar, down to the grade buttons, is on screen
@@ -9913,7 +9950,7 @@ function rvFit() {
   set("--rvw", Math.floor(Math.min(room * 16 / 9, box.clientWidth - (innerWidth >= 3000 ? 420 : 320) - 14)) + "px");
   set("--rvp", Math.floor(sc.clientHeight - top - 10) + "px");
 }
-if (window.ResizeObserver) { const ro = new ResizeObserver(() => requestAnimationFrame(() => (rvPlace.was === rvWide() ? rvFit() : rvPlace()))); for (const s of ["#content", "#warm-banner", "#rv", "#rv .head", "#rv-cxl", "#rv-settle", "#rv-grades"]) { const el = $(s); if (el) ro.observe(el); } }
+if (window.ResizeObserver) { const ro = new ResizeObserver(() => requestAnimationFrame(() => (rvPlace.was === rvWide() && rvPlace.card === rvCard() ? rvFit() : rvPlace()))); for (const s of ["#content", "#warm-banner", "#rv", "#rv .head", "#rv-cxl", "#rv-settle", "#rv-grades"]) { const el = $(s); if (el) ro.observe(el); } }
 document.addEventListener("fullscreenchange", () => requestAnimationFrame(rvPlace));
 $("#rv-sub")?.addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;

@@ -228,9 +228,10 @@ class CriteriaMixin:
         answers at once even while an ingest keeps the machine busy."""
         if not wait:
             hit = self.__dict__.get("_crit_cache") or self.__dict__.get("_crit_last")
-            if hit is not None and hit[0] == self._crit_stamp():
-                return hit[1]
-            self._crit_rebuild_soon()
+            if self._hl_loaded(self._model_name()) is not None:      # (while the library loads, minutes on a big one: what's here now)
+                if hit is not None and hit[0] == self._crit_stamp():
+                    return hit[1]
+                self._crit_rebuild_soon()
             if hit is not None:
                 return hit[1]
             # nothing learned yet: the answer counts are cheap and current; the models come behind
