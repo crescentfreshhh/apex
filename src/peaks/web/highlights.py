@@ -569,7 +569,8 @@ class HighlightsMixin:
         others = [r for r in pool if r["scene_id"] != sid]
         chips: list[dict] = []
         pending = False
-        for slug, name in self._hl_concepts():
+        off = self._cx_off()
+        for slug, name in [x for x in self._hl_concepts() if x[0] not in off]:
             sc = self._hl_concept_scores(slug)
             if sc is None:          # not worked out yet — unless the warm found it can't be scored now
                 pending = pending or slug not in self.__dict__.get("_hl_unscorable", set())

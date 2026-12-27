@@ -59,11 +59,12 @@ class RecipesMixin:
         v = reg.get(part["slug"])
         if v is not None and v.get("created") != part.get("created"):
             v = None
-        return {"slug": part["slug"], "name": (v or part).get("name") or part["slug"], "missing": v is None}
+        return {"slug": part["slug"], "name": (v or part).get("name") or part["slug"], "missing": v is None, "off": bool((v or {}).get("off"))}
 
     def _rcp_view(self, rid: str, r: dict, reg: dict) -> dict:
         out = {"id": rid, "name": r["name"], **{k: [self._rcp_part(p, reg) for p in r.get(k) or []] for k in ("with", "without")}}
         out["missing"] = [p["name"] for k in ("with", "without") for p in out[k] if p["missing"]]
+        out["paused"] = [p["name"] for k in ("with", "without") for p in out[k] if p["off"]]
         return out
 
     def recipes(self, new: bool = True) -> list[dict]:
@@ -239,10 +240,21 @@ class RecipesMixin:
         reg = self._cx_reg()
         return [reg[s].get("name", s) for s in slugs if self._cx_probe(s) is None]
 
+    def _rcp_off(self, slugs) -> list[str]:
+        reg, off = self._cx_reg(), self._cx_off()
+        return [reg[s].get("name", s) for s in slugs if s in off]
+
+    @staticmethod
+    def _rcp_paused(names: list[str]) -> str:
+        """Without a part it would be another recipe, so it waits."""
+        return f"Paused: “{'”, “'.join(names)}” {'are' if len(names) > 1 else 'is'} off"
+
     def recipe_preview(self, with_, without=()) -> dict:
         """What this mix would play: how much, six of its best frames, and each part on its own."""
         w, n = self._rcp_check(with_, without)
         reg = self._cx_reg()
+        if off := self._rcp_off(w + n):
+            return {"pending": False, "paused": off, "untaught": [], "scenes": 0, "moments": 0, "parts": [], "frames": []}
         if bare := self._rcp_untaught(w + n):
             return {"pending": False, "untaught": bare, "scenes": 0, "moments": 0, "parts": [], "frames": []}
         m = self._rcp_match(w, n)
@@ -271,6 +283,8 @@ class RecipesMixin:
             w, n = self._rcp_check(with_, without)
             reg = self._cx_reg()
             name = " + ".join(reg[s].get("name", s) for s in w)
+        if off := self._rcp_off(w + n):
+            raise LookupError(self._rcp_paused(off) + ". Turn it back on in Concepts to play it")
         if bare := self._rcp_untaught(w + n):
             raise LookupError(f"teach “{'”, “'.join(bare)}” first: mark a few yes and no")
         m = self._rcp_match(w, n)
@@ -290,6 +304,8 @@ class RecipesMixin:
         w, n = ([p["slug"] for p in view[k]] for k in ("with", "without"))
         if view["missing"]:
             return {**out, "note": f"“{'”, “'.join(view['missing'])}” was deleted. Edit the recipe to play it."}
+        if view["paused"]:
+            return {**out, "note": self._rcp_paused(view["paused"]) + ". Turn it back on in Concepts, or edit the recipe."}
         if bare := self._rcp_untaught(w + n):
             return {**out, "note": f"Teach “{'”, “'.join(bare)}” first: mark a few yes and no."}
         m = self._rcp_match(w, n)

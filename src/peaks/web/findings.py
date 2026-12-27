@@ -134,7 +134,7 @@ class FindingsMixin:
 
     def _fnd_concepts(self) -> tuple[list[dict], list[dict]]:
         """(the ones it goes by, the ones that aren't taught well enough yet)"""
-        flat = [c for c in self._visual_concepts() if not c["vr"]]
+        flat = [c for c in self._visual_concepts() if not c["vr"] and not c["off"]]
         ok = sorted((c for c in flat if c["trained"] and c["reliability"] == "taught well"), key=lambda c: -(c["yes"] + c["no"]))
         return ok[:MOST_CONCEPTS], [c for c in flat if c not in ok]
 
@@ -259,8 +259,9 @@ class FindingsMixin:
             sigs = self._fnd_sigs(idx, ok, graded)
             waiting = sigs is None                       # the frames it needs aren't all in memory yet
             stale = sigs is not None and sigs[1] != d.get("sig")
+        used = reg.keys() - self._cx_off()
         name = lambda s: reg[s].get("name", s)  # noqa: E731
-        cards = {k: [{**c, "names": [name(s) for s in c["concepts"]]} for c in d.get(k) or [] if all(s in reg for s in c["concepts"])]
+        cards = {k: [{**c, "names": [name(s) for s in c["concepts"]]} for c in d.get(k) or [] if all(s in used for s in c["concepts"])]
                  for k in ("more", "less")}
         return {**cards, "ready": bool(d), "stale": stale, "loading": idx is None or waiting, "at": d.get("at"), "best": d.get("best", 0),
                 "others": d.get("others", 0), "need": NEED, "used": len(d.get("used") or []), "taught": len(ok),

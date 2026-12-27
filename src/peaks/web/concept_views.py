@@ -108,10 +108,10 @@ class ConceptViewsMixin:
         return {str(r["scene_id"]): r for _, r in new}
 
     def _new_concepts(self) -> list[dict]:
-        return [c for c in self._visual_concepts() if not c["vr"] and c["trained"] and c["reliability"] != "needs more examples"]
+        return [c for c in self._visual_concepts() if not c["vr"] and not c["off"] and c["trained"] and c["reliability"] != "needs more examples"]
 
     def _new_recipes(self) -> list[dict]:
-        return [r for r in self.recipes(new=False) if not r["missing"]]
+        return [r for r in self.recipes(new=False) if not r["missing"] and not r["paused"]]
 
     def _new_sig(self, idx, keys: list[str], concepts, recipes) -> str:
         try:
@@ -155,8 +155,9 @@ class ConceptViewsMixin:
         d = self._new_read()
         if not (d.get("concepts") or d.get("recipes")):
             return {"recipes": {}, "concepts": {}}, {}
-        new = self._new_scenes()
-        return {k: {i: hit for i, xs in (d.get(k) or {}).items() if (hit := [x for x in xs if x[0] in new])} for k in ("recipes", "concepts")}, new
+        new, off = self._new_scenes(), self._cx_off()       # (what it was matched with may be off by now)
+        out = {"concepts": off, "recipes": {r["id"] for r in self.recipes(new=False) if r["paused"]} if off else set()}
+        return {k: {i: hit for i, xs in (d.get(k) or {}).items() if i not in out[k] and (hit := [x for x in xs if x[0] in new])} for k in ("recipes", "concepts")}, new
 
     def _new_counts(self, kind: str) -> dict[str, int]:
         return {i: len(xs) for i, xs in self._new_live()[0][kind].items()}

@@ -1991,7 +1991,7 @@ function fdTop() {                                                      // what 
   document.querySelector("#explore > .head").hidden = !!c; $("#explore").classList.toggle("cxpage", !!c); $("#explore").classList.toggle("deep", fd.trail.length > 1);
   el.hidden = !(c || s?.kind === "frame"); if (el.hidden) { el.innerHTML = ""; el.of = null; return; }
   if (c) {
-    const is = JSON.stringify([c.slug, c.name, !!c.trained, (c.frames || []).map((f) => f.thumb)]), how = `<div class="cx-meter">${cxMeter(c)}<span class="faint">${c.yes} yes, ${c.no} no</span></div><div class="small">${cxDn(c)}</div>`;
+    const is = JSON.stringify([c.slug, c.name, !!c.trained, !!c.off, (c.frames || []).map((f) => f.thumb)]), how = `<div class="cx-meter">${cxMeter(c)}<span class="faint">${c.yes} yes, ${c.no} no</span></div><div class="small">${cxDn(c)}</div>`;
     if (el.of === is) { const m = el.querySelector(".fd-m"); if (m.how !== how) m.innerHTML = m.how = how; return; }      // only the numbers: a slider you're holding stays yours
     el.of = is;
     el.innerHTML = `<div class="fd-c" data-cx="${esc(c.slug)}"><div class="fd-c-t"><h1>${esc(c.name)}${cxTag(c)}</h1><div class="fd-m">${how}</div>
@@ -6455,7 +6455,7 @@ const CF_LISTS = new Set(["performer_ids", "pnames", "studios", "tags", "tags_no
 const cfArr = (x) => (x == null || x === "" ? [] : Array.isArray(x) ? x : [x]);
 // --- concepts: your own words, learned from a few marks (Concepts) ------------------------
 let cxList = [];
-const cxTrained = () => cxList.filter((c) => c.trained);
+const cxTrained = () => cxList.filter((c) => c.trained && !c.off);      // the ones to sort and filter by: not those you turned off
 const cxFull = (c) => c.name + (c.vr ? " (VR)" : "");
 function cxName(slug) { const c = cxList.find((x) => x.slug === slug); return c ? cxFull(c) : slug; }
 async function loadConcepts(render = false) {
@@ -6470,7 +6470,7 @@ async function loadConcepts(render = false) {
   }
   const ps = $("#perf-sort");                            // and in the Performers page's
   if (ps) { const cur = ps.value; ps.querySelectorAll("option[data-cx]").forEach((o) => o.remove());
-    for (const c of cxList) if (c.trained && !c.vr && (c.kind || "visual") === "visual") ps.insertAdjacentHTML("beforeend", `<option data-cx value="cx:${esc(c.slug)}">Most “${esc(c.name)}”</option>`);
+    for (const c of cxList) if (c.trained && !c.off && !c.vr && (c.kind || "visual") === "visual") ps.insertAdjacentHTML("beforeend", `<option data-cx value="cx:${esc(c.slug)}">Most “${esc(c.name)}”</option>`);
     if ([...ps.options].some((o) => o.value === cur)) ps.value = cur; }
   cxBkRoom();
   if (render) renderConcepts();
@@ -6515,12 +6515,12 @@ function cxSetSide(vr, load = true) {
 }
 $("#cx-side")?.addEventListener("click", (e) => { const s = e.target.closest("[data-side]"); if (s) cxSetSide(s.dataset.side === "vr"); });
 $("#cx-side")?.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.target.closest("[data-side]")?.click(); } });
-const cxTag = (c) => (c.vr ? ' <span class="cx-vr">VR</span>' : "");
+const cxTag = (c) => (c.vr ? ' <span class="cx-vr">VR</span>' : "") + (c.off ? ' <span class="cx-off">Off</span>' : "");
 const cxVisual = () => cxList.filter((c) => (c.kind || "visual") === "visual" && !!c.vr === cxVr);   // sound & motion concepts live in their explorers
 let cxOrder = (() => { try { return localStorage.getItem("peaks.cxOrder") || "last"; } catch { return "last"; } })();
 const CX_BY = {
   last: (a, b) => (b.last || 0) - (a.last || 0),
-  need: (a, b) => !!a.done - !!b.done || a.trained - b.trained || (a.accuracy ?? 0) - (b.accuracy ?? 0) || a.yes + a.no - b.yes - b.no,
+  need: (a, b) => !!b.off - !!a.off || !!a.done - !!b.done || a.trained - b.trained || (a.accuracy ?? 0) - (b.accuracy ?? 0) || a.yes + a.no - b.yes - b.no,
   az: (a, b) => a.name.localeCompare(b.name),
 };
 // what kind of thing each one is. Only you say: nothing is guessed from the name
@@ -6543,17 +6543,32 @@ document.addEventListener("click", (e) => {
   p.then((ok) => { if (ok === false) renderConcepts(); });
 });
 // done: you're happy with it as it is. A note to yourself: it can still be taught, and nothing it shows changes
-let cxDnOnly = "";                                         // the list shows: "" all, "open" (in progress) or "done"
+let cxDnOnly = "";                                         // the list shows: "" all, "open" (in progress), "done" or "off"
 const cxDn = (c) => { const d = c.done, more = d && (d.relearned ? "Relearned with a new picture model. Worth a quick look" : d.since ? `${plural(d.since, "mark")} since` : "");
-  return `<div class="cx-dn"><span>${d ? more || "Nothing more to do" : cxNextUp(c)}</span>${c.trained ? `<button class="btn sm ${d ? "on" : "ghost"}" data-cx-done aria-pressed="${!!d}" aria-label="${esc(c.name)}: done" title="${d ? `Marked done ${new Date(d.at * 1000).toLocaleDateString()}. Click to reopen it` : "You're happy with it as it is. You can still teach it, and reopen it any time"}">${d ? "✓ Done" : "Mark done"}</button>` : ""}</div>`; };
+  return `<div class="cx-dn"><span>${c.off ? "Off: Peaks doesn't use it until you turn it on." : d ? more || "Nothing more to do" : cxNextUp(c)}</span>${c.trained ? `<button class="btn sm ${d ? "on" : "ghost"}" data-cx-done aria-pressed="${!!d}" aria-label="${esc(c.name)}: done" title="${d ? `Marked done ${new Date(d.at * 1000).toLocaleDateString()}. Click to reopen it` : "You're happy with it as it is. You can still teach it, and reopen it any time"}">${d ? "✓ Done" : "Mark done"}</button>` : ""}${c.trained || c.off ? `<button class="cx-sw" role="switch" data-cx-on aria-checked="${!c.off}" aria-label="Use ${esc(c.name)}" title="${c.off ? "Use it again: player, suggested grades, new scenes, recipes and lists" : "Stop using it while you work on it. You can still teach it, and your marks stay"}"><i></i>${c.off ? "Off" : "On"}</button>` : ""}</div>`; };
+// one at a time, in the order you clicked, and only the last click has a say in what's shown
+let cxSent = Promise.resolve(); const cxClicks = {};
+const cxSay = (slug, what, body) => (cxSent = cxSent.catch(() => {}).then(() => api(`/api/concepts/${encodeURIComponent(slug)}/${what}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })));
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-cx-done]"); if (!b) return;
   const slug = b.closest("[data-cx]")?.dataset.cx, c = cxList.find((x) => x.slug === slug); if (!c) return;
-  const was = c.done, on = !was, seq = c._dn = (c._dn || 0) + 1, draw = () => { renderConcepts(); fdTop(); };
-  c.done = on ? { at: Date.now() / 1000, since: 0, relearned: false } : null; draw();
+  const was = c.done, wasOff = c.off, on = !was, seq = cxClicks[slug] = (cxClicks[slug] || 0) + 1, draw = () => { renderConcepts(); fdTop(); };
+  c.done = on ? { at: Date.now() / 1000, since: 0, relearned: false } : null; if (on) c.off = false; draw();
   (b.isConnected ? b : [...document.querySelectorAll(`[data-cx="${CSS.escape(slug)}"] [data-cx-done]`)].find((x) => x.offsetParent))?.focus({ preventScroll: true });
-  try { await api(`/api/concepts/${encodeURIComponent(slug)}/done`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ done: on }) }); }
-  catch (err) { if (c._dn === seq) { c.done = was; draw(); } toast(err.message, true); }
+  try { await cxSay(slug, "done", { done: on }); if (on && wasOff && cxClicks[slug] === seq) loadConcepts(true); }
+  catch (err) { if (cxClicks[slug] === seq) { c.done = was; c.off = wasOff; draw(); } toast(err.message, true); }
+});
+// off while you work on it: nothing goes by it, and you can still teach it
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-cx-on]"); if (!b) return;
+  const slug = b.closest("[data-cx]")?.dataset.cx, c = cxList.find((x) => x.slug === slug); if (!c) return;
+  const was = [c.off, c.done], on = !!c.off, seq = cxClicks[slug] = (cxClicks[slug] || 0) + 1, held = () => document.activeElement === document.body;
+  const draw = () => { renderConcepts(); fdTop(); }, back = () => { if (held()) [...document.querySelectorAll(`[data-cx="${CSS.escape(slug)}"] [data-cx-on]`)].find((x) => x.offsetParent)?.focus({ preventScroll: true }); };
+  c.off = !on; if (!on) c.done = null; draw(); back();
+  try {
+    await cxSay(slug, "on", { on });
+    if (cxClicks[slug] === seq) { await loadConcepts(true); back(); }      // the sort menus and new-scene counts go by it too
+  } catch (err) { if (cxClicks[slug] === seq) { [c.off, c.done] = was; draw(); } toast(err.message, true); }
 });
 // all the unsorted ones in one list: a click each, or 1, 2, 3 on the keyboard
 function cxSortAll() {
@@ -6598,32 +6613,32 @@ const cxNextUp = (c) => (/^taught well/.test(c.next || "") ? "Taught well. More 
 const cxYesBtn = (c) => (c.yes ? `<button class="cx-yb" data-cx-yesses title="See every frame you said yes to, and take some out">${c.yes} yes</button>` : "0 yes");
 // on a phone: a row each, the rest of what you can do with it behind ⋯
 let cxRowOpen = "";
-const cxRow = (c) => { const on = c.slug === cxRowOpen, go = c.trained ? "data-cx-find" : "data-cx-teach"; return `<div class="cx-row ${on ? "on" : ""}" data-cx="${esc(c.slug)}">
+const cxRow = (c) => { const on = c.slug === cxRowOpen, go = c.trained ? "data-cx-find" : "data-cx-teach"; return `<div class="cx-row ${on ? "on" : ""} ${c.off ? "off" : ""}" data-cx="${esc(c.slug)}">
     <button class="cx-row-p" ${go} aria-label="${c.trained ? "Open" : "Teach"} ${esc(c.name)}">${cxStrip({ frames: (c.frames || []).slice(0, 1) })}</button>
     <button class="cx-row-t" ${go}><b>${esc(c.name)}${cxTag(c)}</b><span>${c.done ? `<span class="cx-tick">✓ Done${c.accuracy != null ? `, ${cxPc(c.accuracy)}%` : ""}</span>` : cxShort(c)}</span><span class="faint">${c.yes} yes, ${c.no} no${c.fix ? ` · ${c.fix} to look over` : ""}</span></button>
     <button class="btn pri" data-cx-teach>Teach</button><button class="btn ghost" data-cx-row aria-expanded="${on}" aria-label="More for ${esc(c.name)}">⋯</button>
-    ${on ? `<div class="cx-row-m">${cxDn(c)}${cxBk(c)}${cxStrictRow(c)}<div class="row"><button class="btn" data-cx-yesses>Yes frames</button>${c.trained ? `<button class="btn" data-cx-cat>Catalogue</button><a class="btn" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank">Megaboard</a>` : ""}${c.new ? `<button class="btn" data-new="concept" data-id="${esc(c.slug)}">Play ${plural(c.new, "new scene")}</button>` : ""}${c.fix ? '<button class="btn" data-cx-check>Look over</button>' : ""}<button class="btn" data-cx-ren>Rename</button><button class="btn danger" data-cx-del>Forget</button></div></div>` : ""}</div>`; };
+    ${on ? `<div class="cx-row-m">${cxDn(c)}${cxBk(c)}${cxStrictRow(c)}<div class="row"><button class="btn" data-cx-yesses>Yes frames</button>${c.trained ? `${c.off ? "" : '<button class="btn" data-cx-cat>Catalogue</button>'}<a class="btn" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank">Megaboard</a>` : ""}${c.new ? `<button class="btn" data-new="concept" data-id="${esc(c.slug)}">Play ${plural(c.new, "new scene")}</button>` : ""}${c.fix ? '<button class="btn" data-cx-check>Look over</button>' : ""}<button class="btn" data-cx-ren>Rename</button><button class="btn danger" data-cx-del>Forget</button></div></div>` : ""}</div>`; };
 $("#cx-list")?.addEventListener("click", (e) => { const b = e.target.closest("[data-cx-row]"); if (b) { const s = b.closest("[data-cx]").dataset.cx; cxRowOpen = cxRowOpen === s ? "" : s; renderConcepts(); } });
 function renderConcepts() {
   const box = $("#cx-list"); if (!box) return;
-  const all = cxSorted(), q = ($("#cx-find").value || "").trim().toLowerCase(), of = (k) => all.filter((c) => (c.bucket || "none") === k), dn = (cs, k) => cs.filter((c) => !k || !!c.done === (k === "done"));
+  const all = cxSorted(), q = ($("#cx-find").value || "").trim().toLowerCase(), of = (k) => all.filter((c) => (c.bucket || "none") === k), dn = (cs, k) => cs.filter((c) => !k || (c.off ? "off" : c.done ? "done" : "open") === k);
   if (cxBkOnly && !of(cxBkOnly).length) cxBkOnly = "";      // you sorted the last one: back to all
   if (cxDnOnly && !dn(all, cxDnOnly).length) cxDnOnly = "";
   const inBk = cxBkOnly ? of(cxBkOnly) : all, vis = dn(inBk, cxDnOnly).filter((c) => c.name.toLowerCase().includes(q)), un = of("none").length;
   $("#cx-kinds").hidden = !all.length;
-  $("#cx-kinds").innerHTML = `<div class="seg">${[["", "All", all.length], ...Object.entries(CX_BK).map(([k, [n]]) => [k, n, of(k).length]), ["none", "Not sorted", un]].map(([k, n]) => [k, n, dn(k ? of(k) : all, cxDnOnly).length]).map(([k, n, m]) => `<button data-k="${k}" class="${k === cxBkOnly ? "on" : ""}" aria-pressed="${k === cxBkOnly}" ${m || k === cxBkOnly ? "" : "disabled"}>${n} <span class="n">${m}</span></button>`).join("")}</div><div class="seg" role="group" aria-label="Done or not">${[["", "All"], ["open", "In progress"], ["done", "Done"]].map(([k, n]) => [k, n, dn(inBk, k).length]).map(([k, n, m]) => `<button data-dn="${k}" class="${k === cxDnOnly ? "on" : ""}" aria-pressed="${k === cxDnOnly}" ${m || k === cxDnOnly ? "" : "disabled"}>${n} <span class="n">${m}</span></button>`).join("")}</div>${un ? `<button class="btn sm pri" data-sortall>Sort ${plural(un, "concept")}</button>` : ""}`;
+  $("#cx-kinds").innerHTML = `<div class="seg">${[["", "All", all.length], ...Object.entries(CX_BK).map(([k, [n]]) => [k, n, of(k).length]), ["none", "Not sorted", un]].map(([k, n]) => [k, n, dn(k ? of(k) : all, cxDnOnly).length]).map(([k, n, m]) => `<button data-k="${k}" class="${k === cxBkOnly ? "on" : ""}" aria-pressed="${k === cxBkOnly}" ${m || k === cxBkOnly ? "" : "disabled"}>${n} <span class="n">${m}</span></button>`).join("")}</div><div class="seg" role="group" aria-label="How far along">${[["", "All"], ["open", "In progress"], ["done", "Done"], ["off", "Off"]].map(([k, n]) => [k, n, dn(inBk, k).length]).map(([k, n, m]) => `<button data-dn="${k}" class="${k === cxDnOnly ? "on" : ""}" aria-pressed="${k === cxDnOnly}" ${m || k === cxDnOnly ? "" : "disabled"}>${n} <span class="n">${m}</span></button>`).join("")}</div>${un ? `<button class="btn sm pri" data-sortall>Sort ${plural(un, "concept")}</button>` : ""}`;
   $("#cx-tools").hidden = all.length < 2;
   const fix = all.filter((c) => c.fix).length; $("#cx-check").innerHTML = `Check-up${fix ? ` <span class="n">${fix}</span>` : ""}`;
   document.querySelectorAll("#cx-order [data-o]").forEach((x) => x.classList.toggle("on", x.dataset.o === cxOrder));
   if (isPhone() && vis.length) { box.innerHTML = vis.map(cxRow).join(""); return; }
-  box.innerHTML = vis.length ? vis.map((c) => `<div class="cx-card" data-cx="${esc(c.slug)}">
+  box.innerHTML = vis.length ? vis.map((c) => `<div class="cx-card ${c.off ? "off" : ""}" data-cx="${esc(c.slug)}">
       <button class="cx-yes" ${c.trained ? "data-cx-find" : "data-cx-teach"} aria-label="${c.trained ? "Open" : "Teach"} ${esc(c.name)}">${cxStrip(c)}<i>No yes frames yet</i></button>
       <div class="cx-body"><b ${c.trained ? "data-cx-find" : "data-cx-teach"}>${esc(c.name)}${cxTag(c)}</b>
         <div class="small">${cxRel(c.reliability)} <span class="faint">· ${cxYesBtn(c)} · ${c.no} no</span></div>
         <div class="cx-meter">${cxMeter(c)}</div><div class="small">${cxDn(c)}</div>${cxEyes(c)}${cxBk(c)}${cxStrictRow(c)}
           ${c.new ? `<button class="btn sm ghost cx-fix" data-new="concept" data-id="${esc(c.slug)}" title="Added in the last two weeks, not graded yet">Play ${plural(c.new, "new scene")}</button>` : ""}${c.fix ? `<button class="btn sm ghost cx-fix" data-cx-check>${plural(c.fix, "thing")} to look over</button>` : ""}
         <div class="cx-acts"><button class="btn sm pri" data-cx-teach>Teach</button>
-          ${c.trained ? `<button class="btn sm ghost" data-cx-find title="The moments that show it">Results</button><button class="btn sm ghost" data-cx-cat title="The Catalogue, most of this first">Catalogue</button>
+          ${c.trained ? `<button class="btn sm ghost" data-cx-find title="The moments that show it">Results</button>${c.off ? "" : '<button class="btn sm ghost" data-cx-cat title="The Catalogue, most of this first">Catalogue</button>'}
           <a class="btn sm ghost" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank" title="A megaboard of its strongest moments">Megaboard</a>` : ""}
           <span class="grow"></span><button class="btn sm ghost" data-cx-ren title="Give it another name">Rename</button><button class="btn sm ghost" data-cx-del title="Forget this concept and your marks for it" aria-label="Forget ${esc(c.name)}">✕</button></div></div></div>`).join("")
     : `<p class="faint small">${all.length ? (q ? "No concept by that name here." : "None of these. Pick another above.") : cxVr ? "No VR concepts yet. Teach one here, or name a pattern in Discover." : "No concepts yet."}</p>`;
@@ -6674,7 +6689,7 @@ function cxpDraw() {
   cxP.rows = rows.map((c) => c.name);
   const name = (n) => { const k = q ? n.toLowerCase().indexOf(q) : -1; return k < 0 ? esc(n) : `${esc(n.slice(0, k))}<b>${esc(n.slice(k, k + q.length))}</b>${esc(n.slice(k + q.length))}`; };
   const row = (k, cls, html) => `<div class="cxp-r ${cls}" role="option" id="cxp-${k}" data-cxp="${k}" aria-selected="${k === cxP.at}">${html}</div>`;
-  let html = rows.map((c, k) => row(k, "", `<span class="cxp-n">${name(c.name)}${!q && maybe.includes(c.slug) ? '<i>fits this batch</i>' : c.bucket ? `<i>${CX_BK[c.bucket][0]}</i>` : ""}</span>${cxShort(c)}<span class="cxp-m">${c.yes} yes · ${c.no} no</span>`)).join("");
+  let html = rows.map((c, k) => row(k, "", `<span class="cxp-n">${name(c.name)}${!q && maybe.includes(c.slug) ? '<i>fits this batch</i>' : c.bucket ? `<i>${CX_BK[c.bucket][0]}</i>` : ""}${c.off ? "<i>Off</i>" : ""}</span>${cxShort(c)}<span class="cxp-m">${c.yes} yes · ${c.no} no</span>`)).join("");
   if (s && i.id !== "rcp-add" && !cxNamed(i.value, i.id)) { html += row(rows.length, "new", `<span class="cxp-n">New concept: “${esc(i.value.trim())}”</span>`); cxP.rows.push(i.value.trim()); }
   if (!html) return cxpClose();
   cxP.at = Math.min(cxP.at, cxP.rows.length - 1);
@@ -10221,14 +10236,15 @@ async function hlLoadRadio() {
 }
 // --- Recipes: a mix of your concepts, played like a list ------------------------------------------
 let rcpList = [], rcpAsk = 0;
+const rcpPaused = (names) => `Paused: “${names.join("”, “")}” ${names.length > 1 ? "are" : "is"} off`;
 const rcpNow = () => rcpList.find((r) => r.id === hl.recipe);
 const rcpEmpty = (h, p, btn = "") => { $("#rv-empty").innerHTML = `<h2>${h}</h2><p class="muted">${p}</p>${btn ? `<div class="rcp-empty">${btn}</div>` : ""}`; };
 const RCP_NEW = '<button class="btn pri" data-rcp-new>New recipe</button>', RCP_EDIT = '<button class="btn pri" data-rcp-edit>Edit recipe</button>';
 $("#rv-empty")?.addEventListener("click", (e) => { if (e.target.closest("[data-rcp-new]")) rcpOpen(); else if (e.target.closest("[data-rcp-edit]")) rcpOpen(rcpNow()); });
 function rcpBar() {
   const el = $("#rcp-bar"); el.hidden = hl.source !== "recipe"; if (el.hidden) return;
-  el.innerHTML = rcpList.map((r) => `<button class="btn sm ${r.id === hl.recipe ? "on" : ""} ${r.missing.length ? "miss" : ""}" data-rcp="${r.id}" aria-pressed="${r.id === hl.recipe}" title="${esc(r.missing.length ? `“${r.missing.join("”, “")}” was deleted: edit it to play it` : r.id === hl.recipe ? "Deal it again" : `Play ${r.name}`)}">${esc(r.name)}${r.new ? ` <span class="faint" title="New scenes that match, not graded yet">${r.new} new</span>` : ""}</button>`).join("")
-    + (rcpNow() ? `<button class="btn sm ghost" data-rcp-edit>Edit</button>${rcpNow().missing.length ? "" : `<a class="btn sm ghost" href="/megaboard/?src=recipe&key=${encodeURIComponent(hl.recipe)}" target="_blank" title="Play this recipe on the megaboard">Megaboard</a>`}` : "") + '<button class="btn sm ghost" data-rcp-new>+ New recipe</button>';
+  el.innerHTML = rcpList.map((r) => `<button class="btn sm ${r.id === hl.recipe ? "on" : ""} ${r.missing.length || r.paused.length ? "miss" : ""}" data-rcp="${r.id}" aria-pressed="${r.id === hl.recipe}" title="${esc(r.missing.length ? `“${r.missing.join("”, “")}” was deleted: edit it to play it` : r.paused.length ? rcpPaused(r.paused) : r.id === hl.recipe ? "Deal it again" : `Play ${r.name}`)}">${esc(r.name)}${r.new ? ` <span class="faint" title="New scenes that match, not graded yet">${r.new} new</span>` : ""}</button>`).join("")
+    + (rcpNow() ? `<button class="btn sm ghost" data-rcp-edit>Edit</button>${rcpNow().missing.length || rcpNow().paused.length ? "" : `<a class="btn sm ghost" href="/megaboard/?src=recipe&key=${encodeURIComponent(hl.recipe)}" target="_blank" title="Play this recipe on the megaboard">Megaboard</a>`}` : "") + '<button class="btn sm ghost" data-rcp-new>+ New recipe</button>';
 }
 async function hlLoadRecipe() {
   const g = ++rcpAsk, mine = () => g === rcpAsk && hl.source === "recipe" && hlShowing();
@@ -10317,7 +10333,7 @@ function rcpAdd(name) {
 function rcpDraw() {
   const box = $("#rcp"), n = rcpB.parts.length, i = $("#rcp-add"), left = rcpRest().length;
   i.disabled = n >= 6 || !left; i.placeholder = n >= 6 ? "That's the most a recipe takes: 6" : left ? "Add a concept…" : n ? "That's all your taught Flat concepts" : "Teach a Flat concept in the Lab first";
-  box.querySelector(".rcp-parts").innerHTML = rcpB.parts.map((p, k) => `<div class="rcp-p ${p.no ? "no" : ""} ${p.missing ? "gone" : ""}"><button type="button" class="w" data-p="${k}" title="${p.no ? "Moments without it. Click for with." : "Moments with it. Click for without."}">${p.no ? "Without" : "With"}</button><span>${esc(rcpNameOf(p))}${p.missing ? " (deleted)" : ""}</span><button type="button" class="x" data-p="${k}" aria-label="Remove ${esc(rcpNameOf(p))}">✕</button></div>`).join("");
+  box.querySelector(".rcp-parts").innerHTML = rcpB.parts.map((p, k) => `<div class="rcp-p ${p.no ? "no" : ""} ${p.missing ? "gone" : ""}"><button type="button" class="w" data-p="${k}" title="${p.no ? "Moments without it. Click for with." : "Moments with it. Click for without."}">${p.no ? "Without" : "With"}</button><span>${esc(rcpNameOf(p))}${p.missing ? " (deleted)" : cxList.find((c) => c.slug === p.slug)?.off ? " (off)" : ""}</span><button type="button" class="x" data-p="${k}" aria-label="Remove ${esc(rcpNameOf(p))}">✕</button></div>`).join("");
   if (!rcpB.named) $("#rcp-name").value = rcpSuggest();
   $("#rcp-e").textContent = "";
   box.querySelector("[type=submit]").disabled = !rcpB.parts.some((p) => !p.no) || rcpB.parts.some((p) => p.missing);
@@ -10342,6 +10358,7 @@ async function rcpLook(g) {
     const again = () => { if (g !== rcpB.gen || !box.isConnected) return; if (document.hidden) rcpB.t = setTimeout(again, 1000); else rcpLook(g); };
     rcpB.t = setTimeout(again, 1000); return;
   }
+  if (d.paused?.length) return say("Paused", `${d.paused.map((x) => `“${esc(x)}”`).join(", ")} ${d.paused.length > 1 ? "are" : "is"} off. It plays once you turn ${d.paused.length > 1 ? "them" : "it"} back on in Concepts.`);
   if (d.untaught.length) return say("Not ready yet", `Teach ${d.untaught.map((x) => `“${esc(x)}”`).join(", ")} first: mark a few yes and no.`);
   const weak = rcpB.parts.map((p) => cxList.find((c) => c.slug === p.slug)).filter((c) => c && c.reliability !== "taught well");
   const why = d.scenes < 10 && d.parts.length > 1 ? `${d.parts.map((p) => `${esc(p.name)}: <b>${plural(p.scenes, "scene")}</b>`).join(". ")}. ${d.parts.every((p) => p.with) ? `${d.parts.length === 2 ? "Both" : "All"} at the same moment` : "The whole mix in one moment"}: <b>${d.scenes.toLocaleString()}</b>.` : "";

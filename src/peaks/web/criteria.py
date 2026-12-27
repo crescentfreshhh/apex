@@ -120,7 +120,7 @@ class CriteriaMixin:
 
         means = self._scene_means()
         try:
-            concepts = [self.concept_scene_scores(slug) for slug, _ in self.trained_concepts()]
+            concepts = [self.concept_scene_scores(slug) for slug, _ in self._cx_in_use()]
         except Exception:  # noqa: BLE001
             concepts = []
         usual = [float(np.mean(list(c.values()))) if c else 0.0 for c in concepts]     # a flat concept says nothing about a VR scene

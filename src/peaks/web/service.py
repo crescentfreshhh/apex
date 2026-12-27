@@ -1704,12 +1704,12 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         tiers.append({"key": "unsaved", "label": "No saved moments yet"})
         try:                                      # your trained concepts, each a channel
             concepts = [{"key": c["slug"], "label": c["name"] + (" (VR)" if c.get("vr") else ""), "kind": c.get("kind", "visual")}
-                        for c in self.concepts() if c.get("trained")]
+                        for c in self.concepts() if c.get("trained") and not c.get("off")]
         except Exception:  # noqa: BLE001 — concepts are extra
             concepts = []
         return {"tag": self.cfg.markers.tag_name, "collections": self.list_collections(),
                 "tiers": tiers, "concepts": concepts,
-                "recipes": [{"key": r["id"], "label": r["name"]} for r in self.recipes() if not r["missing"]]}
+                "recipes": [{"key": r["id"], "label": r["name"]} for r in self.recipes() if not r["missing"] and not r["paused"]]}
 
     def run_playlist(self, job=None, tags=None, log=None) -> dict:
         """(Re)build the megaboard playlist from Stash markers → the mounted

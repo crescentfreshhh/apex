@@ -384,7 +384,7 @@ class ConceptsMixin:
                     seen.setdefault(x.scene_id or x.key, x)
             rep = v.get("report") or {}
             out.append({"slug": slug, "name": v.get("name", slug), "kind": "visual", "vr": self._cx_is_vr(slug), "yes": pos, "no": neg,
-                        "bucket": v.get("bucket"), "done": self._cx_done(v, mine), "strict": self._cx_strict(slug, reg), "fix": fix.get(slug, 0),
+                        "bucket": v.get("bucket"), "done": self._cx_done(v, mine), "off": bool(v.get("off")), "strict": self._cx_strict(slug, reg), "fix": fix.get(slug, 0),
                         "trained": bool(rep.get("trained")), **self._cx_standing(v, pos, neg),
                         "trained_at": rep.get("at"),
                         "last": max([x.ts or 0.0 for x in mine] + [v.get("created", 0) or 0]),
@@ -929,7 +929,7 @@ class ConceptsMixin:
         out.update(key=key, times=[round(float(x), 2) for x in times])
         D = None
         for c in self._visual_concepts():
-            probe = self._cx_probe(c["slug"]) if c["vr"] == out["vr"] and c["reliability"] != "needs more examples" else None
+            probe = self._cx_probe(c["slug"]) if not c["off"] and c["vr"] == out["vr"] and c["reliability"] != "needs more examples" else None
             if probe is None:
                 continue
             p, more = X @ probe[0] + probe[1], self._cx_more(c["slug"])
@@ -1461,6 +1461,7 @@ class ConceptsMixin:
         return c, hits, {"moments": len(hits), "scenes": len({h.scene_id for h in hits})}
 
     def trained_concepts(self, vr: bool | None = None) -> list[tuple[str, str]]:
-        """[(slug, name)] of concepts with a probe for the active model; `vr`: one side's."""
+        """[(slug, name)] of concepts with a probe for the active model; `vr`: one side's. The ones you
+        turned off too: `_cx_in_use` leaves those out."""
         return [(c["slug"], c["name"]) for c in self._visual_concepts()
                 if vr in (None, c["vr"]) and self._cx_probe(c["slug"]) is not None]

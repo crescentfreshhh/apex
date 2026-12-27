@@ -395,7 +395,7 @@ class ZoomMixin:
         concepts = []
         try:
             vr = str(sid) in self._cx_vr_scenes()
-            for slug, _ in self.trained_concepts():
+            for slug, _ in self._cx_in_use():
                 w, b = self._cx_probe(slug)
                 own = self._cx_is_vr(slug) == vr            # the other side's says nothing either way
                 concepts.append((slug, 1.0 / (1.0 + np.exp(-(vecs @ w + b))) if own else np.full(len(vecs), 0.5)))
@@ -439,7 +439,7 @@ class ZoomMixin:
 
         shape = list(FEATURES)
         try:
-            shape += [f"concept:{slug}" for slug, _ in self.trained_concepts()]
+            shape += [f"concept:{slug}" for slug, _ in self._cx_in_use()]
         except Exception:  # noqa: BLE001
             pass
         sense = {}

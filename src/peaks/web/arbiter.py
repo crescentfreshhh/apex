@@ -207,7 +207,7 @@ class ArbiterMixin:
     def _arb_concept_table(self, rows, vr: bool = False):
         """Your own concepts (flat scenes', or VR's) as a (names, scene_id → row, z-scored scene × concept) table, or None."""
         try:
-            trained = self.trained_concepts(vr=vr)
+            trained = self._cx_in_use(vr=vr)
         except Exception:  # noqa: BLE001
             return None
         if not trained:

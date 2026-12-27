@@ -74,14 +74,22 @@ class ConceptGradeMixin:
         return d if d is not None and d["model"] == self._model_name() else None
 
     def _cxg_ver(self, model):
-        """Suggestions made with an older table are made again; None when they don't use one."""
-        return self._cxg_stamp() if getattr(model, "concepts", None) else None
+        """Suggestions made with an older table, or before you turned one of its concepts on or off,
+        are made again; None when they don't use one."""
+        got = getattr(model, "concepts", None)
+        if not got:
+            return None
+        off = self._cx_off()
+        off = sorted(off & {s.removesuffix(WHOLE) for s in got["step"].slugs}) if off else []
+        return (*(self._cxg_stamp() or ()), *off) if off else self._cxg_stamp()
 
-    def _cxg_rows(self, slugs: list[str], scenes: list) -> np.ndarray:
-        """Scene × `slugs` (+ WHOLE: of the whole scene) for these scenes; nan where it isn't known."""
+    def _cxg_rows(self, slugs: list[str], scenes: list, every: bool = False) -> np.ndarray:
+        """Scene × `slugs` (+ WHOLE: of the whole scene) for these scenes; nan where it isn't known, and
+        for a concept you turned off (unless `every`)."""
         out, t = np.full((len(scenes), len(slugs)), np.nan, np.float32), self._cxg_table()
         if t is not None:
-            col, r = {s: i for i, s in enumerate(t["slugs"])}, np.array([t["rows"].get(str(s), -1) for s in scenes], int)
+            off = set() if every else self._cx_off()
+            col, r = {s: i for i, s in enumerate(t["slugs"]) if s not in off}, np.array([t["rows"].get(str(s), -1) for s in scenes], int)
             for whole in (False, True):
                 T = t["B" if whole else "A"]
                 js = [j for j, s in enumerate(slugs) if s.endswith(WHOLE) == whole and s.removesuffix(WHOLE) in col]
@@ -90,7 +98,8 @@ class ConceptGradeMixin:
         return out
 
     def _cxg_concepts(self) -> list[str]:
-        """The ones that can count: flat, seen (not heard), and taught enough."""
+        """The ones that can count: flat, seen (not heard), and taught enough. One that's off is kept up
+        to date too, so turning it on takes effect at once."""
         return [c["slug"] for c in self._visual_concepts() if not c["vr"] and c["trained"] and c["reliability"] != "needs more examples"]
 
     # --- made behind the scenes ------------------------------------------------------------
@@ -118,7 +127,7 @@ class ConceptGradeMixin:
             sig = None if sig is None else self._hl_hash(sig, self._cx_strict(slug, reg), marks)
             i = old.get(slug)
             if i is not None and (sig is None or (was["B"] is not None and was["of"] == of and was["sigs"][i] == sig)):      # the same, or can't be scored just now
-                A[:, j], B[:, j] = self._cxg_rows([slug, slug + WHOLE], scenes).T
+                A[:, j], B[:, j] = self._cxg_rows([slug, slug + WHOLE], scenes, every=True).T
                 sigs.append(was["sigs"][i] if was["of"] == of else "")
             elif sig is None:
                 sigs.append("")
@@ -219,10 +228,12 @@ class ConceptGradeMixin:
         from .concepts import OF_MOST
 
         t = self._cxg_table()
-        if t is None or not t["slugs"]:
-            return None, {"concepts_waiting": bool(self._cxg_concepts())}
+        off = self._cx_off()
+        slugs = [s for s in t["slugs"] if s not in off] if t is not None else []
+        if not slugs:
+            return None, {"concepts_waiting": bool(set(self._cxg_concepts()) - off)}
         reg = self._cx_reg()
-        cols = t["slugs"] + [s + WHOLE for s in t["slugs"] if t["B"] is not None and (reg.get(s) or {}).get("bucket") in OF_MOST]
+        cols = slugs + [s + WHOLE for s in slugs if t["B"] is not None and (reg.get(s) or {}).get("bucket") in OF_MOST]
         A = self._cxg_rows(cols, scenes)
         at = np.flatnonzero(np.isfinite(A).any(axis=1))
         many: dict[str, int] = {}
@@ -231,7 +242,7 @@ class ConceptGradeMixin:
                 many[p] = many.get(p, 0) + 1
         voice = [max((who[i] or {}).get("performers") or [], key=lambda p: (many[p], p), default=f"scene {scenes[i]}") for i in at]
         got, rep = prove(P[at], A[at], [y[i] for i in at], np.array(voice, dtype=str), cols, classes)
-        return (None if got is None else {**got, "at": at}), {**rep, "concepts": len(t["slugs"])}
+        return (None if got is None else {**got, "at": at}), {**rep, "concepts": len(slugs)}
 
     def _cxg_apply(self, model, sids: list, P: np.ndarray) -> np.ndarray:
         """The grade model's probabilities, with your concepts counted in when they've earned it."""

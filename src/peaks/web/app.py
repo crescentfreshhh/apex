@@ -3144,6 +3144,13 @@ def create_app(cfg=None):
         """{done: true | false}: you're happy with it as it is."""
         return _rcp(service.concept_done, name, bool(body.get("done")))
 
+    @app.post("/api/concepts/{name}/on")
+    def concepts_on(name: str, body: dict = Body(...)):
+        """{on: true | false}: whether Peaks goes by it. Off, it can still be taught."""
+        if not isinstance(body.get("on"), bool):
+            raise HTTPException(400, "on is true or false")
+        return _rcp(service.concept_on, name, body["on"])
+
     @app.get("/api/concepts-checkup")
     async def concepts_checkup(vr: bool = False):
         """Marks to look over and concepts that show the same thing, as the background found them."""

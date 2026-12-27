@@ -12,6 +12,7 @@ show the same thing. It never changes a mark: it asks. It's worked out in the ba
 from __future__ import annotations
 
 import json
+import threading
 import time
 
 import numpy as np
@@ -128,11 +129,67 @@ class CheckupMixin:
             if on:
                 if not (reg[slug].get("report") or {}).get("trained"):
                     raise ValueError("teach this concept first — mark a few yes and no")
+                was_off = reg[slug].pop("off", False)       # happy with it: it's used again
                 reg[slug]["done"] = {"at": time.time(), "marks": sum(self._cx_store().counts(slug)), "models": self._cx_models()}
             else:
+                was_off = False
                 reg[slug].pop("done", None)
             self._cx_save_reg(reg)
-        return {"slug": slug, "done": self._cx_done(reg[slug], []) if on else None}
+        if was_off:
+            self._cx_use_changed()
+        return {"slug": slug, "done": self._cx_done(reg[slug], []) if on else None, "off": bool(reg[slug].get("off"))}
+
+    def concept_on(self, name_or_slug: str, on: bool) -> dict:
+        """Off: Peaks doesn't go by it anywhere until it's on again (→ see `_cx_off`). Your marks, what
+        it learned and its settings stay, and it can still be taught and looked at."""
+        with self._cx_lock():
+            slug, reg = self._cx_slug_of(name_or_slug), self._cx_reg()
+            v = reg[slug]
+            if not on and not (v.get("report") or {}).get("trained"):
+                raise ValueError("teach this concept first — mark a few yes and no")
+            changed = bool(v.get("off")) == bool(on)
+            if on:
+                v.pop("off", None)
+            else:
+                v["off"] = True
+                v.pop("done", None)                          # you're working on it again
+            if changed:
+                self._cx_save_reg(reg)
+        if changed:
+            self._cx_use_changed()
+        return {"slug": slug, "off": not on, "done": self._cx_done(v, [])}
+
+    def _cx_off(self) -> set[str]:
+        """The concepts you turned off."""
+        return {s for s, v in self._cx_reg().items() if v.get("off")}
+
+    def _cx_in_use(self, vr: bool | None = None) -> list[tuple[str, str]]:
+        """`trained_concepts`, without the ones you turned off."""
+        off = self._cx_off()
+        return [x for x in self.trained_concepts(vr=vr) if x[0] not in off]
+
+    def _cx_use_changed(self) -> None:
+        """New scenes, findings and the grade model go by other concepts now. Behind the scenes, and
+        once, however many you turned on or off in a row."""
+        from .concepts import WARM_AFTER
+
+        self._cx_warm_soon()
+        old = self.__dict__.pop("_cx_use_t", None)
+        if old is not None:
+            old.cancel()
+
+        def run():
+            if getattr(self, "_tier_training", False):       # that one started with the old list
+                return arm()
+            self._retrain_soon()
+
+        def arm():
+            t = self._cx_use_t = threading.Timer(WARM_AFTER, run)
+            t.daemon = True
+            t.start()
+        rep = self._tier_model_state()["report"] or {}
+        if "concepts" in rep or "concepts_waiting" in rep:   # only when suggested grades look at concepts at all
+            arm()
 
     def _cx_done(self, v: dict, marks: list) -> dict | None:
         """When you called it done, and what changed since: marks made or taken back, or a new model."""
