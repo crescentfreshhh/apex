@@ -47,6 +47,7 @@ def _svc(n):
     svc = SimpleNamespace(
         _meta={"3": {"tags": ["Virtual Reality"]}},
         hidden_scene_ids=lambda: set(),
+        _excluded_performers=lambda: set(),
         scene_meta=lambda ids: {},
         clip_spans=lambda pairs: [(t, t + 5) for _k, t in pairs],
         clip_span=lambda k, t: (t, t + 5),
