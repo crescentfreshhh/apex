@@ -69,15 +69,29 @@ def _reset_tier_state():
     set_retired(())
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _no_pass_by_itself():
+    """A mark on a concept, or turning one on or off, starts a background pass a minute later. The state
+    folder comes from the environment, so one left by an earlier test would write into a later test's.
+    None ever starts by itself here: a test that wants one asks for it."""
+    try:
+        import peaks.web.concepts as cm
+    except ImportError:                                  # web extras not installed
+        yield
+        return
+    was, cm.WARM_AFTER = cm.WARM_AFTER, 86400.0
+    yield
+    cm.WARM_AFTER = was
+
+
 @pytest.fixture(autouse=True)
-def _no_leftover_concept_pass(monkeypatch):
-    """A mark on a concept starts a background pass a minute later. The state folder comes from
-    the environment, so one left by an earlier test would write into a later test's folder."""
+def _no_leftover_concept_pass():
+    """And none that a test did start is still at it in the next."""
     import threading
 
     yield
     for t in threading.enumerate():
-        if isinstance(t, threading.Timer) and getattr(t.function, "__name__", "") == "highlights_warm":
+        if isinstance(t, threading.Timer) and (getattr(t.function, "__name__", "") == "highlights_warm" or "_cx_use_changed" in getattr(t.function, "__qualname__", "")):
             t.cancel()
     for t in threading.enumerate():
         if t.name == "peaks-highlights-warm":
