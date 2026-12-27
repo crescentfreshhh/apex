@@ -232,7 +232,9 @@ def test_a_scenes_strips_show_where_its_concepts_are(svc, monkeypatch):
         assert abs(frm - look * 20) <= 6 and abs(to - (look + 1) * 20) <= 6 and frm <= best <= to and sure > 0.6
     assert _files(svc._state_dir()) == before
     svc._index = {}
-    assert svc.scene_concepts("f20") == {"ready": False, "vr": False, "key": None, "times": [], "strips": [], "badges": []}
+    none = {"vr": False, "key": None, "times": [], "strips": [], "badges": []}
+    assert svc.scene_concepts("f20") == {"ready": True, **none}                    # nothing loaded and no file of its own: not scanned
+    assert svc.scene_concepts("nobody") == {"ready": False, **none}
 
 
 def test_looks_are_badges_outfits_are_both(svc, monkeypatch):

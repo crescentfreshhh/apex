@@ -2,6 +2,7 @@
 changed nothing keeps it; anything that drops it gets it reloaded in the
 background; pages can ask whether it's loading."""
 
+import time
 import types
 
 import pytest
@@ -124,9 +125,18 @@ def test_rewarm_reloads_a_cold_index_when_idle(tmp_path, monkeypatch):
 
     monkeypatch.setenv("PEAKS_WARM_ON_START", "1")
     svc = _svc(tmp_path)
-    for busy in ("ingest", "embed", "warmup", "library"):
+    for busy in ("ingest", "warmup", "library"):
         jobs = _Jobs(running={busy})
         assert app_mod._rewarm(svc, jobs) is None and jobs.started == []
+    for busy in ("embed", "fix"):                             # hours long: nothing loaded doesn't wait for those…
+        jobs = _Jobs(running={busy})
+        assert app_mod._rewarm(svc, jobs) is not None and jobs.started == ["warmup"]
+        jobs = _Jobs(running={busy, "ingest"})
+        assert app_mod._rewarm(svc, jobs) is None
+    svc._warm_no_room = time.monotonic()                      # …but there was no memory for it a moment ago
+    jobs = _Jobs(running={"embed"})
+    assert app_mod._rewarm(svc, jobs) is None and jobs.started == []
+    del svc._warm_no_room
     jobs = _Jobs()
     assert app_mod._rewarm(svc, jobs) is not None and jobs.started == ["warmup"]
     svc._index[svc._model_name()] = SENTINEL                  # warm already: nothing to do

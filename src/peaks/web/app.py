@@ -4661,15 +4661,21 @@ def _start_closer(service: Service, jobs: JobManager):
 def _rewarm(service: Service, jobs: JobManager):
     """The main index got dropped (an embed added scenes, an ingest freed memory
     for Stash, a delete…): reload it in the background now, so whoever opens
-    Peaks next doesn't wait a minute on blank cards. Waits for heavy jobs;
+    Peaks next doesn't wait a minute on blank cards. Waits for heavy jobs, except
+    that a library that isn't loaded at all doesn't wait hours for an embed to end;
     honours PEAKS_WARM_ON_START=0."""
     import os
 
     if os.environ.get("PEAKS_WARM_ON_START", "1").strip().lower() in ("0", "false", "no", "off"):
         return None
-    if service.warm_status()["building"] or any(jobs.running(k) for k in _WARM_WAIT_FOR):
+    import time as _t
+
+    cold = not service.index_loaded()
+    if service.warm_status()["building"] or any(jobs.running(k) for k in _WARM_WAIT_FOR if not (cold and k in ("embed", "fix"))):
         return None
-    if service.index_loaded():
+    if cold and _t.monotonic() - service.__dict__.get("_warm_no_room", float("-inf")) < 600:
+        return None                                # there was no memory for it a moment ago
+    if not cold:
         if service.index_state() != "stale":
             return None
         try:   # deletes since the last build: one rebuild now that nothing heavy runs

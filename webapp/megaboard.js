@@ -1442,9 +1442,9 @@ async function loadSource(src, opts = {}) {
   const tick = setInterval(() => {      // a long load shows it's still working
     if (isStale(tok) || State.loadingTok !== tok) return clearInterval(tick);
     const s = Math.round((Date.now() - t0) / 1000);
-    if (s >= 2) setStatus(`loading ${channelName()}… ${s}s`);
+    if (s >= 2 && !State.waiting) setStatus(`loading ${channelName()}… ${s}s`);
   }, 1000);
-  State.loadingTok = tok;
+  State.loadingTok = tok; State.waiting = "";
   State.source = src;
   tierPruned.clear();                      // a fresh load reads the tiers anew
   State.sourceSpec = specForSource(src);   // pivots override this below
@@ -1457,6 +1457,9 @@ async function loadSource(src, opts = {}) {
   syncFloorVisibility();
   setStatus("loading…");
   try {
+    if (!NO_LIBRARY(src)) await libraryReady(tok);
+    if (isStale(tok)) return;
+    State.waiting = "";
     if (src === "shuffle" && fyMinScore > 0) {
       // shuffle within the taste floor: a uniform random draw of moments above it
       State.searchMode = true;
@@ -1627,6 +1630,22 @@ async function loadSource(src, opts = {}) {
   syncFloorVisibility(); syncNav();
   State.loadingTok = null;
   buildBoard(parseInt(document.getElementById("grid").value, 10));
+}
+
+// Most channels are picked from the whole library, which Peaks keeps in memory. Not
+// loaded yet (just started, say): ask for it, show how far it is, and go on by itself.
+const NO_LIBRARY = (src) => (src === "shuffle" || src.startsWith("tag:") || src.startsWith("collection:")) && !(fyMinScore > 0);
+async function libraryReady(tok) {
+  for (let idle = 0; !isStale(tok);) {
+    if (document.hidden) { await new Promise((ok) => document.addEventListener("visibilitychange", ok, { once: true })); continue; }
+    let w;
+    try { w = await navApi(tok, "/api/warm?start=true"); } catch { return; }
+    if (w.loaded) return;
+    if (w.building) idle = 0; else if (++idle > 4) return;     // nothing is loading it (switched off, or no memory): the channel asks for itself
+    State.waiting = "Loading your library" + (w.total ? ` · ${(w.done || 0).toLocaleString()} of ${w.total.toLocaleString()} scenes` : "") + "…";
+    setStatus(State.waiting);
+    await new Promise((ok) => setTimeout(ok, 1500));
+  }
 }
 
 async function initSources(initial) {

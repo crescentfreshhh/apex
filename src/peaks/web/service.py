@@ -882,6 +882,8 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 job.progress["done"] = (
                     job.progress.get("done", 0) + (1 if msg.lstrip().startswith("+") else 0)
                 )
+            if msg.lstrip().startswith("+") and embedder.name == self._model_name():
+                self._grow_index(embedder.name)        # a long pass: what's done so far shows up on the pages
 
         decoding: dict = {}
 
@@ -897,6 +899,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         # list before the work starts, so a crash halfway doesn't lose the ones that were done
         new = {str(sc.id): scene_key(sc) for sc in pending if scene_key(sc) not in sigs} if sigs is not None and self._clip_follows(embedder.name) else {}
         self.add_clip_followup(new)
+        self._embed_live = True
         try:
             stats = embed_library(
                 pending, sampler, embedder, cache,
@@ -908,6 +911,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 should_skip=should_skip,
             )
         finally:
+            self._embed_live = False
             if new:                            # stopped, rejected or failed: they come back when the main model has them
                 have = cache.signatures(embedder.name)
                 self.drop_clip_followup(i for i, k in new.items() if k not in have)
@@ -2056,11 +2060,12 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         """The in-memory search index for `model`, built lazily and cached.
 
         A cached index is normally reused until an embed pass finishes (which
-        calls invalidate_index). Two exceptions keep live views honest during an
+        calls refresh_index_soon). Two exceptions keep live views honest during an
         in-progress embed: an *empty* cached index is always rebuilt (so the
         first embedded frames show up), and with `refresh=True` the index is
-        rebuilt whenever the cache has grown since it was built (so the swipe
-        trainer's candidate pool keeps expanding as scenes embed)."""
+        rebuilt in the background when the cache has grown since it was built (so
+        the swipe trainer's candidate pool keeps expanding as scenes embed), while
+        this and every other page go on with the loaded one."""
         model = model or self._model_name()
         idx = self._index.get(model)                   # the common case: loaded — no lock at all
         if refresh and idx is not None and idx.size:
@@ -2071,6 +2076,10 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 refresh = False                            # (each yes rewrote the whole 4 GB snapshot)
             else:
                 last[model] = _t.time()
+        if refresh and idx is not None and idx.size and not _rebuild and model == self._model_name():
+            if len(EmbeddingCache(self.cfg.embedding.cache_dir).keys(model)) != getattr(idx, "source_key_count", -1):
+                self._grow_index(model)                # beside this one: never let go of what every page reads
+            refresh = False
         if idx is not None and idx.size and not _rebuild and not refresh:
             return idx
         builds = self.__dict__.setdefault("_index_builds", {})     # model → Event while a build runs
@@ -2121,8 +2130,11 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         self._index_building = _t.time()
         self._build_last = {"done": 0, "total": len(keys)}
         try:
+            t0 = _t.monotonic()
             idx = SearchIndex(cache, model).build(keys, on_progress=progress)
             idx.source_key_count = len(keys)
+            if model == self._model_name():
+                self._index_took, self._index_grown = _t.monotonic() - t0, _t.monotonic()
             with self._index_lock:
                 self._index[model] = idx
                 self._index_stale.discard(model)
@@ -2296,6 +2308,25 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 lk.release()
         threading.Thread(target=run, name="peaks-index-refresh", daemon=True).start()
 
+    GROW_LEAST, GROW_MOST, GROW_SHARE = 300.0, 3600.0, 30.0
+
+    def _grow_index(self, model: str) -> bool:
+        """Bring the loaded library up to date while scenes are still being embedded.
+        Each time writes the whole matrix again (10 GB on a big library), so it waits
+        thirty times as long as the last one took: an hour at most, minutes on a small one."""
+        import time as _t
+
+        with self._index_lock:
+            idx = self._index.get(model)
+        if idx is None or not getattr(idx, "size", 0) or model != self._model_name():
+            return False
+        gap = min(self.GROW_MOST, max(self.GROW_LEAST, self.GROW_SHARE * self.__dict__.get("_index_took", 0.0)))
+        if _t.monotonic() - self.__dict__.get("_index_grown", float("-inf")) < gap:
+            return False
+        self._index_grown = _t.monotonic()
+        self.refresh_index_soon(model)
+        return True
+
     def rebuild_stale_index(self, job=None) -> dict:
         """The scheduler's once-when-idle rebuild after deletes. With room for
         two copies it's built beside the old one (pages keep working) and
@@ -2312,11 +2343,12 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             before = self._index.get(m)
             beside = before is not None and self._index_room(cache, m, keys, old=None)
         if beside:
-            self._index_rebuilding = _t.time()
+            self._index_rebuilding, t0 = _t.time(), _t.monotonic()
             try:
                 idx = SearchIndex(cache, m).build(keys)
             finally:
                 self._index_rebuilding = None
+            self._index_took, self._index_grown = _t.monotonic() - t0, _t.monotonic()
             idx.source_key_count = len(keys)
             with self._index_lock:
                 if self._index.get(m) is before:      # nothing newer was installed while this built
@@ -2328,6 +2360,8 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             from . import memwatch
 
             memwatch.malloc_trim()
+        elif before is not None and self.__dict__.get("_embed_live"):
+            return {"rebuilt": False, "reason": "embed"}     # pages keep the old one until the embed is through
         else:
             try:
                 idx = self.index(m, _rebuild=True)
@@ -2384,6 +2418,9 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             f"Loading embeddings · {done:,} / {n:,} scenes", 0.05 + 0.8 * done / max(1, n))
         try:
             idx = self.index(model)
+        except IndexMemoryError:
+            self._warm_no_room = _t.monotonic()          # not again straight away
+            raise
         finally:
             self._build_progress = None
         say("Loading taste scores", 0.88)

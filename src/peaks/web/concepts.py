@@ -61,6 +61,7 @@ DEEP = 8                       # …and this many of them from the further half 
 FEWEST = 20                    # its surest scenes: never a claim about fewer
 EYES_FROM, EYES_AGAIN = 20, 12 # marks before "both" is put to the test, and new marks before it's tested again
 EYES_WIN = 0.05                # …and how much better another choice must be to replace the one in use
+OWN_KEPT = 4                   # scenes read from their own file, kept for a moment
 CLOSE = 4.0                    # seconds: the two models' frames of one moment
 LOAD_AGAIN = 600.0             # no room to load the text-search frames: how long before trying again
 
@@ -869,17 +870,62 @@ class ConceptsMixin:
 
     # --- in the player ---------------------------------------------------------------------
 
+    def _cx_scene_frames(self, sid: str) -> tuple:
+        """(key, times, vectors) of a scene's frames: from the loaded library, else from the
+        scene's own file. A scene scanned a minute ago isn't in the library yet (it's
+        brought up to date now and then), and right after a start nothing is loaded at all.
+        (key, [], []) when it isn't scanned; key None when nobody knows its file."""
+        from ..cache import EmbeddingCache, path_key
+
+        model = self._model_name()
+        idx, none = self._hl_loaded(model), np.zeros(0, np.float32)
+        key = idx.sid_key.get(sid) if idx is not None else None
+        a, b = idx._key_rows.get(key, (0, 0)) if key else (0, 0)
+        if b > a:
+            return key, idx.times[a:b], idx.rows(a, b)
+        try:
+            row = next((r for r in self._catalogue_all() if str(r.get("scene_id")) == sid), None)
+        except Exception:  # noqa: BLE001 — Stash can't be reached
+            row = None
+        if not row or not (row.get("fingerprint") or row.get("path")):
+            return key, none, none
+        key = str(row.get("fingerprint") or path_key(row["path"]))
+        kept = self.__dict__.setdefault("_cx_own", {})          # the last few, for going back and marking
+        try:
+            cache = EmbeddingCache(self.cfg.embedding.cache_dir)
+            at = (model, key, cache._file(key, model).stat().st_mtime_ns)
+            got = kept.get(at)
+            if got is None:
+                got = cache.load(key, model)[:2]
+                while len(kept) >= OWN_KEPT:
+                    kept.pop(next(iter(kept), None), None)
+                kept[at] = got
+        except Exception:  # noqa: BLE001 — not scanned yet (or its file is being written)
+            return key, none, none
+        return key, got[0], got[1]
+
+    def _cx_vector(self, idx, key: str, t: float):
+        """An example's frame: from the loaded library, else from its scene's own file."""
+        v = idx.vector_at(key, t) if idx is not None else None
+        if v is None:
+            try:
+                from ..cache import EmbeddingCache
+
+                got = EmbeddingCache(self.cfg.embedding.cache_dir).load_near(key, self._model_name(), [t])[1]
+                v = np.asarray(got[0], np.float32) if len(got) else None
+            except Exception:  # noqa: BLE001 — that scene is gone
+                pass
+        return v
+
     def scene_concepts(self, scene_id: str) -> dict:
         """What the player shows: where this scene has your concepts (the strongest
         few, as stretches), the looks and outfits in it as badges, and the times of its
         frames, for marking one while you watch. Reads this scene's frames only; nothing is loaded, built or written."""
         sid, idx = str(scene_id), self._hl_loaded(self._model_name())
-        out = {"ready": idx is not None, "vr": sid in self._cx_vr_scenes(), "key": None, "times": [], "strips": [], "badges": []}
-        key = idx.sid_key.get(sid) if idx is not None else None
-        a, b = idx._key_rows.get(key, (0, 0)) if key else (0, 0)
-        if b <= a:
+        key, times, X = self._cx_scene_frames(sid)
+        out = {"ready": idx is not None or key is not None, "vr": sid in self._cx_vr_scenes(), "key": None, "times": [], "strips": [], "badges": []}
+        if not len(times):
             return out
-        times, X = idx.times[a:b], idx.rows(a, b)
         out.update(key=key, times=[round(float(x), 2) for x in times])
         D = None
         for c in self._visual_concepts():
@@ -912,14 +958,12 @@ class ConceptsMixin:
     def scene_concept_mark(self, scene_id: str, name: str, t: float, label: int) -> dict:
         """Yes or no for the frame nearest `t`, on the scene's own side; a new name
         makes a new concept. `undo` is what puts it back as it was."""
-        sid, idx = str(scene_id), self._hl_loaded(self._model_name())
-        key = idx.sid_key.get(sid) if idx is not None else None
-        a, b = idx._key_rows.get(key, (0, 0)) if key else (0, 0)
-        if b <= a:
+        sid = str(scene_id)
+        key, times, _ = self._cx_scene_frames(sid)
+        if not len(times):
             raise LookupError("Peaks hasn't looked at this scene yet")
         if int(label) not in (0, 1):
             raise ValueError("label is 1 (yes) or 0 (no)")
-        times = idx.times[a:b]
         t = round(float(times[int(np.argmin(np.abs(times - float(t))))]), 2)
         vr = sid in self._cx_vr_scenes()
         with self._cx_lock():
@@ -947,12 +991,12 @@ class ConceptsMixin:
     def concept_train(self, name_or_slug: str) -> dict:
         slug = self._cx_slug_of(name_or_slug)
         model = self._model_name()
-        idx = self.index(model)
+        idx = self._hl_loaded(model)             # a mark never waits for the library to load: the examples' own files do
         with self._cx_lock():                    # which training this is: an older one never lands on a newer one
             turn = self._cx_turn = self.__dict__.get("_cx_turn", 0) + 1
         X, y, groups, at = [], [], [], []
         for lab in self._cx_store().for_profile(slug):
-            v = idx.vector_at(lab.key, lab.time)
+            v = self._cx_vector(idx, lab.key, float(lab.time))
             if v is not None:
                 X.append(v)
                 y.append(int(lab.label))
