@@ -608,6 +608,29 @@ class FrameSampler:
             raise SamplerError(f"no frame decoded for {path}@{time}s")
         return PILImage.open(BytesIO(out.stdout)).convert("RGB")
 
+    def grab_sampled(self, path: str, time: float, width: int, off: float = 0.02) -> "Image | None":
+        """The picture at a time the library was sampled at, without unpacking anything else.
+
+        Those are the file's complete frames (sparse mode). `grab_frame` can't know that, and
+        for a time that was rounded down it starts at the complete frame before it and decodes
+        everything in between: seconds, for an 8K file. None when the frame found isn't the one
+        at `time` (within `off` seconds) or nothing came: ask `grab_frame` then."""
+        from PIL import Image as PILImage  # lazy
+
+        vf = ["showinfo", *([vr_crop_filter()] if self._is_vr(path) else []), f"scale='min({int(width)},iw)':-2"]
+        cmd = [self.ffmpeg, "-hide_banner", "-nostats", "-v", "info",
+               "-threads", "1", "-skip_frame", "nokey", "-noaccurate_seek",       # (more threads only hold the first frame back)
+               "-ss", f"{time + off + 0.03:.3f}", "-copyts", "-i", path,
+               "-frames:v", "1", "-vf", ",".join(vf), "-f", "image2pipe", "-vcodec", "mjpeg", "-"]
+        try:
+            out = subprocess.run(cmd, capture_output=True, check=True, timeout=GRAB_TIMEOUT)
+            at = parse_showinfo_times(out.stderr.decode("utf-8", "replace"))
+            if not out.stdout or not at or abs(at[0] - time) > off:
+                return None
+            return PILImage.open(BytesIO(out.stdout)).convert("RGB")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+
     def window_frames(self, path: str, start: float, duration: float, step: float,
                       size: int | None = None) -> list[tuple[float, "Image"]]:
         """Frames every `step` s over [start, start + duration) in one ffmpeg run —

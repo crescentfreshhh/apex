@@ -3874,7 +3874,7 @@ def create_app(cfg=None):
             path = service.refresh_path(key) or path
         try:
             try:
-                data = service.frame_jpeg(path, t, size=size)
+                data = service.frame_quick(key, path, t, size) or service.frame_jpeg(path, t, size=size)
             except Exception as exc:  # noqa: BLE001
                 if t < 1.0 or "no frame decoded" not in str(exc):
                     raise

@@ -7733,6 +7733,28 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         img.convert("RGB").save(buf, format="JPEG", quality=82)
         return buf.getvalue()
 
+    def frame_quick(self, key: str, path: str, time: float, size: int = 320) -> bytes | None:
+        """The same picture, for a time the library was sampled at: several times quicker, most of
+        all for 8K VR. None for any other time, or when it isn't exactly that frame."""
+        import numpy as np
+
+        from ..sampling import FrameSampler
+
+        idx, t = self._hl_loaded(self._model_name()), float(time)
+        a, b = idx._key_rows.get(key, (0, 0)) if idx is not None else (0, 0)
+        off = 0.02 if t < 10000 else 0.06                # an address carries 6 digits of a time
+        if b <= a or np.abs(np.asarray(idx.times[a:b], np.float64) - t).min() > off:
+            return None
+        sampler = FrameSampler(hwaccel=None)
+        sampler.vr_test = self.is_vr_path
+        img = sampler.grab_sampled(path, t, width=size, off=off)
+        if img is None:
+            return None
+        img.thumbnail((size, size))
+        buf = BytesIO()
+        img.save(buf, format="JPEG", quality=82)
+        return buf.getvalue()
+
     # --- thumbnails kept on disk: a file's fingerprint + a time is always the same
     # picture, so each one is decoded once instead of on every Catalogue visit
     _FRAME_PRUNE_EVERY = 200
