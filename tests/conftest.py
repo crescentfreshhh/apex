@@ -42,6 +42,22 @@ def _isolate_measure_state(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_labels(tmp_path, monkeypatch):
+    """Taste marks go to "labels.json" where Peaks runs. Left there by one test, they changed what
+    a later one found, so whether that one passed depended on which ran first."""
+    from peaks.config import ModelingConfig
+
+    real = ModelingConfig.__init__
+
+    def init(self, *a, **k):
+        real(self, *a, **k)
+        if self.labels_path == "labels.json":
+            self.labels_path = str(tmp_path / "labels.json")
+
+    monkeypatch.setattr(ModelingConfig, "__init__", init)
+
+
+@pytest.fixture(autouse=True)
 def _reset_tier_state():
     """Retired/draining tiers are process-wide (peaks.tiers); a Service sets them
     from its settings. Start every test with none, so pure tier tests see the

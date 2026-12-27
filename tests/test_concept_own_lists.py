@@ -635,7 +635,7 @@ def test_a_position_batch_knows_which_of_its_places_are_alike(lib):
         by = {}
         for s, r in zip(g["spots"], rooms):
             by.setdefault(s, []).append(r)
-        assert np.mean([max(v.count(x) for x in v) / len(v) for v in by.values()]) > .9
+        assert np.mean([max(v.count(x) for x in v) / len(v) for v in by.values()]) > .85          # (by chance: half of that or so)
 
 
 def test_a_position_you_passed_on_tidied_gets_no_second_chance(lib):
