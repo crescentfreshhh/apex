@@ -116,6 +116,32 @@ class CheckupMixin:
             self._cx_save_reg(reg)
         return {"slug": slug, "bucket": value or None}
 
+    def _cx_models(self) -> list:
+        """The picture models it learned with: another one means it learns again from your marks."""
+        return [self._model_name(), self._cx_clip_name() or ""]
+
+    def concept_done(self, name_or_slug: str, on: bool) -> dict:
+        """You're happy with it as it is (or not any more). Only a note to you: it can still
+        be taught, and nothing it learned or shows changes."""
+        with self._cx_lock():
+            slug, reg = self._cx_slug_of(name_or_slug), self._cx_reg()
+            if on:
+                if not (reg[slug].get("report") or {}).get("trained"):
+                    raise ValueError("teach this concept first — mark a few yes and no")
+                reg[slug]["done"] = {"at": time.time(), "marks": sum(self._cx_store().counts(slug)), "models": self._cx_models()}
+            else:
+                reg[slug].pop("done", None)
+            self._cx_save_reg(reg)
+        return {"slug": slug, "done": self._cx_done(reg[slug], []) if on else None}
+
+    def _cx_done(self, v: dict, marks: list) -> dict | None:
+        """When you called it done, and what changed since: marks made or taken back, or a new model."""
+        d = v.get("done")
+        if not d or not (v.get("report") or {}).get("trained"):
+            return None
+        new = sum((x.ts or 0.0) > d["at"] for x in marks)
+        return {"at": d["at"], "since": max(new, abs(len(marks) - d["marks"])) if marks else 0, "relearned": d["models"] != self._cx_models()}
+
     def concept_strict_look(self, name_or_slug: str) -> dict:
         """What each notch would show: how many scenes, and the last few that still make it."""
         slug = self._cx_slug_of(name_or_slug)
@@ -439,7 +465,7 @@ class CheckupMixin:
                 moved = [[m["key"], round(float(m["time"]), 2)] for m in marks if (m["key"], round(float(m["time"]), 2)) not in have]
                 p = self._mrg_path()
                 p.parent.mkdir(parents=True, exist_ok=True)
-                note = {"id": f"{time.time():.6f}", "keep": keep, "gone": gone, "entry": reg[gone], "marks": marks, "moved": moved, "recipes": hit}
+                note = {"id": f"{time.time():.6f}", "keep": keep, "gone": gone, "entry": reg[gone], "marks": marks, "moved": moved, "recipes": hit, "done": reg[keep].get("done")}
                 atomic.write_json(p, note, indent=1)         # before anything goes
                 for x in list(store.for_profile(gone)):
                     store.move(x, keep)
@@ -455,6 +481,9 @@ class CheckupMixin:
             if hit:
                 self._rcp_save(rcp)
             self.concept_delete(gone)
+            reg = self._cx_reg()
+            if reg[keep].pop("done", None):                  # it has other marks now: yours to look at again
+                self._cx_save_reg(reg)
         if (reg[keep].get("report") or {}).get("trained") or min(self._cx_store().counts(keep)) >= MIN_EACH:
             self.concept_train(keep)
         return {"slug": keep, "name": reg[keep].get("name", keep), "gone": note["entry"].get("name", gone), "moved": len(moved), "undo": note["id"]}
@@ -472,6 +501,8 @@ class CheckupMixin:
             if gone in reg or keep not in reg:
                 raise LookupError("that merge can't be undone any more")
             reg[gone] = note["entry"]
+            if note.get("done"):
+                reg[keep].setdefault("done", note["done"])
             self._cx_save_reg(reg)
             with LabelStore.editing(self._cx_labels_path()) as store:
                 now = {(x.key, round(float(x.time), 2)): int(x.label) for x in store.for_profile(keep)}

@@ -1991,7 +1991,7 @@ function fdTop() {                                                      // what 
   document.querySelector("#explore > .head").hidden = !!c; $("#explore").classList.toggle("cxpage", !!c); $("#explore").classList.toggle("deep", fd.trail.length > 1);
   el.hidden = !(c || s?.kind === "frame"); if (el.hidden) { el.innerHTML = ""; el.of = null; return; }
   if (c) {
-    const is = JSON.stringify([c.slug, c.name, !!c.trained, (c.frames || []).map((f) => f.thumb)]), how = `<div class="cx-meter">${cxMeter(c)}<span class="faint">${c.yes} yes, ${c.no} no</span></div><div class="cx-meter small"><span>${cxNextUp(c)}</span></div>`;
+    const is = JSON.stringify([c.slug, c.name, !!c.trained, (c.frames || []).map((f) => f.thumb)]), how = `<div class="cx-meter">${cxMeter(c)}<span class="faint">${c.yes} yes, ${c.no} no</span></div><div class="small">${cxDn(c)}</div>`;
     if (el.of === is) { const m = el.querySelector(".fd-m"); if (m.how !== how) m.innerHTML = m.how = how; return; }      // only the numbers: a slider you're holding stays yours
     el.of = is;
     el.innerHTML = `<div class="fd-c" data-cx="${esc(c.slug)}"><div class="fd-c-t"><h1>${esc(c.name)}${cxTag(c)}</h1><div class="fd-m">${how}</div>
@@ -6520,7 +6520,7 @@ const cxVisual = () => cxList.filter((c) => (c.kind || "visual") === "visual" &&
 let cxOrder = (() => { try { return localStorage.getItem("peaks.cxOrder") || "last"; } catch { return "last"; } })();
 const CX_BY = {
   last: (a, b) => (b.last || 0) - (a.last || 0),
-  need: (a, b) => a.trained - b.trained || (a.accuracy ?? 0) - (b.accuracy ?? 0) || a.yes + a.no - b.yes - b.no,
+  need: (a, b) => !!a.done - !!b.done || a.trained - b.trained || (a.accuracy ?? 0) - (b.accuracy ?? 0) || a.yes + a.no - b.yes - b.no,
   az: (a, b) => a.name.localeCompare(b.name),
 };
 // what kind of thing each one is. Only you say: nothing is guessed from the name
@@ -6541,6 +6541,19 @@ document.addEventListener("click", (e) => {
   const slug = b.closest("[data-cx]").dataset.cx, c = cxList.find((x) => x.slug === slug); if (!c) return;
   const p = cxSetBk(slug, c.bucket === b.dataset.bk ? null : b.dataset.bk); renderConcepts();
   p.then((ok) => { if (ok === false) renderConcepts(); });
+});
+// done: you're happy with it as it is. A note to yourself: it can still be taught, and nothing it shows changes
+let cxDnOnly = "";                                         // the list shows: "" all, "open" (in progress) or "done"
+const cxDn = (c) => { const d = c.done, more = d && (d.relearned ? "Relearned with a new picture model. Worth a quick look" : d.since ? `${plural(d.since, "mark")} since` : "");
+  return `<div class="cx-dn"><span>${d ? more || "Nothing more to do" : cxNextUp(c)}</span>${c.trained ? `<button class="btn sm ${d ? "on" : "ghost"}" data-cx-done aria-pressed="${!!d}" aria-label="${esc(c.name)}: done" title="${d ? `Marked done ${new Date(d.at * 1000).toLocaleDateString()}. Click to reopen it` : "You're happy with it as it is. You can still teach it, and reopen it any time"}">${d ? "✓ Done" : "Mark done"}</button>` : ""}</div>`; };
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-cx-done]"); if (!b) return;
+  const slug = b.closest("[data-cx]")?.dataset.cx, c = cxList.find((x) => x.slug === slug); if (!c) return;
+  const was = c.done, on = !was, seq = c._dn = (c._dn || 0) + 1, draw = () => { renderConcepts(); fdTop(); };
+  c.done = on ? { at: Date.now() / 1000, since: 0, relearned: false } : null; draw();
+  (b.isConnected ? b : [...document.querySelectorAll(`[data-cx="${CSS.escape(slug)}"] [data-cx-done]`)].find((x) => x.offsetParent))?.focus({ preventScroll: true });
+  try { await api(`/api/concepts/${encodeURIComponent(slug)}/done`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ done: on }) }); }
+  catch (err) { if (c._dn === seq) { c.done = was; draw(); } toast(err.message, true); }
 });
 // all the unsorted ones in one list: a click each, or 1, 2, 3 on the keyboard
 function cxSortAll() {
@@ -6569,7 +6582,7 @@ function cxSortAll() {
   });
   dlg.addEventListener("close", () => { dlg.remove(); renderConcepts(); });
 }
-$("#cx-kinds")?.addEventListener("click", (e) => { if (e.target.closest("[data-sortall]")) return cxSortAll(); const b = e.target.closest("[data-k]"); if (b) { cxBkOnly = b.dataset.k; renderConcepts(); } });
+$("#cx-kinds")?.addEventListener("click", (e) => { if (e.target.closest("[data-sortall]")) return cxSortAll(); const d = e.target.closest("[data-dn]"); if (d) { cxDnOnly = d.dataset.dn; return renderConcepts(); } const b = e.target.closest("[data-k]"); if (b) { cxBkOnly = b.dataset.k; renderConcepts(); } });
 const cxSorted = () => cxVisual().sort(CX_BY[cxOrder] || CX_BY.last);
 const cxRel = (r) => `<span class="cx-rel ${r === "taught well" ? "ok" : r === "getting there" || r === "checking" ? "mid" : ""}">${esc(r)}</span>`;
 const cxStrip = (c) => (c.frames || []).map((f) => `<img data-lsrc="${f.thumb}&size=640" alt="" />`).join("");
@@ -6587,17 +6600,18 @@ const cxYesBtn = (c) => (c.yes ? `<button class="cx-yb" data-cx-yesses title="Se
 let cxRowOpen = "";
 const cxRow = (c) => { const on = c.slug === cxRowOpen, go = c.trained ? "data-cx-find" : "data-cx-teach"; return `<div class="cx-row ${on ? "on" : ""}" data-cx="${esc(c.slug)}">
     <button class="cx-row-p" ${go} aria-label="${c.trained ? "Open" : "Teach"} ${esc(c.name)}">${cxStrip({ frames: (c.frames || []).slice(0, 1) })}</button>
-    <button class="cx-row-t" ${go}><b>${esc(c.name)}${cxTag(c)}</b><span>${cxShort(c)}</span><span class="faint">${c.yes} yes, ${c.no} no${c.fix ? ` · ${c.fix} to look over` : ""}</span></button>
+    <button class="cx-row-t" ${go}><b>${esc(c.name)}${cxTag(c)}</b><span>${c.done ? '<span class="cx-tick">✓ Done</span> · ' : ""}${cxShort(c)}</span><span class="faint">${c.yes} yes, ${c.no} no${c.fix ? ` · ${c.fix} to look over` : ""}</span></button>
     <button class="btn pri" data-cx-teach>Teach</button><button class="btn ghost" data-cx-row aria-expanded="${on}" aria-label="More for ${esc(c.name)}">⋯</button>
-    ${on ? `<div class="cx-row-m">${cxBk(c)}${cxStrictRow(c)}<div class="row"><button class="btn" data-cx-yesses>Yes frames</button>${c.trained ? `<button class="btn" data-cx-cat>Catalogue</button><a class="btn" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank">Megaboard</a>` : ""}${c.new ? `<button class="btn" data-new="concept" data-id="${esc(c.slug)}">Play ${plural(c.new, "new scene")}</button>` : ""}${c.fix ? '<button class="btn" data-cx-check>Look over</button>' : ""}<button class="btn" data-cx-ren>Rename</button><button class="btn danger" data-cx-del>Forget</button></div></div>` : ""}</div>`; };
+    ${on ? `<div class="cx-row-m">${cxDn(c)}${cxBk(c)}${cxStrictRow(c)}<div class="row"><button class="btn" data-cx-yesses>Yes frames</button>${c.trained ? `<button class="btn" data-cx-cat>Catalogue</button><a class="btn" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank">Megaboard</a>` : ""}${c.new ? `<button class="btn" data-new="concept" data-id="${esc(c.slug)}">Play ${plural(c.new, "new scene")}</button>` : ""}${c.fix ? '<button class="btn" data-cx-check>Look over</button>' : ""}<button class="btn" data-cx-ren>Rename</button><button class="btn danger" data-cx-del>Forget</button></div></div>` : ""}</div>`; };
 $("#cx-list")?.addEventListener("click", (e) => { const b = e.target.closest("[data-cx-row]"); if (b) { const s = b.closest("[data-cx]").dataset.cx; cxRowOpen = cxRowOpen === s ? "" : s; renderConcepts(); } });
 function renderConcepts() {
   const box = $("#cx-list"); if (!box) return;
-  const all = cxSorted(), q = ($("#cx-find").value || "").trim().toLowerCase(), of = (k) => all.filter((c) => (c.bucket || "none") === k);
+  const all = cxSorted(), q = ($("#cx-find").value || "").trim().toLowerCase(), of = (k) => all.filter((c) => (c.bucket || "none") === k), dn = (cs, k) => cs.filter((c) => !k || !!c.done === (k === "done"));
   if (cxBkOnly && !of(cxBkOnly).length) cxBkOnly = "";      // you sorted the last one: back to all
-  const vis = (cxBkOnly ? of(cxBkOnly) : all).filter((c) => c.name.toLowerCase().includes(q)), un = of("none").length;
+  if (cxDnOnly && !dn(all, cxDnOnly).length) cxDnOnly = "";
+  const inBk = cxBkOnly ? of(cxBkOnly) : all, vis = dn(inBk, cxDnOnly).filter((c) => c.name.toLowerCase().includes(q)), un = of("none").length;
   $("#cx-kinds").hidden = !all.length;
-  $("#cx-kinds").innerHTML = `<div class="seg">${[["", "All", all.length], ...Object.entries(CX_BK).map(([k, [n]]) => [k, n, of(k).length]), ["none", "Not sorted", un]].map(([k, n, m]) => `<button data-k="${k}" class="${k === cxBkOnly ? "on" : ""}" aria-pressed="${k === cxBkOnly}" ${m ? "" : "disabled"}>${n} <span class="n">${m}</span></button>`).join("")}</div>${un ? `<button class="btn sm pri" data-sortall>Sort ${plural(un, "concept")}</button>` : ""}`;
+  $("#cx-kinds").innerHTML = `<div class="seg">${[["", "All", all.length], ...Object.entries(CX_BK).map(([k, [n]]) => [k, n, of(k).length]), ["none", "Not sorted", un]].map(([k, n]) => [k, n, dn(k ? of(k) : all, cxDnOnly).length]).map(([k, n, m]) => `<button data-k="${k}" class="${k === cxBkOnly ? "on" : ""}" aria-pressed="${k === cxBkOnly}" ${m || k === cxBkOnly ? "" : "disabled"}>${n} <span class="n">${m}</span></button>`).join("")}</div><div class="seg" role="group" aria-label="Done or not">${[["", "All"], ["open", "In progress"], ["done", "Done"]].map(([k, n]) => [k, n, dn(inBk, k).length]).map(([k, n, m]) => `<button data-dn="${k}" class="${k === cxDnOnly ? "on" : ""}" aria-pressed="${k === cxDnOnly}" ${m || k === cxDnOnly ? "" : "disabled"}>${n} <span class="n">${m}</span></button>`).join("")}</div>${un ? `<button class="btn sm pri" data-sortall>Sort ${plural(un, "concept")}</button>` : ""}`;
   $("#cx-tools").hidden = all.length < 2;
   const fix = all.filter((c) => c.fix).length; $("#cx-check").innerHTML = `Check-up${fix ? ` <span class="n">${fix}</span>` : ""}`;
   document.querySelectorAll("#cx-order [data-o]").forEach((x) => x.classList.toggle("on", x.dataset.o === cxOrder));
@@ -6606,13 +6620,13 @@ function renderConcepts() {
       <button class="cx-yes" ${c.trained ? "data-cx-find" : "data-cx-teach"} aria-label="${c.trained ? "Open" : "Teach"} ${esc(c.name)}">${cxStrip(c)}<i>No yes frames yet</i></button>
       <div class="cx-body"><b ${c.trained ? "data-cx-find" : "data-cx-teach"}>${esc(c.name)}${cxTag(c)}</b>
         <div class="small">${cxRel(c.reliability)} <span class="faint">· ${cxYesBtn(c)} · ${c.no} no</span></div>
-        <div class="cx-meter">${cxMeter(c)}</div><div class="small">${cxNextUp(c)}</div>${cxEyes(c)}${cxBk(c)}${cxStrictRow(c)}
+        <div class="cx-meter">${cxMeter(c)}</div><div class="small">${cxDn(c)}</div>${cxEyes(c)}${cxBk(c)}${cxStrictRow(c)}
           ${c.new ? `<button class="btn sm ghost cx-fix" data-new="concept" data-id="${esc(c.slug)}" title="Added in the last two weeks, not graded yet">Play ${plural(c.new, "new scene")}</button>` : ""}${c.fix ? `<button class="btn sm ghost cx-fix" data-cx-check>${plural(c.fix, "thing")} to look over</button>` : ""}
         <div class="cx-acts"><button class="btn sm pri" data-cx-teach>Teach</button>
           ${c.trained ? `<button class="btn sm ghost" data-cx-find title="The moments that show it">Results</button><button class="btn sm ghost" data-cx-cat title="The Catalogue, most of this first">Catalogue</button>
           <a class="btn sm ghost" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank" title="A megaboard of its strongest moments">Megaboard</a>` : ""}
           <span class="grow"></span><button class="btn sm ghost" data-cx-ren title="Give it another name">Rename</button><button class="btn sm ghost" data-cx-del title="Forget this concept and your marks for it" aria-label="Forget ${esc(c.name)}">✕</button></div></div></div>`).join("")
-    : `<p class="faint small">${all.length ? "No concept by that name." : cxVr ? "No VR concepts yet. Teach one here, or name a pattern in Discover." : "No concepts yet."}</p>`;
+    : `<p class="faint small">${all.length ? (q ? "No concept by that name here." : "None of these. Pick another above.") : cxVr ? "No VR concepts yet. Teach one here, or name a pattern in Discover." : "No concepts yet."}</p>`;
 }
 document.addEventListener("error", (e) => {              // a yes frame whose scene has gone: the next one takes its place
   if (e.target.tagName === "IMG" && e.target.closest(".cx-yes, .cx-strip, .cxo-p")) e.target.remove();

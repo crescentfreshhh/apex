@@ -1649,6 +1649,7 @@ body.picks-off .pick-span { display: none !important; }
   #cx-count .cx-str-n { display: block; grid-area: 2 / 1 / 3 / 4; white-space: nowrap; overflow: hidden; } #cx-count .cx-str-f { grid-area: 1 / 4 / 3 / 5; } #cx-count .cx-str-f:empty { display: none; }
 }
 @media (min-width: 1500px) { #cx-count { grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0 24px; } }
+.cx-dn { display: flex; align-items: center; gap: 6px 12px; } .cx-dn > span { flex: 0 1 auto; min-width: 0; } .cx-dn .btn { flex: none; margin: 0; } .cx-card .cx-dn, .cx-row-m .cx-dn { justify-content: space-between; } .cx-dn .btn.on { background: none; border-color: var(--ok); color: var(--ok); } .cx-tick { color: var(--ok); }
 .cx-fix { align-self: flex-start; border-color: var(--accent); } #cx-check { margin-left: 8px; vertical-align: top; } #cx-check .n { margin-left: 4px; color: var(--accent); font-weight: 650; } #concepts.teaching #cx-check { display: none; }
 #cxk { width: min(1240px, calc(100vw - 32px)); height: min(860px, calc(100dvh - 32px)); box-sizing: border-box; overflow: hidden; } #cxk[open] { display: flex; flex-direction: column; }
 .cxk-h { display: flex; justify-content: space-between; align-items: center; } .cxk-h h2 { margin: 0; } .cxk-b { overflow: auto; flex: 1; outline: none; padding-right: 6px; } .cxk-b section { border-top: 1px solid var(--line); padding: 6px 0 18px; } .cxk-b section:first-child { border: 0; } .cxk-b .row { gap: 8px; margin-top: 12px; flex-wrap: wrap; } .cxk-b p { margin: 6px 0; }
@@ -2233,7 +2234,7 @@ body.pt-on { overflow: hidden; }
 body.deck #results { display: none; } body.deck .viewer { z-index: 70; } body.deck #toast { bottom: auto; top: calc(64px + env(safe-area-inset-top)); }
 /* a concept's page: its pictures first */
 .phone .cxpage .fd-c-t { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; } .phone .cxpage .fd-c-t h1 { font-size: 22px; } .phone .cxpage .fd-m { grid-column: 1 / -1; grid-row: 2; min-height: 0; } .phone .cxpage .fd-c-t .cx-str { grid-column: 1 / -1; }
-.phone .cxpage .fd-c-t .row { gap: 6px; flex-wrap: nowrap; } .phone .cxpage .fd-c-t .row .btn { min-height: 44px; } .phone .cxpage [data-fd-full], .phone .cxpage .fd-m .small { display: none; } .phone .cxpage .fd-c { margin-bottom: 8px; }
+.phone .cxpage .fd-c-t .row { gap: 6px; flex-wrap: nowrap; } .phone .cxpage .fd-c-t .row .btn { min-height: 44px; } .phone .cxpage [data-fd-full], .phone .cxpage:not(.fd-open) .fd-m .small { display: none; } .phone .cxpage .fd-c { margin-bottom: 8px; }
 .phone .cxpage:not(.fd-open) :is(.search-bar, .search-adv, #search-adv, .fd-side, .cx-str, [data-cx-yesses], .fd-c a.btn, #fd-size-w, #match-w, #search-count), .phone .cxpage:not(.fd-open) > .row, .phone .cxpage:not(.deep) #fd-trail { display: none; }
 .phone .cxpage .fd-cl { grid-column: 1 / -1; } .phone .cxpage .fd-cl .btn { min-height: 44px; } .phone .cxpage:not(.fd-open) .fd-cl:not(.on) { display: none; }
 .phone .cxpage.fd-open .fd-c-t .row { grid-column: 1 / -1; flex-wrap: wrap; }

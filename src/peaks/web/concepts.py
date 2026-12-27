@@ -384,7 +384,7 @@ class ConceptsMixin:
                     seen.setdefault(x.scene_id or x.key, x)
             rep = v.get("report") or {}
             out.append({"slug": slug, "name": v.get("name", slug), "kind": "visual", "vr": self._cx_is_vr(slug), "yes": pos, "no": neg,
-                        "bucket": v.get("bucket"), "strict": self._cx_strict(slug, reg), "fix": fix.get(slug, 0),
+                        "bucket": v.get("bucket"), "done": self._cx_done(v, mine), "strict": self._cx_strict(slug, reg), "fix": fix.get(slug, 0),
                         "trained": bool(rep.get("trained")), **self._cx_standing(v, pos, neg),
                         "trained_at": rep.get("at"),
                         "last": max([x.ts or 0.0 for x in mine] + [v.get("created", 0) or 0]),

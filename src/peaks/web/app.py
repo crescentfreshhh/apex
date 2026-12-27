@@ -3139,6 +3139,11 @@ def create_app(cfg=None):
         """{bucket: looks | outfit | action | null}: what kind of thing it is."""
         return _rcp(service.concept_bucket, name, body.get("bucket"))
 
+    @app.post("/api/concepts/{name}/done")
+    def concepts_done(name: str, body: dict = Body(...)):
+        """{done: true | false}: you're happy with it as it is."""
+        return _rcp(service.concept_done, name, bool(body.get("done")))
+
     @app.get("/api/concepts-checkup")
     async def concepts_checkup(vr: bool = False):
         """Marks to look over and concepts that show the same thing, as the background found them."""
