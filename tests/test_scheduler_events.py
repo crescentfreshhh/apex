@@ -72,8 +72,8 @@ def _idle_world(tmp_path, monkeypatch):
     import peaks.web.app as app_mod
     from peaks.web.jobs import JobManager
 
+    (tmp_path / "data").mkdir()                                # (first: a thread left from an earlier test may use it at once)
     monkeypatch.setenv("PEAKS_CLEANUP_ROOT", str(tmp_path / "data"))
-    (tmp_path / "data").mkdir()
     svc, stash = _triage_svc(tmp_path, monkeypatch)
     jobs = JobManager(history_path=tmp_path / "jh.jsonl")
     svc.catalogue(limit=5)
