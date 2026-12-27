@@ -251,7 +251,7 @@ def _hit_payload(service: Service, hits) -> list[dict]:
         hits = [h for h in hits if str(h.scene_id) not in hidden]
     meta = service.scene_meta([h.scene_id for h in hits if h.scene_id])
     spans = service.clip_spans([(h.key, h.time) for h in hits])   # each scene read once
-    out = []
+    out, junk = [], service._excluded_performers()
     for h, (start, end) in zip(hits, spans):
         m = meta.get(h.scene_id, {}) if h.scene_id else {}
         out.append(
@@ -270,6 +270,8 @@ def _hit_payload(service: Service, hits) -> list[dict]:
                 "title": m.get("title", ""),
                 "studio": m.get("studio", ""),
                 "performers": m.get("performers", []),
+                "people": [{"id": str(p["id"]), "name": p.get("name") or ""} for p in m.get("performers_detail") or []
+                           if p.get("id") is not None and (p.get("name") or "").strip().lower() not in junk],
                 "date": m.get("date", ""),
                 "tags": m.get("tags", []),
                 "rating100": m.get("rating100"),
@@ -1217,6 +1219,21 @@ def create_app(cfg=None):
         if find:
             service.find_said(out["items"], concept)
         return out
+
+    @app.get("/api/search/within")
+    def search_within(
+        key: str, t: float, by: str = "", performer: str = "", order: str = Query("spread", pattern="^(spread|best|all)$"),
+        start: int = Query(0, ge=0), concept: str = "",
+    ):
+        """Frames from the scene this one is in or, with `performer`, from that performer's other scenes. `by`: the
+        concept their percentages are for. `concept`: the one whose answers they show. Only reads."""
+        try:
+            hits, found = service.find_within(key, t, by, performer, order, start)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+        out = _search_payload(service, hits)
+        service.find_said(out["items"], concept)
+        return {**out, "found": found}
 
     @app.post("/api/search/picks")
     def search_picks(body: dict = Body(...)):

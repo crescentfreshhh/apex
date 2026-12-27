@@ -1361,10 +1361,7 @@ class ConceptsMixin:
             rows = rows[np.argsort(-p[rows], kind="stable")]
             return ([Hit(scene_id=idx.scene_ids[i], key=idx.keys[i], time=float(idx.times[i]), score=float(p[i])) for i in rows.tolist()],
                     {"moments": len(rows), "scenes": len({idx.keys[i] for i in rows.tolist()}), **({} if len(rows) else {"why": "Nothing is set aside now."})})
-        for at in range(strict, min(strict, 0) - 1, -1):      # so strict that nothing is left: the strictest that shows something
-            rows = self._cx_rows(slug, idx, raw, usable, at, secs)
-            if len(rows):
-                break
+        at, rows = self._cx_eased(slug, idx, raw, usable, strict, secs)
         p = shown(raw, at)
         eased = strict - at if len(rows) else 0
         if min_score > 0.5:
@@ -1450,6 +1447,58 @@ class ConceptsMixin:
             rows = self._cx_apart(idx, rows, p, per_scene)[0]
         rows = rows[np.argsort(-p[rows], kind="stable")][:top_k]
         return [Hit(scene_id=idx.scene_ids[i], key=idx.keys[i], time=float(idx.times[i]), score=float(p[i])) for i in rows.tolist()]
+
+    def _cx_eased(self, slug: str, idx, raw: np.ndarray, usable: np.ndarray, strict: int, secs: int) -> tuple[int, np.ndarray]:
+        """(how strict its page is, what counts then): so strict that nothing is left, the strictest that shows something."""
+        for at in range(strict, min(strict, 0) - 1, -1):
+            rows = self._cx_rows(slug, idx, raw, usable, at, secs)
+            if len(rows):
+                break
+        return at, rows
+
+    def find_within(self, key: str, t: float, slug: str = "", performer: str = "", order: str = "spread",
+                    start: int = 0, page: int = 300) -> tuple[list, dict]:
+        """(frames, {"moments", "more", …}) to look through from one frame on: its own scene's, or with
+        `performer` (an id) those from their other scenes on the same side. Scored for the concept `slug` as on
+        its page, or else by how alike they are to that frame. Nothing is left out for a low score or an answer.
+        A scene's come by `order`: "spread" from start to end, "best" (the strongest, apart from each other), "all"."""
+        from ..search import Hit
+
+        idx = self.index(self._model_name())
+        if str(key) not in idx._key_rows or idx._key_rows[str(key)][0] >= idx._key_rows[str(key)][1]:
+            raise LookupError("Peaks hasn't looked at this scene yet")
+        a, b = idx._key_rows[str(key)]
+        sid, vrs = str((idx.key_meta.get(str(key)) or {}).get("scene_id")), self._cx_vr_scenes()
+        me, vr, hidden = a + int(np.argmin(np.abs(np.asarray(idx.times[a:b]) - float(t)))), sid in vrs, self.hidden_scene_ids()
+        if performer:
+            want, gone = str(performer), self._excluded_performers()
+            of = {str(x["scene_id"]) for x in self._catalogue_all()
+                  if any(str(i) == want and n.strip().lower() not in gone for i, n in zip(x.get("performer_ids") or [], x.get("performers") or []))}
+            spans = [idx._key_rows[k] for s in of - {sid} - hidden if (s in vrs) == vr and (k := idx.sid_key.get(s)) in idx._key_rows]
+        else:
+            spans = [] if sid in hidden else [(a, b)]
+        spans = sorted((x, y) for x, y in spans if y > x)
+        if not spans:
+            return [], {"moments": 0, "more": 0, "why": f"Peaks has no other {'VR' if vr else 'flat'} scenes of this performer to look through."
+                        if performer else "This scene is marked for deletion."}
+        rows = np.concatenate([np.arange(x, y) for x, y in spans])
+        raw = self._cx_frame_probs(slug) if slug and self._cx_is_vr(slug) == vr else None
+        if raw is not None:
+            at = self._cx_eased(slug, idx, raw, self._cx_usable(slug, idx), self._cx_strict(slug), self._cx_secs(slug))[0]
+            got = shown(raw[rows], at)
+        else:
+            v = idx.vector_at(str(key), float(t))
+            got = np.clip(np.concatenate([idx.rows(x, y) @ v for x, y in spans]), 0, 1)
+        p = np.zeros(idx.size, np.float32)
+        p[rows] = got
+        if performer or order == "best":
+            rows = self._cx_apart(idx, rows, p, 3 if performer else 60)[0]
+            rows = rows[np.argsort(-p[rows], kind="stable")]
+        elif order != "all":
+            rows = np.union1d(np.linspace(a, b - 1, min(120, b - a)).round().astype(np.int64), [me])
+        n, rows = len(rows), rows[start:start + page]
+        return ([Hit(scene_id=idx.scene_ids[i], key=idx.keys[i], time=float(idx.times[i]), score=float(p[i])) for i in rows.tolist()],
+                {"moments": n, "more": max(0, n - start - len(rows)), "by": slug if raw is not None else "", "at": round(float(idx.times[me]), 2)})
 
     def find_said(self, items: list[dict], slug: str = "") -> list[dict]:
         """For results you can answer on: which side each is from, and what you said already for this concept."""
