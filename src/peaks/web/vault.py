@@ -444,7 +444,7 @@ class VaultMixin:
         r, x, v = L["by"].get(sid) or row, d["scenes"].get(sid) or {}, self.store().map_get("vault_say", sid) or {}
         times = x.get("at") or []
         out = {"scene_id": sid, "pid": pid, "title": r["title"], "date": r.get("date") or "", "studio": r.get("studio") or "", "performers": [n for _, n in self._people(r)][:6], "duration": r.get("duration"),
-               "size": r.get("size"), "moments": times, "thumbs": [f"/api/frame?key={x['key']}&t={t:g}" for t in times[:4]] if x else [], "stream": self.stream_url(sid, start=0),
+               "size": r.get("size"), "res": (r.get("quality") or {}).get("res"), "moments": times, "thumbs": [f"/api/frame?key={x['key']}&t={t:g}" for t in times[:4]] if x else [], "stream": self.stream_url(sid, start=0),
                "new": sid in L["who"].get(pid, {}).get("new", ()), "say": v.get("say")}
         if v.get("say"):
             out["seen"] = self._vault_reveal(sid, pid, L, d)

@@ -185,6 +185,16 @@ def test_ten_each_of_the_best(lib):
     assert not next(x for x in d["list"] if x["id"] == "p5")["counts"]                       # nothing above the line: optional
 
 
+def test_a_card_says_what_the_file_is(lib):
+    s = lib.s
+    a, b = _open(s, "p1")[:2]
+    lib.stash.s[a].update(width=1920, height=1080)
+    lib.stash.s[b].update(width=None, height=None)
+    s._catalogue_all(refresh=True)
+    got = {x["scene_id"]: x["res"] for x in s.vault_of("p1")["items"]}
+    assert got[a] == "1080p" and got[b] is None
+
+
 def test_a_grade_does_not_move_a_score(lib):
     s = lib.s
     was = s._vault_read()["scenes"]["s1x0"]

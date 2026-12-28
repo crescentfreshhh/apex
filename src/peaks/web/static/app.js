@@ -11964,7 +11964,7 @@ function vtShow() {
 }
 function vtGo(i, t = null) {
   const it = vt.who.items[i]; if (!it) return;
-  vt.i = i; vtDraw(); vtPlayer(it, t); vtPlace();
+  vt.i = i; vt.full = null; vtDraw(); vtPlayer(it, t); vtPlace();
   const nx = vt.who.items.find((x, k) => k > i && !x.say); (nx?.thumbs || []).slice(0, 1).forEach((u) => lanePrefetch(u));
 }
 function vtPlayer(it, t) {
@@ -12001,7 +12001,9 @@ function vtDraw() {
   const who = it.performers.join(", "), said = it.say ? (it.say === "yes" ? "In the vault" : "Not this one") : "";
   const s = it.seen, sum = vt.sum && !left ? `<div class="vt-sum"><b>${esc(w.name)} is done.</b> ${plural(w.items.filter((x) => x.say === "yes").length, "scene")} admitted.${w.of ? ` Peaks agreed with ${w.agreed} of ${w.of}.` : ""}
       <span class="row">${w.extra && w.id !== "new" ? `<button class="btn" data-vt-ten>Show ${Math.min(10, w.extra)} more</button>` : ""}<button class="btn pri" data-vt-next>Next performer</button></span></div>` : "";
-  $("#vt-say").innerHTML = `<div class="vt-tl"><b>${esc(it.title || "Scene " + it.scene_id)}</b><span>${[who, it.studio, it.date, it.size ? fmtBytes(it.size) : ""].filter(Boolean).map(esc).join(" · ")}</span></div>`
+  const file = [it.res ? `<b>${esc(it.res)}</b>` : "", it.size ? esc(fmtBytes(it.size)) : ""].filter(Boolean).join(" · "), name = it.title || "Scene " + it.scene_id;
+  $("#vt-file").innerHTML = file; $("#vt-file").hidden = !file;
+  $("#vt-say").innerHTML = `<div class="vt-tl"><b class="${vt.full === it.scene_id ? "full" : ""}" title="${esc(name)}" data-vt-full>${esc(name)}</b><span>${[who, it.studio, it.date].filter(Boolean).map(esc).join(" · ")}</span></div>`
     + (it.say ? `<div class="vt-seen">${s ? `<div class="vt-sc"><b>${s.score}</b><span>${said}<small>${s.above ? "Peaks would have admitted it" : "Peaks wouldn't have admitted it"}</small></span></div>
         <div class="vt-bars">${Object.entries(w.names || vt.names).map(([a, x]) => `<div title="${esc(x)}: ${s.parts[a]} out of 100"><span>${esc(x)}</span><span class="vt-meter"><i style="width:${s.parts[a]}%"></i></span></div>`).join("")}</div>
         <p>${s.why.map(esc).join(". ")}.${s.unknown.length ? ` <em>Not measured yet: ${s.unknown.join(", ")}.</em>` : ""}</p>` : `<div class="vt-sc"><span>${said}<small>${it.busy ? "Saving…" : ""}</small></span></div>`}
@@ -12086,6 +12088,7 @@ $("#vt-play")?.addEventListener("click", (e) => {
   if (q("[data-vt-ten]")) return vtPost("more", { pid: vt.who.id }).then((w) => { vt.who = w; vt.sum = false; vtGo(Math.max(0, w.items.findIndex((x) => !x.say))); }).catch((x) => toast(x.message, true));
   if (q("#vt-mute")) { rvToggleMute(); v.volume = rvAudio.vol; v.muted = rvAudio.muted; return vtMuted(); }
   if (q("#vt-full")) return vtFull();
+  if (q("[data-vt-full]")) { vt.full = q("[data-vt-full]").classList.toggle("full") ? vtNow().scene_id : null; return; }
   if (q(".vt-stage")) return v.paused ? v.play().catch(() => {}) : v.pause();
 });
 function vtFull() {
