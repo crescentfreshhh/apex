@@ -63,6 +63,11 @@ class PerfReviewMixin:
         self._pr_rows_cache = (key, out)
         return out
 
+    def _pr_junk(self) -> set[str]:
+        """Performer ids that are really tags: nobody to review."""
+        gone = self._excluded_performers()
+        return {str(i) for r in self._catalogue_all() for i, n in zip(r.get("performer_ids") or [], r.get("performers") or []) if n.strip().lower() in gone}
+
     def _pr_name(self, pid: str, rs: list[dict], info: dict | None = None) -> str:
         p = info if info is not None else (self._perf_info(pid) or {})
         return (p.get("name") or next((n for r in rs for i, n in zip(r.get("performer_ids") or [], r.get("performers") or [])
@@ -74,8 +79,10 @@ class PerfReviewMixin:
         info = {p["id"]: p for p in self._stash_performers()}
         past = self._pr_state()
         needle = self._fold(q or "")
-        out = []
+        out, junk = [], self._pr_junk()
         for pid, rs in rows.items():
+            if pid in junk:
+                continue
             p = info.get(pid) or {}
             name = p.get("name") or next((n for r in rs for i, n in zip(r.get("performer_ids") or [], r.get("performers") or [])
                                           if str(i) == pid), "") or f"Performer {pid}"
@@ -102,10 +109,10 @@ class PerfReviewMixin:
         now = time.time() if now is None else now
         rng = rng or random.Random()
         past = self._pr_state()
-        cands = []
+        cands, junk = [], self._pr_junk()
         for pid, rs in self._pr_rows().items():         # counts only: names/photos for the one picked
             n = sum(1 for r in rs if r["tier"] != "rejected")
-            if n >= MIN_SCENES and pid != str(exclude or ""):
+            if n >= MIN_SCENES and pid != str(exclude or "") and pid not in junk:
                 cands.append((pid, n, self._pr_days((past.get(pid) or {}).get("last_at"), now)))
         if not cands:
             return None

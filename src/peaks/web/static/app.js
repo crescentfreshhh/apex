@@ -11872,6 +11872,7 @@ function vtHomeDraw() {
     <div id="vt-chart" ${vt.chart ? "" : "hidden"}></div>
     ${d.new ? `<div class="vt-note"><span><b>${plural(d.new, "new scene")}</b> for performers you've started</span><button class="btn pri" data-vt-who="new">Judge new</button></div>` : ""}
     ${sg ? `<div class="vt-note"><span><b>Your answers fit another balance better.</b> It puts a scene you admitted above one you didn't ${Math.round(100 * sg.now)}% of the time, against ${Math.round(100 * sg.was)}% now.<small>${words(sg.balance)}</small></span><button class="btn pri" data-vt-use>Use this</button></div>` : ""}
+    ${d.unnamed ? `<div class="vt-note quiet"><span><b>${plural(d.unnamed, "scene")}</b> can't be on anyone's list: no performer is named, or only a tag like “Upscale”</span><button class="btn" data-vt-name>Name them</button></div>` : ""}
     <div class="vt-f"><div class="seg">${[["all", "All"], ["going", "In progress"], ["fresh", "Not started"], ["done", "Done"], ["new", "New"]].map(([k, w]) => `<button class="cat-chip ${vt.show === k ? "on" : ""}" data-vt-show="${k}" aria-pressed="${vt.show === k}">${w}</button>`).join("")}</div>
       <input class="search" id="vt-q" type="search" placeholder="Find a performer" aria-label="Find a performer" value="${esc(vt.q)}">
       <select id="vt-sort" aria-label="Order"><option value="best">Strongest first</option><option value="name">By name</option><option value="scenes">Most scenes</option></select>
@@ -11927,6 +11928,7 @@ $("#vt-home")?.addEventListener("click", (e) => {
   const q = (s) => e.target.closest(s);
   if (q("[data-vt-go]")) return vtWho(vt.d.next.pid, vt.d.next.scene_id, vt.d.next.t);
   if (q("[data-vt-who]")) return vtWho(q("[data-vt-who]").dataset.vtWho);
+  if (q("[data-vt-name]")) return void (location.hash = "#/catalogue?view=orphans");
   if (q("[data-vt-size]")) { vt.chart = !vt.chart; $("#vt-chart").hidden = !vt.chart; q("[data-vt-size]").setAttribute("aria-expanded", vt.chart); if (vt.chart) vtChart(); }
   if (q("[data-vt-use]")) return vtSetBalance(vt.d.suggest.balance);
   if (q("[data-vt-even]")) return vtSetBalance(Object.fromEntries(Object.keys(vt.d.names).map((k) => [k, 25])));

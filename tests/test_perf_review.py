@@ -182,3 +182,14 @@ def test_brief_uses_the_last_signals_while_the_library_moves(svc, stash, monkeyp
             break
         _t.sleep(0.02)
     assert "10" in svc._signals_cache[1]
+
+
+def test_a_tag_among_the_performers_is_nobody_to_review(svc, stash):
+    for v in stash.s.values():
+        v["performers"] = [*v.get("performers", []), "Upscale"]
+        v["performers_detail"] = [*v.get("performers_detail", []), {"id": "up", "name": "Upscale"}]
+    svc._catalogue_all(refresh=True)
+    got = {p["id"] for p in svc.perf_review_list(now=NOW)["performers"]}
+    assert "p1" in got and "up" not in got and svc.perf_review_list(q="upscale", now=NOW)["total"] == 0
+    rng = random.Random(3)
+    assert "up" not in {svc.perf_review_random(now=NOW, rng=rng)["id"] for _ in range(60)}

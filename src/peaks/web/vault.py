@@ -11,6 +11,7 @@ any balance; a page only reads them. What you did is in the store:
   vault_set    "at": where you were · "balance" · "counted": whose lists make up the 100%
   vault_days   day → [Merveilleuses, bytes]
 
+Names that are really tags (`_excluded_performers`) aren't performers here.
 A scene with GROUP or more performers is in nobody's list: they have one of their own, "group".
 """
 
@@ -78,7 +79,7 @@ class VaultMixin:
         st, reg = self.store(), self._cx_reg()
         say = st.map_all("vault_say")
         return self._hl_hash(
-            VERSION, taste, sorted((r["scene_id"], r["tier"], tuple(r.get("performer_ids") or []), r.get("duration")) for r in rows),
+            VERSION, taste, sorted((r["scene_id"], r["tier"], tuple(p for p, _ in self._people(r)), r.get("duration")) for r in rows),
             stamp(self._cxn_path()), stamp(self._cxg_path()), sorted(self._cx_off()), sorted((s, v.get("bucket")) for s, v in reg.items()),
             self._crit_store().version("criteria"), sorted((p, [e.get(a) for a in READS]) for p, e in self.performer_criteria().items()),
             len(pics) // 25, len(light) // 25, sorted((s, v.get("first")) for s, v in say.items()), sorted(st.map_all("top_stays")), sorted(self._vault_balance().items()))
@@ -141,9 +142,9 @@ class VaultMixin:
 
     def _vault_score(self, rows, idx, taste, tsig, was) -> dict:
         mom, bar = self._vault_moments(rows, idx, taste, tsig, was)
-        rows = [r for r in rows if r["scene_id"] in mom and r.get("performer_ids")]
+        rows = [r for r in rows if r["scene_id"] in mom and self._people(r)]
         sids = [r["scene_id"] for r in rows]
-        who = [list(dict.fromkeys(str(p) for p in r["performer_ids"])) for r in rows]
+        who = [[p for p, _ in self._people(r)] for r in rows]
         tier = np.array([r["tier"] for r in rows], dtype=object)
         live = tier != "rejected"
         length = np.array([float(r.get("duration") or np.nan) for r in rows])
@@ -296,7 +297,7 @@ class VaultMixin:
             r = by.get(s)
             if r is None or r["tier"] == "rejected" or r.get("vr"):
                 continue
-            pids = list(dict.fromkeys(str(p) for p in r.get("performer_ids") or []))
+            pids = [p for p, _ in self._people(r)]
             group = len(pids) >= GROUP
             t = self._vault_totals(d, s)
             t = {p: t[p] for p in (["group"] if group else pids) if p in t}      # (credits changed since: only where it still belongs)
@@ -320,11 +321,10 @@ class VaultMixin:
         for s in ok:
             for p, v in tot[s].items():
                 theirs.setdefault(p, []).append((v, s))
-        gone = self._excluded_performers()
-        names = {str(p): n for r in rows for p, n in zip(r.get("performer_ids") or [], r.get("performers") or [])}
+        names = dict(x for r in rows for x in self._people(r))
         who = {}
         for p in {*theirs, *rounds}:
-            if p != "group" and (names.get(p) is None or names[p].strip().lower() in gone):
+            if p != "group" and p not in names:
                 continue
             mine = [s for _, s in sorted(theirs.get(p, ()), key=lambda x: (-x[0], x[1]))]
             r = rounds.get(p)
@@ -413,13 +413,14 @@ class VaultMixin:
         return {"ready": True, **self._vault_progress(L), "next": self._vault_next(L), "balance": self._vault_balance(), "names": NAMES,
                 "suggest": sg if sg and sg["balance"] != self._vault_balance() else None, "days": [[k, *v] for k, v in days][-400:],
                 "list": [one(p) for p in self._vault_order(L) if L["who"][p]["asks"] or L["who"][p]["in"]],
+                "unnamed": sum(not r.get("vr") and r["tier"] != "rejected" and not self._people(r) for r in L["by"].values()),
                 "group": one("group") if "group" in L["who"] and L["who"]["group"]["asks"] else None}
 
-    def _vault_card(self, sid: str, pid: str, L: dict, d: dict) -> dict:
+    def _vault_card(self, sid: str, pid: str, L: dict, d: dict, row: dict | None = None) -> dict:
         """One scene as you may see it: before your answer, only what's on the tin."""
-        r, x, v = L["by"][sid], d["scenes"].get(sid) or {}, self.store().map_get("vault_say", sid) or {}
+        r, x, v = L["by"].get(sid) or row, d["scenes"].get(sid) or {}, self.store().map_get("vault_say", sid) or {}
         times = x.get("at") or []
-        out = {"scene_id": sid, "pid": pid, "title": r["title"], "date": r.get("date") or "", "studio": r.get("studio") or "", "performers": r["performers"][:6], "duration": r.get("duration"),
+        out = {"scene_id": sid, "pid": pid, "title": r["title"], "date": r.get("date") or "", "studio": r.get("studio") or "", "performers": [n for _, n in self._people(r)][:6], "duration": r.get("duration"),
                "size": r.get("size"), "moments": times, "thumbs": [f"/api/frame?key={x['key']}&t={t:g}" for t in times[:4]] if x else [], "stream": self.stream_url(sid, start=0),
                "new": sid in L["who"].get(pid, {}).get("new", ()), "say": v.get("say")}
         if v.get("say"):
@@ -488,7 +489,7 @@ class VaultMixin:
     def _vault_check(self, pid: str, sid: str) -> dict:
         L = self._vault_lists()
         x = L["who"].get(str(pid))
-        if x is None or sid not in x["asks"]:
+        if x is None or sid not in x["asks"] or sid not in L["by"]:
             raise LookupError("that scene isn't on this list any more")
         return L
 
@@ -502,7 +503,7 @@ class VaultMixin:
             was = st.map_get("vault_say", sid) or {}
             now = {"yes": "yes", "no": "no", "undo": None}[say]
             if was.get("say") == now:
-                return self._vault_after(pid, sid)
+                return self._vault_after(pid, sid, L["by"].get(sid))
             rec = {**was, "say": now, "pid": was.get("pid") or pid, "at": time.time()}
             tier = L["by"][sid]["tier"]
             if now == "yes" and tier != "merveilleuse":
@@ -517,7 +518,7 @@ class VaultMixin:
             self._vault_start(pid, L)
             st.map_set("vault_say", sid, rec)
             self._vault_note_size()
-        return self._vault_after(pid, sid)
+        return self._vault_after(pid, sid, L["by"].get(sid))
 
     def vault_no(self, pid: str, scene_id: str) -> dict:
         """A first "Not this one": nothing changes in Stash, so nothing else has to be worked out again."""
@@ -525,9 +526,10 @@ class VaultMixin:
             raise ValueError("it's in the vault: undo that first")
         return self.vault_answer(pid, scene_id, "no")
 
-    def _vault_after(self, pid: str, sid: str) -> dict:
+    def _vault_after(self, pid: str, sid: str, row: dict | None = None) -> dict:
+        """`row`: the scene as it was, for when the library's list hasn't got it just now."""
         L, d = self._vault_lists(), self._vault_read()
-        return {"item": self._vault_card(sid, pid, L, d), "progress": self._vault_progress(L)}
+        return {"item": self._vault_card(sid, pid, L, d, row), "progress": self._vault_progress(L)}
 
     def vault_later(self, pid: str, scene_id: str) -> dict:
         """Not now: to the end of the performer's list."""

@@ -156,7 +156,7 @@ class FindingsMixin:
         if any(c[1] is None for c in cs):
             return None
         shows = self._hl_hash(sorted(cs), self._hl_index_sig(self._model_name()))
-        return shows, self._hl_hash(shows, sorted((str(r["scene_id"]), y, tuple(r.get("performer_ids") or ())[:4]) for r, y in graded))
+        return shows, self._hl_hash(shows, sorted((str(r["scene_id"]), y, tuple(p for p, _ in self._people(r))[:4]) for r, y in graded))
 
     def _fnd_raw(self, slug: str):
         """Its score for every frame; only kept in memory if it already was."""
@@ -214,9 +214,9 @@ class FindingsMixin:
             keys = [idx.sid_key[str(r["scene_id"])] for r, _ in graded]
             many: dict[str, int] = {}
             for r, _ in graded:
-                for p in r.get("performer_ids") or []:
-                    many[str(p)] = many.get(str(p), 0) + 1
-            voice = [max((str(p) for p in r.get("performer_ids") or []), key=lambda p: (many[p], p), default="scene " + str(r["scene_id"]))
+                for p, _ in self._people(r):
+                    many[p] = many.get(p, 0) + 1
+            voice = [max((p for p, _ in self._people(r)), key=lambda p: (many[p], p), default="scene " + str(r["scene_id"]))
                      for r, _ in graded]
             place = {v: i for i, v in enumerate(dict.fromkeys(voice))}
             length = np.array([idx._key_rows[k][1] - idx._key_rows[k][0] for k in keys])

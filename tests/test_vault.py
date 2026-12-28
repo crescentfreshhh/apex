@@ -2,6 +2,7 @@
 
 import json
 import sys
+import time
 
 import numpy as np
 import pytest
@@ -315,6 +316,8 @@ def test_carry_on_where_you_were(lib):
     s = lib.again()                                                                             # another device, the server restarted
     n = s.vault()["next"]
     assert (n["pid"], n["scene_id"], n["t"], n["again"]) == ("p3", ids[4], 812.3, True)
+    while s.__dict__.get("_cat_refreshing"):                                                    # (its first read of Stash, from before the delete)
+        time.sleep(0.01)
     del lib.stash.s[ids[4]]                                                                 # and it was deleted meanwhile
     s._catalogue_all(refresh=True)
     n = s.vault()["next"]
@@ -384,6 +387,107 @@ def test_what_is_near_the_line_is_measured_first(lib):
     near = s.vault_measure_ids()
     assert near and not {"bad", "vr"} & set(near)
     assert "s5x0" not in near or lib.good["s5x0"] > 0.2
+
+
+def test_admitting_while_the_library_is_checked(lib, monkeypatch):
+    """The library check is halfway when a grade clears what Peaks knew of the scene, to read it back."""
+    s, T = lib.s, type(lib.s)
+    s.cfg.library.path = "/lib"
+    for x, v in lib.stash.s.items():
+        v["path"] = v.get("path") or f"/lib/{x}.mp4"
+    s._catalogue_all(refresh=True)
+    n, a, back = len(s._catalogue_all()), _open(s, "p1")[0], T._cat_update_row
+    monkeypatch.setattr(T, "_changed_in_stash_since", lambda self, t: (self.invalidate_meta(a), {"s2x0"})[1])
+    known = dict(s._meta[a])
+    monkeypatch.setattr(T, "_cat_update_row", lambda self, sid: (self._meta.setdefault(sid, known), self._catalogue_fetch(), back(self, sid))[2])
+    r = s.vault_answer("p1", a, "yes")
+    assert r["item"]["say"] == "yes" and r["item"]["seen"] and r["progress"]["size"]["n"] == 1
+    assert len(s._catalogue_all()) == n and next(x for x in s._catalogue_all() if x["scene_id"] == a)["tier"] == "merveilleuse"
+
+
+def test_a_grade_saved_while_the_list_is_being_made(lib, monkeypatch):
+    s = lib.s
+    a, T = _open(s, "p1")[0], type(lib.s)
+    real = T._sync_hidden_from_ratings
+
+    def between(self, rows):                                                  # the rows are made, the list isn't in place yet
+        monkeypatch.setattr(T, "_sync_hidden_from_ratings", real)
+        self.grade_scene(a, "merveilleuse")
+        return real(self, rows)
+    monkeypatch.setattr(T, "_sync_hidden_from_ratings", between)
+    s._catalogue_fetch()
+    assert next(x for x in s._catalogue_all() if x["scene_id"] == a)["tier"] == "merveilleuse"
+
+
+def test_a_scene_missing_from_the_list_still_gets_its_answer(lib, monkeypatch):
+    s = lib.s
+    a, T = _open(s, "p1")[0], type(lib.s)
+    real = T.grade_scene
+
+    def drops(self, sid, *x, **k):
+        out = real(self, sid, *x, **k)
+        self._cat_cache = (self._cat_cache[0], [r for r in self._cat_cache[1] if r["scene_id"] != sid])
+        return out
+    monkeypatch.setattr(T, "grade_scene", drops)
+    r = s.vault_answer("p1", a, "yes")
+    assert r["item"]["say"] == "yes" and r["item"]["title"]
+
+
+# --- names that are really tags ---------------------------------------------------------------------------
+
+UP = ("up", "Upscale")
+
+
+def _credit(lib, sid, *who):
+    lib.stash.s[sid].update({k: v for k, v in _sc(LEG, list(who)).items() if k.startswith("performers")})
+
+
+def test_upscale_is_not_a_person(lib):
+    s = lib.s
+    names = {f"p{i}": (f"p{i}", f"Name {i}") for i in range(7)}
+    was = s._vault_read()["scenes"]
+    _credit(lib, "duo", names["p0"], names["p1"], UP)
+    _credit(lib, "trio", names["p0"], names["p1"], names["p2"], ("up", "UPSCALE "))
+    _credit(lib, "s1x0", UP, names["p1"])
+    s._catalogue_all(refresh=True)
+    s.vault_run()
+    now = s._vault_read()["scenes"]
+    assert all(now[x] == was[x] for x in ("duo", "trio", "s1x0"))                        # scored as if it weren't there
+    assert "duo" in _open(s, "p0") and "duo" in _open(s, "p1") and _open(s, "group") == ["trio"]
+    for x in ("p0", "p1", "group"):
+        assert "upscale" not in json.dumps(s.vault_of(x)).lower()
+    d = s.vault()
+    assert "upscale" not in json.dumps(d).lower() and "up" not in {x["id"] for x in d["list"]} and d["unnamed"] == 0
+
+
+def test_only_upscale_has_to_be_named(lib):
+    s = lib.s
+    a = _open(s, "p1")[0]
+    _credit(lib, a, UP)
+    s._catalogue_all(refresh=True)
+    s.vault_run()
+    assert s.vault()["unnamed"] == 1 and not any(a in _open(s, f"p{i}") for i in range(7)) and s._is_orphan(s._cat_update_row(a))
+    _credit(lib, a, UP, ("p1", "Name 1"))
+    s._catalogue_all(refresh=True)
+    s.vault_run()
+    assert s.vault()["unnamed"] == 0 and a in _open(s, "p1")
+
+
+def test_what_was_judged_before_stays(lib, monkeypatch):
+    s = lib.s
+    monkeypatch.setattr(type(s), "_excluded_performers", lambda self: set())              # as it was: Upscale made three
+    _credit(lib, "duo", ("p0", "Name 0"), ("p1", "Name 1"), UP)
+    s._catalogue_all(refresh=True)
+    s.vault_run()
+    assert set(_open(s, "group")) == {"duo", "trio"}
+    s.vault_answer("p1", _open(s, "p1")[0], "no")
+    s.vault_answer("group", "trio", "no")
+    fixed = sorted(x["scene_id"] for x in s.vault_of("p1")["items"])
+    monkeypatch.setattr(type(s), "_excluded_performers", lambda self: {"upscale"})
+    assert s.vault_run()
+    assert sorted(x["scene_id"] for x in s.vault_of("p1")["items"]) == fixed and s.vault_of("p1")["extra"] >= 1
+    assert "duo" in _open(s, "p0") and "duo" not in _open(s, "group") and s.vault()["new"] == 0
+    assert [x["scene_id"] for x in s.vault_of("group")["items"] if x["say"] == "no"] == ["trio"]
 
 
 # --- nothing in it goes without asking ---------------------------------------------------------------

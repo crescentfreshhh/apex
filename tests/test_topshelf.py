@@ -254,3 +254,16 @@ def test_light_is_measured_once_for_the_best_only(tmp_path, monkeypatch):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__]))
+
+
+def test_upscaled_scenes_count_for_their_performer(lib, monkeypatch):
+    s, stash = lib
+    s.topshelf_run()
+    was = s.topshelf()
+    for v in stash.s.values():
+        v["performers"], v["performers_detail"] = ["Upscale", *v["performers"]], [{"id": "up", "name": "Upscale"}, *v["performers_detail"]]
+    s._catalogue_all(refresh=True)
+    s._top_path().unlink() if hasattr(s, "_top_path") else None
+    s.topshelf_run()
+    d = s.topshelf()
+    assert d["voices"] == was["voices"] and [f["text"] for f in d["found"]] == [f["text"] for f in was["found"]] and d["found"]

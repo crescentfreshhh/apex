@@ -118,7 +118,7 @@ class TopShelfMixin:
             sorted((r["scene_id"], tuple((why.get(r["scene_id"]) or {}).get("what") or ())) for r in mine),
             sorted(r["scene_id"] for r, t in zip(rows, top) if not t), sorted(stays),
             [s for s, t in zip(seen, top) if t], sum(a for a, _ in seen) // 25, sum(b for _, b in seen) // 25,       # (measuring goes on for days)
-            self._cxg_stamp(), sorted(self._cx_off()), sorted((p, e.get("face"), e.get("body"), e.get("action")) for p, e in crit.items()), 1)
+            self._cxg_stamp(), sorted(self._cx_off()), sorted((p, e.get("face"), e.get("body"), e.get("action")) for p, e in crit.items()), sorted(self._excluded_performers()), 2)
 
     def _top_sound(self, sid: str):
         """(how far the peaks rise above the rest, does it get louder, how busy), once per hearing."""
@@ -220,9 +220,9 @@ class TopShelfMixin:
         sids = [r["scene_id"] for r in rows]
         many: dict[str, int] = {}
         for r in rows:
-            for p in r.get("performer_ids") or []:
-                many[str(p)] = many.get(str(p), 0) + 1
-        who = np.array([max((str(p) for p in r.get("performer_ids") or []), key=lambda p: (many[p], p), default="scene " + r["scene_id"]) for r in rows])
+            for p, _ in self._people(r):
+                many[p] = many.get(p, 0) + 1
+        who = np.array([max((p for p, _ in self._people(r)), key=lambda p: (many[p], p), default="scene " + r["scene_id"]) for r in rows])
         length = V[:, list(TRAITS).index("length")]
         st, flat = ts.strata_of(length, top), np.zeros(len(rows), int)
         X = np.stack([ts.ranks(V[:, j], top, flat if c["key"] == "length" else st) for j, c in enumerate(cols)], axis=1)

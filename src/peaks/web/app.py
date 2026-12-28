@@ -957,6 +957,9 @@ def create_app(cfg=None):
             raise HTTPException(404, "no such thing")
         try:
             return do()
+        except (KeyError, IndexError) as exc:
+            _log.exception("the vault: %s", what)
+            raise HTTPException(500, "Peaks couldn't find something it needed for that. Go back to the Vault and open the scene again.") from exc
         except LookupError as exc:
             raise HTTPException(404, str(exc))
         except ValueError as exc:

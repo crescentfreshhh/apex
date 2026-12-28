@@ -4468,6 +4468,11 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         raw = os.environ.get("PEAKS_PERFORMER_EXCLUDE", "upscale")
         return {n.strip().lower() for n in raw.split(",") if n.strip()}
 
+    def _people(self, row: dict) -> list[tuple[str, str]]:
+        """Who's credited in a scene, (id, name) each once: not the names that are really tags."""
+        gone = self._excluded_performers()
+        return list({str(i): (str(i), n) for i, n in zip(row.get("performer_ids") or [], row.get("performers") or []) if n.strip().lower() not in gone}.values())
+
     def performer_stats(self, rebuild: bool = False) -> list[dict]:
         """Leaderboard of the library's performers by moments generated: for each
         performer appearing on an embedded scene, {id, name, scenes, moments, and
@@ -5718,8 +5723,16 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                     self._maybe_retrain()
                 except Exception:  # noqa: BLE001
                     pass
-            if not refresh:                                   # scope: only files under the library path
-                ids = [s for s in ids if self._in_scope(self._meta.get(s))]
+        with self._meta_lock:                                 # one being graded right now is cleared until it's read back: it isn't gone
+            lost = [s for s in ids if s not in self._meta]
+        if lost:
+            again = self._meta_client().scene_details(lost)
+            with self._meta_lock:
+                for sid in lost:
+                    if sid in again:
+                        self._meta.setdefault(sid, again[sid])
+        if not refresh:                                       # scope: only files under the library path
+            ids = [s for s in ids if self._in_scope(self._meta.get(s))]
         # only after a successful read: a failed one leaves the window for the next check
         self._cat_checked_at = now
         rows = [self._cat_row(sid, self._meta.get(sid, {})) for sid in ids]
@@ -5733,7 +5746,12 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                     self._remember_vanished_vr(gone)
                 except Exception:  # noqa: BLE001 — memory is extra
                     pass
-        self._cat_cache = (_t.monotonic(), rows)
+        with self._meta_lock:                                 # graded since its row was made: that's what the list says
+            late = {s: self._meta[s] for s, k in self.__dict__.get("_cat_edited", {}).items() if k > started and s in self._meta}
+            self._cat_cache = (_t.monotonic(), rows)
+        for i, r in enumerate(rows) if late else ():
+            if r["scene_id"] in late:
+                rows[i] = self._cat_row(r["scene_id"], late[r["scene_id"]])
         if old is None or len(old) != len(rows) or [r["scene_id"] for r in old] != new_ids:
             self._cat_changed(tell_pages=old is not None)     # scenes came or went: the scheduler looks again
         self._maybe_daily_backup(rows)
