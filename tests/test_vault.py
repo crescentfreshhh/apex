@@ -170,14 +170,14 @@ def _open(s, pid):
     return [x["scene_id"] for x in s.vault_of(pid)["items"] if not x["say"]]
 
 
-def test_ten_each_of_the_best(lib):
+def test_everything_the_best_ten_first(lib):
     s = lib.s
     d = s.vault()
     assert d["ready"] and d["pct"] == 0 and d["size"]["n"] == 0
     for p in "1234":
         mine = {x: g for x, g in lib.good.items() if x.startswith(f"s{p}x")}
         best = sorted(mine, key=mine.get, reverse=True)
-        assert len(set(best[:8]) & set(_open(s, f"p{p}"))) >= 7 and len(_open(s, f"p{p}")) == 10
+        assert len(set(best[:8]) & set(_open(s, f"p{p}")[:10])) >= 7 and set(mine) <= set(_open(s, f"p{p}"))
     assert len(_open(s, "p6")) == 4                                                        # all there is
     every = {x for i in range(7) for x in _open(s, f"p{i}")}
     assert not every & {"bad", "vr", "trio"} and "duo" in _open(s, "p0") and "duo" in _open(s, "p1")
@@ -276,12 +276,12 @@ def test_the_order_says_nothing_until_it_is_done(lib):
     open_ = _open(s, "p2")
     assert open_ == _open(s, "p2")
     by = sorted(open_, key=lambda x: -max(s._vault_totals(s._vault_read(), x).values()))
-    assert open_ != by
+    assert open_ != by and open_[:10] != by[:10] and set(open_[:10]) == set(by[:10])                 # the best ten first, in no order
     for x in open_:
         assert "agreed" not in s.vault_of("p2")
         s.vault_answer("p2", x, "no")
     d = s.vault_of("p2")
-    assert d["done"] and [x["scene_id"] for x in d["items"]] == by and d["of"] == 10 and 0 <= d["agreed"] <= 10 and d["line"] > 0
+    assert d["done"] and [x["scene_id"] for x in d["items"]] == by and d["of"] == len(open_) and 0 <= d["agreed"] <= d["of"] and d["line"] > 0
 
 
 def test_admit_undo_and_the_size(lib):
@@ -341,10 +341,11 @@ def test_the_list_holds_still_and_100_is_reached(lib):
 
 def test_a_shared_scene_counts_once(lib):
     s = lib.s
+    n = len(_open(s, "p1"))
     r = s.vault_answer("p0", "duo", "no")
     assert r["progress"]["judged"] == 1
     d = {x["id"]: x for x in s.vault()["list"]}
-    assert d["p0"]["judged"] == d["p1"]["judged"] == 1 and d["p1"]["n"] == 10 and "duo" not in _open(s, "p1")
+    assert d["p0"]["judged"] == d["p1"]["judged"] == 1 and d["p1"]["n"] == n and "duo" not in _open(s, "p1")
 
 
 def test_carry_on_where_you_were(lib):
@@ -363,15 +364,24 @@ def test_carry_on_where_you_were(lib):
     assert n["pid"] == "p3" and n["scene_id"] in _open(s, "p3") and n["t"] is None and ids[4] not in _open(s, "p3")
 
 
-def test_later_and_ten_more(lib):
+def test_later_goes_to_the_end(lib):
     s = lib.s
     ids = _open(s, "p4")
     s.vault_later("p4", ids[0])
-    assert _open(s, "p4") == [*ids[1:], ids[0]]
-    total = s.vault()["total"]
-    more = s.vault_more("p4")
-    assert len(more["items"]) == 14 and more["extra"] == 0 and s.vault()["total"] == total         # (extras don't hold the % back)
-    assert _open(s, "p4")[:10] == [*ids[1:], ids[0]]
+    assert _open(s, "p4") == [*ids[1:], ids[0]] and len(ids) == 14
+
+
+def test_a_list_started_when_it_was_ten_gets_the_rest(lib):
+    s = lib.s
+    ids = _open(s, "p4")
+    s.store().map_set("vault_round", "p4", {"ids": ids[:10], "more": [], "new": [], "later": [], "at": time.time()})
+    s.store().map_set_many("vault_say", {x: {"say": "no", "first": "no", "pid": "p4", "at": time.time()} for x in ids[:10]})
+    d = s.vault()
+    assert next(x for x in d["list"] if x["id"] == "p4")["state"] == "going" and d["new"] == 0
+    assert _open(s, "p4") and set(_open(s, "p4")) == set(ids[10:]) and not s.vault_of("p4")["done"]
+    for x in ids[10:]:
+        s.vault_answer("p4", x, "no")
+    assert s.vault_of("p4")["done"] and s.vault_of("p4")["of"] == 14
 
 
 def test_a_new_scene_speaks_up_once(lib):
@@ -380,9 +390,7 @@ def test_a_new_scene_speaks_up_once(lib):
         s.vault_answer("p1", x, "no")
     assert s.vault()["new"] == 0
     new = {**_sc(NONE, [("p1", "Name 1")]), "duration": 1800, "size": 10 ** 9}
-    lib.add("weak", dict(new), 0.0)
-    assert s.vault()["new"] == 0
-    lib.add("strong", dict(new), 1.0)
+    lib.add("strong", dict(new), 0.0)                                                           # however good it is
     d = s.vault()
     assert d["new"] == 1 and next(x for x in d["list"] if x["id"] == "p1")["state"] == "going"
     assert [x["scene_id"] for x in s.vault_of("new")["items"]] == ["strong"] and _open(s, "p1") == ["strong"]
@@ -406,9 +414,9 @@ def test_credits_changed(lib):
 
 def test_stays_legendaire_is_a_no_here(lib):
     s = lib.s
-    a = next(x for x in _open(s, "p1") if s._cat_update_row(x)["tier"] == "legendaire")
+    a, n = next(x for x in _open(s, "p1") if s._cat_update_row(x)["tier"] == "legendaire"), len(_open(s, "p1"))
     s.topshelf_stays(a)
-    assert a not in _open(s, "p1") and len(_open(s, "p1")) == 10
+    assert a not in _open(s, "p1") and len(_open(s, "p1")) == n - 1
 
 
 def test_reading_writes_nothing(lib):
@@ -524,7 +532,7 @@ def test_what_was_judged_before_stays(lib, monkeypatch):
     fixed = sorted(x["scene_id"] for x in s.vault_of("p1")["items"])
     monkeypatch.setattr(type(s), "_excluded_performers", lambda self: {"upscale"})
     assert s.vault_run()
-    assert sorted(x["scene_id"] for x in s.vault_of("p1")["items"]) == fixed and s.vault_of("p1")["extra"] >= 1
+    assert sorted(x["scene_id"] for x in s.vault_of("p1")["items"]) == sorted([*fixed, "duo"])           # what's theirs now comes along
     assert "duo" in _open(s, "p0") and "duo" not in _open(s, "group") and s.vault()["new"] == 0
     assert [x["scene_id"] for x in s.vault_of("group")["items"] if x["say"] == "no"] == ["trio"]
 
@@ -545,17 +553,13 @@ def _name(lib, sid, *who):
 @pytest.mark.parametrize("before", [(), (UP,)], ids=["nobody", "only Upscale"])
 def test_a_named_orphan_is_new_once(lib, before):
     s, p1 = lib.s, ("p1", "Name 1")
-    for x, g in (("strong", 1.0), ("weak", 0.0)):
-        lib.stash.s[x] = {"tag_ids": [], **_sc(NONE, list(before)), "duration": 1800, "size": 10 ** 9}
-        lib.good[x] = g
+    lib.stash.s["strong"] = {"tag_ids": [], **_sc(NONE, list(before)), "duration": 1800, "size": 10 ** 9}
+    lib.good["strong"] = 0.5
     lib.index()
     s._catalogue_all(refresh=True)
     s.vault_run()
     _finish(s, "p1")
-    extra = s.vault_of("p1")["extra"]
-    assert s.vault()["new"] == 0 and s.vault()["unnamed"] == 2
-    _name(lib, "weak", *before, p1)
-    assert s.vault()["new"] == 0 and s.vault_of("p1")["extra"] == extra + 1
+    assert s.vault()["new"] == 0 and s.vault()["unnamed"] == 1
     _name(lib, "strong", *before, p1)
     assert s.vault()["new"] == 1 and _open(s, "p1") == ["strong"]
     _name(lib, "strong", *before)                                                             # undone
@@ -599,7 +603,7 @@ def test_the_update_is_quiet_but_for_orphans_named_since(lib):
         _credit(lib, x, UP, ("p1", "Name 1"))
     s._catalogue_all(refresh=True)
     s.vault_run()
-    assert _open(s, "p1") == ["named"] and s.vault()["new"] == 1
+    assert _open(s, "p1") == ["named", "older"] and s.vault()["new"] == 1                    # (both are asked about; you're told of one)
     s.store().map_set("top_stays", "nothing", {"at": 0})
     assert s.vault_run() and s.vault()["new"] == 1
 

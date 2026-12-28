@@ -948,10 +948,10 @@ def create_app(cfg=None):
 
     @app.post("/api/vault/{what}")
     def vault_do(what: str, body: dict = Body(...)):
-        """answer (yes / no / undo) · no (a first one) · later · more · place · balance."""
+        """answer (yes / no / undo) · no (a first one) · later · place · balance."""
         pid, sid = str(body.get("pid") or ""), str(body.get("scene_id") or "")
         do = {"answer": lambda: service.vault_answer(pid, sid, str(body.get("say") or "")), "no": lambda: service.vault_no(pid, sid),
-              "later": lambda: service.vault_later(pid, sid), "more": lambda: service.vault_more(pid),
+              "later": lambda: service.vault_later(pid, sid),
               "place": lambda: service.vault_place(pid, sid, body.get("t")), "balance": lambda: service.vault_set_balance(body.get("balance") or {})}.get(what)
         if do is None:
             raise HTTPException(404, "no such thing")

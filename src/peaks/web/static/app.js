@@ -2924,7 +2924,7 @@ function renderPerfDetail(d, prof = {}) {
         <div class="pf-focus"><input id="pd-focus" class="search" placeholder="Her best, focused on… (e.g. lingerie) — optional" />
           <button id="pd-bestof" class="btn pri">⭐ Best of</button></div>
         <div class="perf-actions" style="margin-top:10px">
-          <button id="pd-vault" class="btn" title="Their ten best scenes for ${esc(gradeName("merveilleuse"))}, without showing the grades they have now">Judge these blind</button>
+          <button id="pd-vault" class="btn" title="Their scenes for ${esc(gradeName("merveilleuse"))}, without showing the grades they have now">Judge these blind</button>
           <button id="pd-board" class="ghost" title="Her best moments on the megaboard, endlessly">▶ Megaboard</button>
           <button id="pd-best" class="ghost">💾 Save best-of</button>
           <button id="pd-reel" class="ghost" title="Export a single video of her top 300 taste-ranked moments">⬇ Reel</button>
@@ -11841,7 +11841,7 @@ async function idleWarm() {
   finally { if (idle.at === stamp) setTimeout(() => { idle.busy = false; }, 1000); else idle.busy = false; }
 }
 setInterval(idleWarm, 5000);
-// --- the vault: each performer's ten best for Merveilleuse, blind both ways -----------------------
+// --- the vault: each performer's scenes for Merveilleuse, best first, blind both ways -----------------------
 // The server never says what a nominee is graded now, and what Peaks made of it only once you've answered.
 const vt = { d: null, who: null, i: 0, seq: 0, undo: [], show: lsGet("peaks.vtShow") || "all", sort: "best", q: "", max: 120, scoring: false };
 const vtPost = (what, body, opts = {}) => api(`/api/vault/${what}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), ...opts });
@@ -11899,7 +11899,7 @@ function vtPeople() {
 function vtScoring() {
   const d = vt.d, box = $("#vt-scoring"); if (!box) return;
   const sum = Object.values(d.balance).reduce((a, b) => a + b, 0) || 1;
-  box.innerHTML = `<p class="cap">What counts most when Peaks picks everyone's ten. Lists you've started don't change.</p>${Object.entries(d.names).map(([k, w]) =>
+  box.innerHTML = `<p class="cap">What counts most when Peaks puts everyone's scenes in order. The order of a list you've started doesn't change.</p>${Object.entries(d.names).map(([k, w]) =>
     `<label><span>${esc(w)}</span><input type="range" min="0" max="100" step="5" value="${d.balance[k]}" data-vt-bal="${k}"><output>${Math.round(100 * d.balance[k] / sum)}%</output></label>`).join("")}<button class="btn" data-vt-even>All equal</button>`;
 }
 const vtBalance = () => Object.fromEntries([...document.querySelectorAll("[data-vt-bal]")].map((x) => [x.dataset.vtBal, +x.value]));
@@ -12000,7 +12000,7 @@ function vtDraw() {
   $("#vt-all").innerHTML = `<b>${p.pct}%</b> overall<span> · ${vtSizeWords(p.size)}</span>`;
   const who = it.performers.join(", "), said = it.say ? (it.say === "yes" ? "In the vault" : "Not this one") : "";
   const s = it.seen, sum = vt.sum && !left ? `<div class="vt-sum"><b>${esc(w.name)} is done.</b> ${plural(w.items.filter((x) => x.say === "yes").length, "scene")} admitted.${w.of ? ` Peaks agreed with ${w.agreed} of ${w.of}.` : ""}
-      <span class="row">${w.extra && w.id !== "new" ? `<button class="btn" data-vt-ten>Show ${Math.min(10, w.extra)} more</button>` : ""}<button class="btn pri" data-vt-next>Next performer</button></span></div>` : "";
+      <span class="row"><button class="btn pri" data-vt-next>Next performer</button></span></div>` : "";
   const file = [it.res ? `<b>${esc(it.res)}</b>` : "", it.size ? esc(fmtBytes(it.size)) : ""].filter(Boolean).join(" · "), name = it.title || "Scene " + it.scene_id;
   $("#vt-file").innerHTML = file; $("#vt-file").hidden = !file;
   $("#vt-say").innerHTML = `<div class="vt-tl"><b class="${vt.full === it.scene_id ? "full" : ""}" title="${esc(name)}" data-vt-full>${esc(name)}</b><span>${[who, it.studio, it.date].filter(Boolean).map(esc).join(" · ")}</span></div>`
@@ -12013,6 +12013,7 @@ function vtDraw() {
     : `<button class="btn" data-vt-say="no">Not this one${k("X")}</button><button class="btn" data-vt-say="later">Later${k("L")}</button><button class="btn pri" data-vt-say="yes">Admit${k("A")}</button>`);
   $("#vt-play").classList.toggle("said", !!it.say);
   let line = false;
+  if (document.body.classList.contains("phone")) return void ($("#vt-list").innerHTML = "");        // not shown there, and it can be long
   $("#vt-list").innerHTML = w.items.map((x, i) => {
     const cut = w.line && !line && x.seen && x.seen.score < w.line ? (line = true, `<div class="vt-cut">Peaks would have stopped here</div>`) : "";
     return `${cut}<button class="vt-c ${i === vt.i ? "on" : ""} ${x.say || ""}" data-vt-i="${i}" ${i === vt.i ? 'aria-current="true"' : ""}><span class="vt-im">${x.thumbs[0] ? `<img data-lsrc="${esc(x.thumbs[0])}" alt="" onerror="this.remove()">` : ""}${x.say ? `<em>${x.say === "yes" ? "✓ Admitted" : "Not this one"}</em>` : x.new ? "<em>New</em>" : ""}${x.seen ? `<strong>${x.seen.score}</strong>` : ""}</span><span class="vt-ct">${esc(x.title || "Scene " + x.scene_id)}</span></button>`;
@@ -12085,7 +12086,6 @@ $("#vt-play")?.addEventListener("click", (e) => {
   if (q("[data-vt-next]")) return vtNextWho();
   if (q("[data-vt-moment]")) return vtMoment();
   if (q("[data-vt-i]")) return vtGo(+q("[data-vt-i]").dataset.vtI);
-  if (q("[data-vt-ten]")) return vtPost("more", { pid: vt.who.id }).then((w) => { vt.who = w; vt.sum = false; vtGo(Math.max(0, w.items.findIndex((x) => !x.say))); }).catch((x) => toast(x.message, true));
   if (q("#vt-mute")) { rvToggleMute(); v.volume = rvAudio.vol; v.muted = rvAudio.muted; return vtMuted(); }
   if (q("#vt-full")) return vtFull();
   if (q("[data-vt-full]")) { vt.full = q("[data-vt-full]").classList.toggle("full") ? vtNow().scene_id : null; return; }
