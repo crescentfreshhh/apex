@@ -200,11 +200,13 @@ def _catalogue_models():
         delete: list[str]
         confirm: bool = False
         delete_file: bool = True
+        vault_ok: list[str] = []
 
     class DupeQueueIn(BaseModel):
         keep: str | None = None          # None: delete every copy (a scene you rejected)
         delete: list[str]
         delete_file: bool = True
+        vault_ok: list[str] = []
 
     class DupeIgnoreIn(BaseModel):
         scene_ids: list[str]
@@ -934,6 +936,33 @@ def create_app(cfg=None):
     async def findings():
         """What makes a Légendaire: read from what the background worked out."""
         return await _side("hl", 4, service.findings)
+
+    @app.get("/api/vault")
+    async def vault():
+        """The vault: how far you are, how big it is, and whose scenes there are to judge."""
+        return await _side("hl", 4, service.vault)
+
+    @app.get("/api/vault/{pid}")
+    async def vault_of(pid: str):
+        return await _side("hl", 4, _rcp, service.vault_of, pid)
+
+    @app.post("/api/vault/{what}")
+    def vault_do(what: str, body: dict = Body(...)):
+        """answer (yes / no / undo) · later · more · place · balance."""
+        pid, sid = str(body.get("pid") or ""), str(body.get("scene_id") or "")
+        do = {"answer": lambda: service.vault_answer(pid, sid, str(body.get("say") or "")),
+              "later": lambda: service.vault_later(pid, sid), "more": lambda: service.vault_more(pid),
+              "place": lambda: service.vault_place(pid, sid, body.get("t")), "balance": lambda: service.vault_set_balance(body.get("balance") or {})}.get(what)
+        if do is None:
+            raise HTTPException(404, "no such thing")
+        try:
+            return do()
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except Exception as exc:  # noqa: BLE001 — Stash said no: nothing was kept
+            raise HTTPException(502, f"Stash update failed: {exc}")
 
     @app.get("/api/topshelf")
     async def topshelf():
@@ -2466,8 +2495,12 @@ def create_app(cfg=None):
         caps = service.capabilities()
         if not caps["ops"].get("scenesDestroy"):
             raise HTTPException(501, caps["reason"] or "this Stash version can't delete scenes")
+        try:
+            service.vault_guard([d for d in body.delete if d != body.keep], body.vault_ok)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
         return _library_job(lambda j: service.resolve_duplicate(j, body.keep, body.delete, confirm=True,
-                                                                delete_file=body.delete_file))
+                                                                delete_file=body.delete_file, vault_ok=body.vault_ok))
 
     # --- duplicates in batches: decisions queue, deletions run in the background ---
 
@@ -2484,7 +2517,7 @@ def create_app(cfg=None):
         if not caps["ops"].get("scenesDestroy"):
             raise HTTPException(501, caps["reason"] or "this Stash version can't delete scenes")
         try:
-            item = service.dupe_queue_add(body.keep, body.delete, delete_file=body.delete_file)
+            item = service.dupe_queue_add(body.keep, body.delete, delete_file=body.delete_file, vault_ok=body.vault_ok)
             if body.keep:                                           # your choice teaches picture quality
                 service.picture_note_keep(body.keep, body.delete)
         except ValueError as exc:
@@ -3888,6 +3921,8 @@ def create_app(cfg=None):
             if action == "approve":
                 service.save_copies_settings(approved=True, on=True)
                 service.remove_file_copies(apply=True)
+            elif action == "vault":                       # the ones it left alone, after you confirmed them by name
+                service.remove_file_copies(apply=True, vault_ok=True)
             elif action == "run":
                 service.remove_file_copies(apply=service.copies_settings()["approved"])
             elif action in ("on", "off"):
@@ -5006,7 +5041,7 @@ import re as _re
 # telemetry writes that still matter to the scheduler (the pause, the folder watch,
 # the seedbox jobs, stopping a job)
 _WAKES = ("/api/hold", "/api/watch", "/api/seedjob", "/api/jobs/")
-_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|topshelf/|recipes|concepts/[^/]+/(strict|secs)$|concepts-times$|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
+_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|topshelf/|vault/(later|more|place|balance)$|recipes|concepts/[^/]+/(strict|secs)$|concepts-times$|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
                          r"seedjobs?|prefs/|labels$|memory/|criteria$|scene/[^/]+/criteria|performer/[^/]+/criteria|"
                          r"moments/(check|feedback)|pick/|search/picks$)")
 

@@ -93,19 +93,20 @@ class DupeQueueMixin:
     # --- queue actions ----------------------------------------------------------------
 
     def dupe_queue_add(self, keep: str | None, delete: list[str], delete_file: bool = True,
-                       now: float | None = None) -> dict:
+                       now: float | None = None, vault_ok=()) -> dict:
         """Queue one group. `keep` None deletes every copy (a scene you rejected)."""
         keep = str(keep) if keep else None
         delete = [str(s) for s in dict.fromkeys(delete or []) if str(s) != keep]
         if not delete or (keep is None and len(delete) < 2):
             raise ValueError("nothing to delete")
+        self.vault_guard(delete, vault_ok)
         with self._dq_lock():
             if self._dq_open_ids() & ({keep, *delete} - {None}):
                 raise ValueError("these copies overlap a group that's already queued")
             g = self._dq_take_group(keep, delete)
             rows = {r["scene_id"]: r for r in (g or {}).get("scenes", [])}
             it = {"id": uuid.uuid4().hex[:10], "keep": keep, "delete": delete,
-                  "delete_file": bool(delete_file), "status": "queued",
+                  "delete_file": bool(delete_file), "status": "queued", "vault_ok": [str(s) for s in vault_ok or ()],
                   "queued_at": time.time() if now is None else now,
                   "not_before": (time.time() if now is None else now) + UNDO_SECONDS,
                   "title": (rows.get(keep or delete[0]) or {}).get("title") or f"Scene {keep or delete[0]}",
@@ -120,7 +121,9 @@ class DupeQueueMixin:
         groups you were looking at (keys: their scene ids, sorted, comma-joined).
         A copy with several files attached is left for you to decide on its own."""
         cached = getattr(self, "_dupe_cache", None) or {}
-        added, skipped, several = 0, 0, 0
+        from .library import VaultHeld
+
+        added, skipped, several, vault = 0, 0, 0, 0
         for g in list(cached.get("groups") or []):
             if only is not None and ",".join(sorted(str(r["scene_id"]) for r in g["scenes"])) not in only:
                 continue
@@ -132,9 +135,11 @@ class DupeQueueMixin:
             try:
                 self.dupe_queue_add(keep, others, delete_file=delete_file)
                 added += 1
+            except VaultHeld:                                   # one in the vault would go: yours to decide, on its own
+                vault += 1
             except ValueError:
                 skipped += 1
-        return {"added": added, "skipped": skipped, "several_files": several, **self.dupe_queue_status()}
+        return {"added": added, "skipped": skipped, "several_files": several, "vault": vault, **self.dupe_queue_status()}
 
     def _dq_find(self, item_id: str) -> dict:
         it = next((x for x in self._dq()["items"] if x["id"] == item_id), None)
@@ -222,7 +227,7 @@ class DupeQueueMixin:
             try:
                 if it["keep"]:
                     res = self.resolve_duplicate(job, it["keep"], it["delete"], confirm=True,
-                                                 delete_file=it["delete_file"])
+                                                 delete_file=it["delete_file"], vault_ok=it.get("vault_ok") or ())
                 else:
                     res = self.delete_duplicate_group(job, it["delete"], confirm=True, delete_file=it["delete_file"])
                 upd = {"status": "done", "result": {k: res.get(k) for k in (

@@ -1,0 +1,437 @@
+"""The vault: the best scenes come out on top, blind both ways, and your place, the % and the size hold."""
+
+import json
+import sys
+
+import numpy as np
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("sklearn")
+
+from peaks import vault as vt  # noqa: E402
+from test_highlights import _sc  # noqa: E402
+from test_perf_review import FakeStash  # noqa: E402
+
+EXC, LEG, MER, NONE, REJ = (100, 17), (100, 18), (100, 19), (None, 0), (20, 0)
+F = 300
+
+
+# --- the scoring ------------------------------------------------------------------------------
+
+def test_moments_are_apart_and_not_one_long_stretch():
+    t = np.arange(300) * 2.0
+    s = np.full(300, 0.1)
+    s[50:60] = 0.9                                                  # 20 seconds of it
+    m = vt.moments(t, s, 0.8)
+    assert m["n"] == 1 and m["spread"] == 0.2 and 100 <= m["at"][0] <= 120 and len(m["at"]) == vt.BEST
+    for k in (10, 130, 250):
+        s[k] = 0.95
+    m = vt.moments(t, s, 0.8)
+    assert m["n"] == 4 and m["spread"] >= 0.6
+    assert min(abs(a - b) for i, a in enumerate(m["at"]) for b in m["at"][:i]) >= vt.GAP
+
+
+def _made_up(seed, n=600):
+    """Scenes that are truly good or not, in every area; grades follow that loosely, length not at all."""
+    r = np.random.default_rng(seed)
+    good, length = r.standard_normal(n), r.uniform(600, 4200, n)
+    J = 40
+    H = (r.random((n, J)) < 1 / (1 + np.exp(1.6 - (0.9 * good[:, None] * (np.arange(J) < 20)) - (length[:, None] - 2400) / 2400))).astype(float)
+    who = [[f"p{x}"] for x in r.integers(0, n // 12, n)]
+    grade = good + 1.2 * r.standard_normal(n)
+    top, rest = grade > 0.6, grade < -0.2
+    w = vt.Worth(H, top, rest, who)
+    c, _, _ = vt.concepts(H, np.where(H > 0, 0.7, np.nan), ["looks", "action"] * (J // 2), w, who, length)
+    m, _ = vt.great_moments(np.maximum(0, 6 + 3 * good + length / 600 + 2 * r.standard_normal(n)).round(), good + 0.8 * r.standard_normal(n), np.clip(0.5 + 0.2 * good, 0, 1), length)
+    p, _ = vt.performer(good + r.standard_normal(n), np.full(n, 0.5), 0.2 * good, np.ones(n))
+    q, _ = vt.picture(good + 1.5 * r.standard_normal(n), np.full(n, np.nan))
+    return good, length, grade, np.stack([c, m, p, q], axis=1), who
+
+
+def test_the_best_come_out_on_top():
+    def share(v, good):
+        return len(set(np.argsort(-v)[:60]) & set(np.argsort(-good)[:60])) / 60
+
+    got = []
+    for s in range(8):
+        good, length, grade, P, _ = _made_up(s)
+        got.append([share(vt.total(P, None), good), share(grade, good), share(length, good), np.corrcoef(vt.total(P, None), length)[0, 1]])
+    ours, by_grade, by_length, lean = np.mean(got, axis=0)
+    assert ours > by_grade + 0.15 and ours > by_length + 0.4 and abs(lean) < 0.25
+
+
+def test_no_area_carries_a_scene_alone():
+    assert vt.total([[1, 0.2, 0.2, 0.2]], None)[0] < vt.total([[0.6, 0.6, 0.6, 0.6]], None)[0]
+
+
+def test_unknown_is_the_middle():
+    a, known = vt.picture(np.array([10.0, 90.0, np.nan, 50.0]), np.full(4, np.nan))
+    assert a[0] < a[2] < a[1] and known[2] == 0 and a[2] == 0.5
+
+
+def test_a_performer_does_not_judge_their_own_concepts():
+    r = np.random.default_rng(0)
+    H = np.zeros((200, 2))
+    who = [[f"p{i % 40}"] for i in range(200)]
+    top = r.random(200) < 0.5
+    mine = np.array([w == ["p0"] for w in who])
+    H[mine & top, 0] = 1
+    w = vt.Worth(H, top, ~top, who)
+    assert w.without(["p0"])[0] == pytest.approx(w.without(["p0"])[1])                  # only theirs: nothing's known without them
+    assert vt.WORTH[0] <= w.without(["p1"])[0] < 1.6                                     # and one voice makes little of it
+
+
+def test_another_balance_only_when_your_answers_say_so():
+    def run(seed, n, plant):
+        r = np.random.default_rng(seed)
+        P, who = np.clip(r.normal(0.6, 0.15, (n, 4)), 0, 1), r.integers(0, 24, n).astype(str)
+        z = P[:, 2]
+        yes = r.random(n) < (1 / (1 + np.exp(-2.5 * (z - z.mean()) / z.std())) if plant else 0.5)
+        return vt.suggest(P, yes, who, None)
+
+    got = [run(s, 120, True) for s in range(20)]
+    assert sum(g is not None for g in got) >= 17 and all(g["balance"]["performer"] > 25 and sum(g["balance"].values()) == 100 for g in got if g)
+    assert sum(run(s, n, False) is not None for s in range(40) for n in (40, 120)) <= 4
+    assert run(1, 25, True) is None
+
+
+# --- in Peaks ----------------------------------------------------------------------------------
+
+class Lib:
+    def __init__(self, tmp_path, monkeypatch, scenes, good):
+        import peaks.web.service as svc_mod
+        from peaks.config import Config
+
+        self.stash, self.good, self.svc_mod = FakeStash(scenes), good, svc_mod
+        self.cfg = Config()
+        self.cfg.embedding.cache_dir, self.cfg.modeling.dir = str(tmp_path / "cache"), str(tmp_path / "models")
+        monkeypatch.setattr(svc_mod.Service, "client", lambda s: self.stash)
+        monkeypatch.setattr(svc_mod.Service, "_meta_client", lambda s: self.stash)
+        self.index()
+        monkeypatch.setattr(svc_mod.Service, "_hl_loaded", lambda s, m: self.idx)
+        monkeypatch.setattr(svc_mod.Service, "index", lambda s, m=None: self.idx)
+        monkeypatch.setattr(svc_mod.Service, "_taste_scores", lambda s, m, profile=None, wait=True: (self.taste, "classifier"))
+        self.s = svc_mod.Service(self.cfg)
+
+    def index(self):
+        """Every scene's frames; how many stand out follows how good it is."""
+        from peaks.search import SearchIndex
+
+        sids = list(self.stash.s)
+        idx = SearchIndex(None, "m")
+        idx.matrix, idx.times = np.ones((F * len(sids), 2), np.float32), np.tile(np.arange(F, dtype=np.float32) * 6.0, len(sids))
+        idx.keys, idx.scene_ids = [f"k{x}" for x in sids for _ in range(F)], [x for x in sids for _ in range(F)]
+        idx._key_rows = {f"k{x}": (i * F, (i + 1) * F) for i, x in enumerate(sids)}
+        idx.key_meta = {f"k{x}": {"scene_id": x} for x in sids}
+        t = []
+        for x in sids:
+            r = np.random.default_rng(sum(map(ord, x)))
+            v = r.uniform(0.05, 0.4, F)
+            v[r.choice(F, int(4 + 40 * self.good[x]), replace=False)] = 0.6 + 0.39 * self.good[x]
+            t.append(v)
+        self.idx, self.taste = idx, np.concatenate(t).astype(np.float32)
+
+    def again(self):
+        """The server started afresh."""
+        self.s = self.svc_mod.Service(self.cfg)
+        return self.s
+
+    def add(self, sid, scene, good):
+        self.stash.s[sid] = {"tag_ids": [], **scene}
+        self.good[sid] = good
+        self.index()
+        self.s._catalogue_all(refresh=True)
+        self.s.vault_run()
+
+
+@pytest.fixture
+def lib(tmp_path, monkeypatch):
+    """6 performers with 14 scenes each and one with 4; how good a scene is has nothing to do with its grade."""
+    r = np.random.default_rng(3)
+    sc, good = {}, {}
+    for p in range(7):
+        for k in range(14 if p < 6 else 4):
+            sid = f"s{p}x{k}"
+            sc[sid] = {**_sc((NONE, EXC, LEG, LEG)[k % 4], [(f"p{p}", f"Name {p}")], studio=f"S{k % 3}"), "duration": 1800, "size": 10 ** 9 * (k + 1), "path": f"/lib/GRADEFOLDER/{sid}.mp4"}
+            good[sid] = float(r.random()) * (0.35 if p == 5 else 1.0)
+    sc["duo"] = {**_sc(LEG, [("p0", "Name 0"), ("p1", "Name 1")]), "duration": 1800, "size": 5 * 10 ** 9}
+    sc["trio"] = {**_sc(LEG, [("p0", "Name 0"), ("p1", "Name 1"), ("p2", "Name 2")]), "duration": 1800, "size": 5 * 10 ** 9}
+    sc["bad"] = {**_sc(REJ, [("p0", "Name 0")]), "duration": 1800}
+    sc["vr"] = {**_sc(LEG, [("p0", "Name 0")], tags=["Virtual Reality"]), "duration": 1800}
+    good.update(duo=1.0, trio=1.0, bad=1.0, vr=1.0)
+    lb = Lib(tmp_path, monkeypatch, sc, good)
+    assert lb.s.vault_run() and not lb.s.vault_run()
+    return lb
+
+
+def _open(s, pid):
+    return [x["scene_id"] for x in s.vault_of(pid)["items"] if not x["say"]]
+
+
+def test_ten_each_of_the_best(lib):
+    s = lib.s
+    d = s.vault()
+    assert d["ready"] and d["pct"] == 0 and d["size"]["n"] == 0
+    for p in "1234":
+        mine = {x: g for x, g in lib.good.items() if x.startswith(f"s{p}x")}
+        best = sorted(mine, key=mine.get, reverse=True)
+        assert len(set(best[:8]) & set(_open(s, f"p{p}"))) >= 7 and len(_open(s, f"p{p}")) == 10
+    assert len(_open(s, "p6")) == 4                                                        # all there is
+    every = {x for i in range(7) for x in _open(s, f"p{i}")}
+    assert not every & {"bad", "vr", "trio"} and "duo" in _open(s, "p0") and "duo" in _open(s, "p1")
+    assert _open(s, "group") == ["trio"] and d["group"]["n"] == 1
+    assert not next(x for x in d["list"] if x["id"] == "p5")["counts"]                       # nothing above the line: optional
+
+
+def test_a_grade_does_not_move_a_score(lib):
+    s = lib.s
+    was = s._vault_read()["scenes"]["s1x0"]
+    s.grade_scene("s1x0", "legendaire")
+    assert s.vault_run()
+    assert s._vault_read()["scenes"]["s1x0"] == was
+
+
+SECRETS = ("tier", "rating", "o_counter", "legendaire", "exceptionnelle", "unreviewed", "gradefolder", "path", '"tags"', "organized", "prev")
+
+
+def _blind(d):
+    text = json.dumps(d, ensure_ascii=False).lower().replace("é", "e")
+    assert not [w for w in SECRETS if w in text]
+    for x in d.get("items", [d["item"]] if "item" in d else []):
+        assert ("seen" in x) == bool(x["say"]), x
+        assert not {"score", "above", "parts", "why"} & set(x)
+    assert "score" not in json.dumps([x for x in d.get("items", []) if not x["say"]])
+
+
+def test_nothing_gives_the_grade_away(lib):
+    from fastapi.testclient import TestClient
+
+    import peaks.web.app as app_mod
+
+    s = lib.s
+    app_mod_service = app_mod.Service
+    app_mod.Service = lambda *a, **k: s
+    try:
+        with TestClient(app_mod.create_app(None)) as c:
+            _blind(c.get("/api/vault").json())
+            a, b = _open(s, "p1")[:2]
+            _blind(c.get("/api/vault/p1").json())
+            for body in ({"scene_id": a, "say": "yes"}, {"scene_id": b, "say": "no"}, {"scene_id": a, "say": "undo"}):
+                r = c.post("/api/vault/answer", json={"pid": "p1", **body})
+                assert r.status_code == 200
+                _blind(r.json())
+                _blind(c.get("/api/vault/p1").json())
+            _blind(c.get("/api/vault").json())
+            assert c.post("/api/vault/answer", json={"pid": "p1", "scene_id": "bad", "say": "yes"}).status_code == 404
+            assert c.post("/api/vault/answer", json={"pid": "p1", "scene_id": b, "say": "maybe"}).status_code == 400
+            assert c.post("/api/vault/what", json={}).status_code == 404 and c.get("/api/vault/nope").status_code == 404
+            assert c.post("/api/vault/balance", json={"balance": {"concepts": 1}}).status_code == 400
+    finally:
+        app_mod.Service = app_mod_service
+
+
+def test_the_order_says_nothing_until_it_is_done(lib):
+    s = lib.s
+    open_ = _open(s, "p2")
+    assert open_ == _open(s, "p2")
+    by = sorted(open_, key=lambda x: -max(s._vault_totals(s._vault_read(), x).values()))
+    assert open_ != by
+    for x in open_:
+        assert "agreed" not in s.vault_of("p2")
+        s.vault_answer("p2", x, "no")
+    d = s.vault_of("p2")
+    assert d["done"] and [x["scene_id"] for x in d["items"]] == by and d["of"] == 10 and 0 <= d["agreed"] <= 10 and d["line"] > 0
+
+
+def test_admit_undo_and_the_size(lib):
+    s = lib.s
+    a = _open(s, "p1")[0]
+    was = {k: lib.stash.s[a].get(k) for k in ("rating100", "o_counter", "tag_ids", "organized")}
+    r = s.vault_answer("p1", a, "yes")
+    assert r["item"]["say"] == "yes" and r["item"]["seen"]["score"] >= 0 and s._cat_update_row(a)["tier"] == "merveilleuse"
+    assert r["progress"]["size"]["n"] == 1 and r["progress"]["size"]["bytes"] == lib.stash.s[a]["size"] and r["progress"]["judged"] == 1
+    assert r["progress"]["size"]["grew"] == lib.stash.s[a]["size"]
+    first = s.store().map_get("vault_say", a)["first"]
+    r = s.vault_answer("p1", a, "undo")
+    assert r["item"]["say"] is None and r["progress"]["size"]["n"] == 0 and r["progress"]["judged"] == 0 and a in _open(s, "p1")
+    now = {k: lib.stash.s[a].get(k) for k in was}
+    assert (now["rating100"] or None, now["o_counter"]) == (was["rating100"] or None, was["o_counter"])
+    s.vault_answer("p1", a, "no")
+    assert first == "yes" == s.store().map_get("vault_say", a)["first"]                       # what you said before you saw the score
+    # graded elsewhere: it's in the size, and settled
+    b = _open(s, "p1")[0]
+    s.grade_scene(b, "merveilleuse")
+    p = s._vault_progress()
+    assert p["size"]["n"] == 1 and p["judged"] == 2 and b not in _open(s, "p1")
+    assert b not in json.dumps(s.vault_of("p1")["items"])                                      # and nothing says why
+
+
+def test_a_failed_grade_keeps_nothing(lib, monkeypatch):
+    s = lib.s
+    a = _open(s, "p1")[0]
+    monkeypatch.setattr(type(s), "grade_scene", lambda self, *a, **k: (_ for _ in ()).throw(RuntimeError("Stash is down")))
+    with pytest.raises(RuntimeError):
+        s.vault_answer("p1", a, "yes")
+    assert s.store().map_all("vault_say") == {} and s.store().map_all("vault_round") == {} and s.vault()["pct"] == 0
+
+
+def test_the_list_holds_still_and_100_is_reached(lib):
+    s = lib.s
+    s.vault_answer("p1", _open(s, "p1")[0], "no")
+    ids, total = s.vault_of("p1"), s.vault()["total"]
+    have = sorted(x["scene_id"] for x in ids["items"])
+    s.vault_set_balance({"concepts": 0, "moments": 100, "performer": 0, "picture": 0})
+    lib.taste[:] = lib.taste[::-1]                                                              # everything's score is another
+    s.__dict__["_taste_v"] = 1
+    s.store().map_set("top_stays", "nothing", {"at": 0})
+    s.vault_run()
+    assert sorted(x["scene_id"] for x in s.vault_of("p1")["items"]) == have
+    last, n = 0, 0
+    while (nx := s.vault()["next"]):
+        r = s.vault_answer(nx["pid"], nx["scene_id"], "yes" if n % 3 else "no")
+        assert r["progress"]["pct"] >= last
+        last, n = r["progress"]["pct"], n + 1
+        assert n < 200
+    d = s.vault()
+    assert d["pct"] == 100 and d["judged"] == d["total"] and abs(d["total"] - total) <= 2 and d["done"] == d["performers"]
+    a = next(x["scene_id"] for x in s.vault_of("p1")["items"])
+    assert s.vault_answer("p1", a, "undo")["progress"]["pct"] < 100 and s.vault()["pct"] < 100
+
+
+def test_a_shared_scene_counts_once(lib):
+    s = lib.s
+    r = s.vault_answer("p0", "duo", "no")
+    assert r["progress"]["judged"] == 1
+    d = {x["id"]: x for x in s.vault()["list"]}
+    assert d["p0"]["judged"] == d["p1"]["judged"] == 1 and d["p1"]["n"] == 10 and "duo" not in _open(s, "p1")
+
+
+def test_carry_on_where_you_were(lib):
+    s = lib.s
+    assert not s.vault()["next"]["again"]
+    ids = _open(s, "p3")
+    s.vault_place("p3", ids[4], 812.34)
+    s = lib.again()                                                                             # another device, the server restarted
+    n = s.vault()["next"]
+    assert (n["pid"], n["scene_id"], n["t"], n["again"]) == ("p3", ids[4], 812.3, True)
+    del lib.stash.s[ids[4]]                                                                 # and it was deleted meanwhile
+    s._catalogue_all(refresh=True)
+    n = s.vault()["next"]
+    assert n["pid"] == "p3" and n["scene_id"] in _open(s, "p3") and n["t"] is None and ids[4] not in _open(s, "p3")
+
+
+def test_later_and_ten_more(lib):
+    s = lib.s
+    ids = _open(s, "p4")
+    s.vault_later("p4", ids[0])
+    assert _open(s, "p4") == [*ids[1:], ids[0]]
+    total = s.vault()["total"]
+    more = s.vault_more("p4")
+    assert len(more["items"]) == 14 and more["extra"] == 0 and s.vault()["total"] == total         # (extras don't hold the % back)
+    assert _open(s, "p4")[:10] == [*ids[1:], ids[0]]
+
+
+def test_a_new_scene_speaks_up_once(lib):
+    s = lib.s
+    for x in _open(s, "p1"):
+        s.vault_answer("p1", x, "no")
+    assert s.vault()["new"] == 0
+    new = {**_sc(NONE, [("p1", "Name 1")]), "duration": 1800, "size": 10 ** 9}
+    lib.add("weak", dict(new), 0.0)
+    assert s.vault()["new"] == 0
+    lib.add("strong", dict(new), 1.0)
+    d = s.vault()
+    assert d["new"] == 1 and next(x for x in d["list"] if x["id"] == "p1")["state"] == "going"
+    assert [x["scene_id"] for x in s.vault_of("new")["items"]] == ["strong"] and _open(s, "p1") == ["strong"]
+    s.vault_run()
+    assert s.vault()["new"] == 1
+    s.vault_answer("p1", "strong", "no")
+    assert s.vault()["new"] == 0 and s.vault_of("p1")["done"]
+    lib.add("many", {**_sc(NONE, [("p1", "Name 1"), ("p2", "x"), ("p3", "y")]), "duration": 1800}, 1.0)
+    assert s.vault()["new"] == 0 and "many" in _open(s, "group")
+
+
+def test_credits_changed(lib):
+    s = lib.s
+    s.vault_answer("p0", next(x for x in _open(s, "p0") if x != "duo"), "no")
+    assert "duo" in _open(s, "p0")
+    lib.stash.s["duo"].update({k: v for k, v in lib.stash.s["trio"].items() if k.startswith("performers")})
+    s._catalogue_all(refresh=True)
+    s.vault_run()
+    assert "duo" not in _open(s, "p0") and set(_open(s, "group")) == {"duo", "trio"}
+
+
+def test_stays_legendaire_is_a_no_here(lib):
+    s = lib.s
+    a = next(x for x in _open(s, "p1") if s._cat_update_row(x)["tier"] == "legendaire")
+    s.topshelf_stays(a)
+    assert a not in _open(s, "p1") and len(_open(s, "p1")) == 10
+
+
+def test_reading_writes_nothing(lib):
+    s = lib.s
+    s.vault_answer("p1", _open(s, "p1")[0], "no")
+    s.vault_run()
+    before = {n: json.dumps(s.store().map_all(n)) for n in ("vault_say", "vault_round", "vault_set", "vault_days")}, s._vault_path().stat().st_mtime_ns
+    s.vault(), s.vault_of("p2"), s.vault_of("group"), s.vault_of("new"), s.vault_measure_ids()
+    assert not s.vault_run()
+    assert before == ({n: json.dumps(s.store().map_all(n)) for n in before[0]}, s._vault_path().stat().st_mtime_ns)
+
+
+def test_what_is_near_the_line_is_measured_first(lib):
+    s = lib.s
+    near = s.vault_measure_ids()
+    assert near and not {"bad", "vr"} & set(near)
+    assert "s5x0" not in near or lib.good["s5x0"] > 0.2
+
+
+# --- nothing in it goes without asking ---------------------------------------------------------------
+
+def test_a_vault_scene_is_not_deleted_unasked(lib, monkeypatch, tmp_path):
+    from peaks.web.library import VaultHeld
+
+    s = lib.s
+    s.grade_scene("s1x1", "merveilleuse")
+    gone = []
+    monkeypatch.setattr(type(s), "require_op", lambda self, op: None)
+    monkeypatch.setattr(type(s), "_not_on_disk", staticmethod(lambda *a: None))
+    monkeypatch.setattr(lib.stash, "destroy_scenes", lambda ids, **k: gone.extend(map(str, ids)))
+    r = s.delete_scenes(None, ["s1x1", "s1x2"], confirm=True, reason="duplicate")
+    assert gone == ["s1x2"] and r["refused"][0]["scene_id"] == "s1x1"
+    with pytest.raises(VaultHeld, match="vault"):
+        s.resolve_duplicate(None, "s1x3", ["s1x1"], confirm=True)
+    assert s._cat_update_row("s1x3")["tier"] != "merveilleuse"                                     # nothing had been moved over either
+    with pytest.raises(VaultHeld):
+        s.dupe_queue_add("s1x3", ["s1x1"])
+    s._dupe_cache = {"groups": [{"keep": "s1x3", "reclaim": 1, "scenes": [{"scene_id": x, "size": 1} for x in ("s1x3", "s1x1")]}]}
+    out = s.dupe_queue_add_recommended()
+    assert out["vault"] == 1 and out["added"] == 0
+    assert s.dupe_queue_add("s1x3", ["s1x1"], vault_ok=["s1x1"])
+    r = s.resolve_duplicate(None, "s1x3", ["s1x1"], confirm=True, vault_ok=["s1x1"])
+    assert "s1x1" in gone and s._cat_update_row("s1x3")["tier"] == "merveilleuse"
+
+
+def test_a_better_copy_keeps_your_answer(lib):
+    s = lib.s
+    a = _open(s, "p1")[0]
+    s.vault_answer("p1", a, "no")
+    lib.stash.s["copy"] = dict(lib.stash.s[a])
+    s.vault_carry([a], "copy")
+    del lib.stash.s[a]
+    lib.add("copy", lib.stash.s["copy"], lib.good[a])
+    d = s.vault()
+    assert d["new"] == 0 and d["judged"] == 1 and "copy" not in _open(s, "p1") and any(x["scene_id"] == "copy" for x in s.vault_of("p1")["items"])
+
+
+def test_extra_files_of_a_vault_scene_are_left(lib, monkeypatch):
+    s = lib.s
+    plan = lambda sid, tier: {"scene_id": sid, "title": sid, "tier": tier, "size": 5, "keep": {"id": "1", "path": "/a", "primary": True}, "delete": [{"id": "2", "path": "/b"}], "why": "x"}  # noqa: E731
+    monkeypatch.setattr(type(s), "find_file_copies", lambda self: {"plans": [plan("v", "merveilleuse"), plan("l", "legendaire")], "needs_look": [], "versions": [], "files": 2, "bytes": 10})
+    r = s.remove_file_copies()
+    assert [p["scene_id"] for p in r["plans"]] == ["l"] and r["files"] == 1 and r["bytes"] == 5 and [v["scene_id"] for v in r["vault"]] == ["v"]
+    assert len(s.remove_file_copies(vault_ok=True)["plans"]) == 2
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q"]))

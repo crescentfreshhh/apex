@@ -78,7 +78,7 @@ class PictureMixin:
         return out
 
     def _light_measures(self) -> dict[str, dict]:
-        """key → how the scene is lit (`pq.light`), your Légendaires and Merveilleuses only."""
+        """key → how the scene is lit (`pq.light`), your Légendaires, your Merveilleuses and what's near the vault."""
         p = self._pic_dir() / "light.jsonl"
         try:
             st = p.stat()
@@ -105,9 +105,9 @@ class PictureMixin:
         hit = self.__dict__.get("_light_todo_cache")
         if hit is not None and hit[0] == key and time.monotonic() - hit[2] < 600:
             return hit[1]
-        out = []
+        out, vault = [], {s: i for i, s in enumerate(self.vault_measure_ids())}
         for r in rows:
-            if r["tier"] not in ("legendaire", "merveilleuse") or r.get("vr") or not r.get("path"):
+            if (r["tier"] not in ("legendaire", "merveilleuse") and r["scene_id"] not in vault) or r["tier"] == "rejected" or r.get("vr") or not r.get("path"):
                 continue
             rec = had.get(self._pic_key(r))
             if rec is not None and rec.get("v") == pq.LIGHT_VERSION:
@@ -117,7 +117,7 @@ class PictureMixin:
             elif rec is None and self._pic_stat(r["path"]) is None:       # no such file from here: nothing to read
                 continue
             out.append(r)
-        out.sort(key=lambda r: r["tier"] != "merveilleuse")
+        out.sort(key=lambda r: (r["tier"] != "merveilleuse", r["scene_id"] not in vault, vault.get(r["scene_id"], 0)))
         self._light_todo_cache = (key, out, time.monotonic())
         return out
 
@@ -240,6 +240,11 @@ class PictureMixin:
         owed += sorted((r for r in rows if r.get("vr") and r["scene_id"] not in fresh and self._pic_needs(r)),
                        key=lambda r: vr_rank.get(r["tier"], 3))
         fresh |= {r["scene_id"] for r in owed}
+        vault = {s: i for i, s in enumerate(self.vault_measure_ids())}      # what you'll be asked about for the vault
+        near = sorted((r for r in rows if r["scene_id"] in vault and r["scene_id"] not in fresh and not r.get("vr") and r["tier"] != "rejected" and self._pic_needs(r)),
+                      key=lambda r: vault[r["scene_id"]])
+        owed += near
+        fresh |= {r["scene_id"] for r in near}
         if not self._pic_state().get("backfill"):
             return owed, []
         order = {"unreviewed": 0, "merveilleuse": 1, "legendaire": 2, "exceptionnelle": 3, "anomaly": 4}

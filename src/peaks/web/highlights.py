@@ -284,6 +284,7 @@ class HighlightsMixin:
                 self.findings_run()                      # what makes a Légendaire, when that changed
                 self.concept_grades_run()                # how much of each concept every scene shows, for suggested grades
                 self.topshelf_run()                      # what makes a Merveilleuse: how they differ from your Légendaires
+                self.vault_run()                         # how good every scene is for the vault, whatever its grade
             except Exception:  # noqa: BLE001 — the next warm carries on
                 pass
             finally:

@@ -179,7 +179,7 @@ def test_merveilleuse_carries_from_a_grade_but_never_from_a_leftover_tag(svc, ta
     assert tagged.s["4"]["o_counter"] == 0
     tagged.s["1"].update(o_counter=18, tag_ids=["11"], organized=True)
     tagged.s["2"].update(rating100=100, o_counter=19, tag_ids=["13"], organized=True)
-    assert svc.resolve_duplicate(None, "1", ["2"], confirm=True)["carried_grade"] == "merveilleuse"
+    assert svc.resolve_duplicate(None, "1", ["2"], confirm=True, vault_ok=["2"])["carried_grade"] == "merveilleuse"
     assert tagged.s["1"]["o_counter"] == 19 and _tags(tagged, "1") == ["merveilleuse"]
 
 

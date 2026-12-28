@@ -15,6 +15,14 @@ import time
 from pathlib import Path
 
 
+
+class VaultHeld(ValueError):
+    """Something in the vault would go. `scenes`: which, to name when asking."""
+
+    def __init__(self, scenes: list[dict]):
+        self.scenes = scenes
+        super().__init__("in the vault, so confirm it by name: " + ", ".join(f"“{s['title']}”" for s in scenes))
+
 class LibraryMixin:
     # --- where library state lives (next to settings.json) -------------------
 
@@ -615,13 +623,18 @@ class LibraryMixin:
             return f"the file to keep, {path}, isn't the size Stash says"
         return None
 
-    def remove_file_copies(self, apply: bool = False, log=None) -> dict:
-        """Find (and with `apply`, delete) the extra identical files."""
+    def remove_file_copies(self, apply: bool = False, log=None, vault_ok: bool = False) -> dict:
+        """Find (and with `apply`, delete) the extra identical files. A Merveilleuse's are left
+        alone, and counted in `vault`, unless `vault_ok`."""
         import os
 
         log = log or (lambda *_: None)
         found = self.find_file_copies()
-        out = {**found, "applied": False, "removed": 0, "freed": 0, "errors": [], "method": None, "at": time.time()}
+        held = [] if vault_ok else [p for p in found["plans"] if p["tier"] == "merveilleuse"]
+        if held:
+            plans = [p for p in found["plans"] if p["tier"] != "merveilleuse"]
+            found = {**found, "plans": plans, "files": sum(len(p["delete"]) for p in plans), "bytes": sum(p["size"] * len(p["delete"]) for p in plans)}
+        out = {**found, "vault": [{"scene_id": p["scene_id"], "title": p["title"], "files": len(p["delete"]), "paths": [d["path"] for d in p["delete"]]} for p in held], "applied": False, "removed": 0, "freed": 0, "errors": [], "method": None, "at": time.time()}
         if apply and found["plans"]:
             client = self.client()
             via_stash = bool(self.capabilities()["ops"].get("deleteFiles"))
@@ -859,7 +872,7 @@ class LibraryMixin:
 
     def delete_scenes(self, job, scene_ids: list[str], confirm: bool = False,
                       reason: str = "reject", keep_ids: set[str] | None = None,
-                      delete_file: bool = True) -> dict:
+                      delete_file: bool = True, vault_ok=()) -> dict:
         """Delete scenes from Stash, a few at a time — with their files unless
         `delete_file` is False (then the files stay on disk).
 
@@ -867,6 +880,7 @@ class LibraryMixin:
         unless it is still rated 1★; its features go to the reject memory first.
         reason="duplicate": the caller has already chosen a keeper (never in
         `keep_ids`); the copies are not remembered as rejects.
+        A Merveilleuse is refused unless `vault_ok` names it.
         Every deleted file is logged."""
         if not confirm:
             raise PermissionError("deleting removes the files from disk — confirm first")
@@ -891,6 +905,9 @@ class LibraryMixin:
                     refused.append({"scene_id": sid, "why": "no longer in Stash"})
                     continue
                 row = self._cat_row(sid, m)
+                if row["tier"] == "merveilleuse" and sid not in {str(s) for s in vault_ok or ()}:
+                    refused.append({"scene_id": sid, "title": row["title"], "why": "it's in the vault"})
+                    continue
                 if reason == "reject" and tier_of(m.get("rating100"), m.get("o_counter")) != "rejected":
                     refused.append({"scene_id": sid, "title": row["title"],
                                     "why": "not rated 1★ any more"})
@@ -1208,8 +1225,25 @@ class LibraryMixin:
         cached = getattr(self, "_cat_cache", None)
         return bool(cached) and any(r["scene_id"] == str(sid) for r in cached[1])
 
+    def vault_guard(self, scene_ids: list[str], vault_ok=(), fresh: dict | None = None) -> None:
+        """Raises when one of these is a Merveilleuse that `vault_ok` doesn't name."""
+        from ..tiers import tier_of
+
+        ok = {str(s) for s in vault_ok or ()}
+        ids = [str(s) for s in scene_ids if str(s) not in ok]
+        if fresh is None:
+            try:
+                by = {r["scene_id"]: r for r in self._catalogue_all()}
+            except Exception:  # noqa: BLE001 — Stash can't be asked now: it is right before anything goes
+                return
+            hit = [by[s] for s in ids if s in by and by[s]["tier"] == "merveilleuse"]
+        else:
+            hit = [self._cat_row(s, fresh[s]) for s in ids if s in fresh and tier_of(fresh[s].get("rating100"), fresh[s].get("o_counter"), vr=self.is_vr_meta(fresh[s])) == "merveilleuse"]
+        if hit:
+            raise VaultHeld([{"scene_id": r["scene_id"], "title": r["title"]} for r in hit])
+
     def resolve_duplicate(self, job, keep_id: str, delete_ids: list[str], confirm: bool = False,
-                          delete_file: bool = True) -> dict:
+                          delete_file: bool = True, vault_ok=()) -> dict:
         """Keep one copy, delete the others (files included). If any copy
         carries a better keeper grade than the kept one, that grade moves to the
         kept copy FIRST (normal grade path → tier tag + organized), so a grade
@@ -1226,6 +1260,7 @@ class LibraryMixin:
         fresh = self.client().scene_details([keep_id, *delete_ids])
         if keep_id not in fresh:
             raise LookupError(f"the copy to keep (scene {keep_id}) is no longer in Stash")
+        self.vault_guard(delete_ids, vault_ok, fresh)
         rows = {s: self._cat_row(s, m) for s, m in fresh.items()}
         why_not = self._not_on_disk(fresh[keep_id].get("path"), fresh[keep_id].get("size")) if delete_file else None
         if why_not:
@@ -1248,8 +1283,9 @@ class LibraryMixin:
             # reject — never left unreviewed, so it can't slip back in
             self.grade_scene(keep_id, "reject", source="duplicate")
             carried = "reject"
+        self.vault_carry(delete_ids, keep_id)
         res = self.delete_scenes(job, delete_ids, confirm=True, reason="duplicate",
-                                 keep_ids={keep_id}, delete_file=delete_file)
+                                 keep_ids={keep_id}, delete_file=delete_file, vault_ok=vault_ok)
         keep_row = self._cat_update_row(keep_id)
         self._log_scene("duplicate", keep_row, detail=(
             f"kept this copy, deleted {res['deleted']}"
