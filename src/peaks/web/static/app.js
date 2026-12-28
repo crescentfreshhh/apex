@@ -11991,7 +11991,27 @@ function vtTime(t) {
   const len = vtLen(), p = len ? Math.min(100, 100 * t / len) : 0;
   $("#vt-scrub i").style.width = `${p.toFixed(2)}%`; $("#vt-t").textContent = vtClock(t); $("#vt-scrub").setAttribute("aria-valuenow", Math.round(p)); $("#vt-scrub").setAttribute("aria-valuetext", vtClock(t));
 }
-function vtMuted() { const v = $("#vt-v"); $("#vt-mute").textContent = v.muted ? "🔇" : "🔊"; }
+function vtMuted() {                                        // the button and the slider say what you hear
+  const v = $("#vt-v"), b = $("#vt-mute"), r = $("#vt-vol"), x = v.muted ? 0 : rvAudio.vol;
+  b.textContent = v.muted ? "🔇" : x < 0.5 ? "🔉" : "🔊"; b.setAttribute("aria-pressed", v.muted); b.title = v.muted ? "Sound on (M)" : "Mute (M)";
+  r.value = x; r.style.setProperty("--at", `${100 * x}%`); r.setAttribute("aria-valuetext", v.muted ? "Muted" : `${Math.round(100 * x)}%`);
+}
+// the same volume as in Review. Down to nothing is a mute: the button brings back what it was before the drag
+function vtVolume(x) {
+  const v = $("#vt-v"); x = Math.round(100 * Math.min(1, Math.max(0, x))) / 100;
+  vt.vol ??= rvAudio.vol; rvAudio.muted = !x; rvAudio.vol = x || vt.vol || 0.8;
+  rvApplyAudio(); v.volume = rvAudio.vol; v.muted = rvAudio.muted; vtMuted();
+}
+function vtMute() {
+  const v = $("#vt-v"); rvAudio.muted = !v.muted; if (!rvAudio.muted && !rvAudio.vol) rvAudio.vol = 0.8;
+  rvApplyAudio(); v.volume = rvAudio.vol; v.muted = rvAudio.muted; vtMuted();
+}
+$("#vt-vol")?.addEventListener("input", (e) => vtVolume(+e.target.value));
+$("#vt-vol")?.addEventListener("change", () => { delete vt.vol; });
+{                                                            // an iPhone or iPad: only its own buttons change the volume
+  const v = document.createElement("video"), ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  v.volume = 0.5; if ((ios || v.volume !== 0.5) && $("#vt-vol")) $("#vt-vol").hidden = true;
+}
 function vtSeek(t) { const v = $("#vt-v"); v.currentTime = Math.max(0, Math.min(t, vtLen() - 0.5)); vtTime(v.currentTime); }
 function vtMoment() {                                      // best first, then the next best
   const it = vtNow(); if (!it?.moments.length) return;
@@ -12091,7 +12111,8 @@ $("#vt-play")?.addEventListener("click", (e) => {
   if (q("[data-vt-next]")) return vtNextWho();
   if (q("[data-vt-moment]")) return vtMoment();
   if (q("[data-vt-i]")) return vtGo(+q("[data-vt-i]").dataset.vtI);
-  if (q("#vt-mute")) { rvToggleMute(); v.volume = rvAudio.vol; v.muted = rvAudio.muted; return vtMuted(); }
+  if (q("#vt-mute")) return vtMute();
+  if (q(".vt-vol")) return;
   if (q("#vt-full")) return vtFull();
   if (q("[data-vt-full]")) { vt.full = q("[data-vt-full]").classList.toggle("full") ? vtNow().scene_id : null; return; }
   if (q(".vt-stage")) return v.paused ? v.play().catch(() => {}) : v.pause();
@@ -12115,7 +12136,7 @@ document.addEventListener("keydown", (e) => {
   const k = e.key.toLowerCase(), it = vtNow(), v = $("#vt-v"), on = e.target.closest("#vt-play button");
   const f = { a: () => vtSay("yes"), x: () => vtSay("no"), l: () => vtSay("later"), n: vtMoment, z: vtUndo, m: () => $("#vt-mute").click(), escape: () => (document.fullscreenElement ? 0 : vtBack()),
     enter: on ? null : () => { if (it?.say) (vt.sum ? vtNextWho : vtNext)(); }, " ": on ? null : () => (v.paused ? v.play().catch(() => {}) : v.pause()), f: vtFull,
-    arrowright: () => vtSeek(v.currentTime + 10), arrowleft: () => vtSeek(v.currentTime - 10), j: () => vtGo(vt.i + 1), k: () => vtGo(vt.i - 1) }[k];
+    arrowright: () => vtSeek(v.currentTime + 10), arrowleft: () => vtSeek(v.currentTime - 10), ...($("#vt-vol").hidden ? {} : { arrowup: () => { vtVolume((v.muted ? 0 : rvAudio.vol) + 0.05); delete vt.vol; }, arrowdown: () => { vtVolume((v.muted ? 0 : rvAudio.vol) - 0.05); delete vt.vol; } }), j: () => vtGo(vt.i + 1), k: () => vtGo(vt.i - 1) }[k];
   if (!f || (e.repeat && !k.startsWith("arrow"))) return;
   e.preventDefault(); e.stopImmediatePropagation(); f();
 }, true);
@@ -12193,7 +12214,9 @@ function voSee(s) {
     <h2 id="vo-pt">${esc(it.title || "Scene " + s)}</h2><p class="dim">${[it.performers.map(esc).join(", "), esc(it.studio), esc(it.date)].filter(Boolean).join(" · ")}<br>${voWhat(it)}</p>
     <div class="row">${vo.done[s] || vo.job ? "" : `<label class="check"><input type="checkbox" data-vo-tick ${vo.off.has(s) ? "" : "checked"}> Delete</label>${voActs(it)}`}<span class="grow"></span><button class="btn pri" data-vo-close>Close</button></div>`;
   const v = dlg.querySelector("video"); v.volume = rvAudio.vol; v.muted = rvAudio.muted || !rvAudio.vol;
-  v.src = sceneStreamUrl(it.stream); v.onloadedmetadata = () => { v.currentTime = Math.min(it.moments[0] ?? 0, Math.max(0, (v.duration || 1e9) - 1)); v.play().catch(() => { v.muted = true; v.play().catch(() => {}); }); };
+  let set = `${v.volume} ${v.muted}`;                       // what we set it to: anything else is you
+  v.onvolumechange = () => { if (`${v.volume} ${v.muted}` === set || !v.src) return; set = `${v.volume} ${v.muted}`; rvAudio.muted = v.muted || !v.volume; if (v.volume) rvAudio.vol = v.volume; rvApplyAudio(); };
+  v.src = sceneStreamUrl(it.stream); v.onloadedmetadata = () => { v.currentTime = Math.min(it.moments[0] ?? 0, Math.max(0, (v.duration || 1e9) - 1)); v.play().catch(() => { set = `${v.volume} true`; v.muted = true; v.play().catch(() => {}); }); };
   dlg.showModal();
 }
 function voSure() {
