@@ -6755,6 +6755,42 @@ document.addEventListener("click", async (e) => {
     if (cxClicks[slug] === seq) { await loadConcepts(true); back(); }      // the sort menus and new-scene counts go by it too
   } catch (err) { if (cxClicks[slug] === seq) { [c.off, c.done] = was; draw(); } toast(err.message, true); }
 });
+// flat to VR, or back: a copy to teach, whose first frames are picked by what this one learned
+const cxSideName = (vr) => (vr ? "VR" : "Flat"), cxTwin = (c) => cxList.find((x) => (x.kind || "visual") === "visual" && !!x.vr !== !!c.vr && (x.from === c.slug || c.from === x.slug || cxSlug(x.name) === cxSlug(c.name)));
+const cxCopyBtn = (c) => { if (!c.trained || (c.kind || "visual") !== "visual") return ""; const t = cxTwin(c), to = cxSideName(!c.vr);
+  return `<button class="btn sm ghost" data-cx-copy title="${t ? `Go to the ${to} one` : `Makes a ${to} concept by this name. This one stays as it is, and picks the first frames to ask you about`}">${t ? `In ${to}` : `Copy to ${to}`}</button>`; };
+const cxCopy = (slugs, vr) => api("/api/concepts-copy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ slugs, vr }) });
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-cx-copy]"); if (!b) return;
+  const c = cxList.find((x) => x.slug === b.closest("[data-cx]")?.dataset.cx); if (!c) return;
+  const t = cxTwin(c);
+  if (t) { cxSetSide(!!t.vr); $("#cx-find").value = t.name; return renderConcepts(); }
+  b.disabled = true;
+  try { const [r] = await cxCopy([c.slug], !c.vr); await loadConcepts(true); toast(`“${c.name}” is in ${cxSideName(!c.vr)} now. Say yes or no to a few`); cxTeach(r.to); }
+  catch (x) { b.disabled = false; toast(x.message, true); }
+});
+function cxCopyMany() {
+  if ($("#cxcp")) return;
+  const vr = !cxVr, to = cxSideName(vr), can = cxVisual().filter((c) => c.trained && !cxTwin(c)).sort(CX_BY.az), dlg = document.createElement("dialog"); if (!can.length) return;
+  dlg.id = "cxcp"; dlg.className = "dlg"; dlg.setAttribute("aria-label", `Copy concepts to ${to}`);
+  dlg.innerHTML = `<div class="cxk-h"><h2>Copy to ${to}</h2><button class="btn ghost" data-x>Cancel</button></div>
+    <p class="dim small">Each gets a ${to} concept of its own. The ${cxSideName(!vr)} one stays as it is, and picks the first frames you're asked about. A copy isn't used for anything until you've said yes to at least 3 and no to at least 3.</p>
+    <label class="cxcp-all"><input type="checkbox" data-all /> <b>All ${can.length}</b></label>
+    <div class="cxo-l">${can.map((c) => `<label class="cxo-r cxcp-r"><input type="checkbox" value="${esc(c.slug)}" /><span class="cxo-p">${cxStrip({ frames: (c.frames || []).slice(0, 2) })}</span><b>${esc(c.name)}</b></label>`).join("")}</div>
+    <div class="row cxcp-f"><button class="btn pri" data-go disabled>Copy</button></div>`;
+  document.body.append(dlg);
+  const its = [...dlg.querySelectorAll(".cxcp-r input")], all = dlg.querySelector("[data-all]"), go = dlg.querySelector("[data-go]"), on = () => its.filter((x) => x.checked).map((x) => x.value);
+  dlg.addEventListener("change", (e) => { if (e.target === all) its.forEach((x) => (x.checked = all.checked)); const k = on().length; all.checked = k === its.length; all.indeterminate = k > 0 && k < its.length; go.disabled = !k; go.textContent = k ? `Copy ${plural(k, "concept")} to ${to}` : "Copy"; });
+  dlg.addEventListener("click", async (e) => {
+    if (e.target.closest("[data-x]")) return dlg.close();
+    if (!e.target.closest("[data-go]")) return;
+    go.disabled = true;
+    try { const r = await cxCopy(on(), vr); dlg.close(); cxSetSide(vr, false); cxDnOnly = cxBkOnly = ""; $("#cx-find").value = ""; await loadConcepts(true); toast(`${plural(r.length, "concept")} copied. Teach each one a little and it starts counting`); }
+    catch (x) { go.disabled = false; toast(x.message, true); }
+  });
+  dlg.addEventListener("close", () => dlg.remove()); dlg.showModal();
+}
+$("#cx-copy")?.addEventListener("click", cxCopyMany);
 // all the unsorted ones in one list: a click each, or 1, 2, 3 on the keyboard
 function cxSortAll() {
   if ($("#cxo")) return;
@@ -6802,7 +6838,7 @@ const cxRow = (c) => { const on = c.slug === cxRowOpen, go = c.trained ? "data-c
     <button class="cx-row-p" ${go} aria-label="${c.trained ? "Open" : "Teach"} ${esc(c.name)}">${cxStrip({ frames: (c.frames || []).slice(0, 1) })}</button>
     <button class="cx-row-t" ${go}><b>${esc(c.name)}${cxTag(c)}</b><span>${c.done ? `<span class="cx-tick">✓ Done${c.accuracy != null ? `, ${cxPc(c.accuracy)}%` : ""}</span>` : cxShort(c)}</span><span class="faint">${c.yes} yes, ${c.no} no${c.fix ? ` · ${c.fix} to look over` : ""}</span></button>
     <button class="btn pri" data-cx-teach>Teach</button><button class="btn ghost" data-cx-row aria-expanded="${on}" aria-label="More for ${esc(c.name)}">⋯</button>
-    ${on ? `<div class="cx-row-m">${cxDn(c)}${cxBk(c)}${cxTimeRow(c)}${cxStrictRow(c)}<div class="row"><button class="btn" data-cx-yesses>Yes frames</button>${c.trained ? `${c.off ? "" : '<button class="btn" data-cx-cat>Catalogue</button>'}<a class="btn" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank">Megaboard</a>` : ""}${c.new ? `<button class="btn" data-new="concept" data-id="${esc(c.slug)}">Play ${plural(c.new, "new scene")}</button>` : ""}${c.fix ? '<button class="btn" data-cx-check>Look over</button>' : ""}<button class="btn" data-cx-ren>Rename</button><button class="btn danger" data-cx-del>Forget</button></div></div>` : ""}</div>`; };
+    ${on ? `<div class="cx-row-m">${cxDn(c)}${cxBk(c)}${cxTimeRow(c)}${cxStrictRow(c)}<div class="row">${cxCopyBtn(c)}<button class="btn" data-cx-yesses>Yes frames</button>${c.trained ? `${c.off ? "" : '<button class="btn" data-cx-cat>Catalogue</button>'}<a class="btn" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank">Megaboard</a>` : ""}${c.new ? `<button class="btn" data-new="concept" data-id="${esc(c.slug)}">Play ${plural(c.new, "new scene")}</button>` : ""}${c.fix ? '<button class="btn" data-cx-check>Look over</button>' : ""}<button class="btn" data-cx-ren>Rename</button><button class="btn danger" data-cx-del>Forget</button></div></div>` : ""}</div>`; };
 $("#cx-list")?.addEventListener("click", (e) => { const b = e.target.closest("[data-cx-row]"); if (b) { const s = b.closest("[data-cx]").dataset.cx; cxRowOpen = cxRowOpen === s ? "" : s; renderConcepts(); } });
 function renderConcepts() {
   const box = $("#cx-list"); if (!box) return;
@@ -6813,6 +6849,7 @@ function renderConcepts() {
   $("#cx-kinds").hidden = !all.length;
   $("#cx-kinds").innerHTML = `<div class="seg">${[["", "All", all.length], ...Object.entries(CX_BK).map(([k, [n]]) => [k, n, of(k).length]), ["none", "Not sorted", un]].map(([k, n]) => [k, n, dn(k ? of(k) : all, cxDnOnly).length]).map(([k, n, m]) => `<button data-k="${k}" class="${k === cxBkOnly ? "on" : ""}" aria-pressed="${k === cxBkOnly}" ${m || k === cxBkOnly ? "" : "disabled"}>${n} <span class="n">${m}</span></button>`).join("")}</div><div class="seg" role="group" aria-label="How far along">${[["", "All"], ["open", "In progress"], ["done", "Done"], ["off", "Off"]].map(([k, n]) => [k, n, dn(inBk, k).length]).map(([k, n, m]) => `<button data-dn="${k}" class="${k === cxDnOnly ? "on" : ""}" aria-pressed="${k === cxDnOnly}" ${m || k === cxDnOnly ? "" : "disabled"}>${n} <span class="n">${m}</span></button>`).join("")}</div>${un ? `<button class="btn sm pri" data-sortall>Sort ${plural(un, "concept")}</button>` : ""}${tm ? `<button class="btn sm pri" data-times>Check ${plural(tm, "action slider")}</button>` : ""}`;
   $("#cx-tools").hidden = all.length < 2;
+  const cp = all.filter((c) => c.trained && !cxTwin(c)).length; $("#cx-copy").hidden = !cp; $("#cx-copy").textContent = `Copy to ${cxSideName(!cxVr)}…`;
   const fix = all.filter((c) => c.fix).length; $("#cx-check").innerHTML = `Check-up${fix ? ` <span class="n">${fix}</span>` : ""}`;
   document.querySelectorAll("#cx-order [data-o]").forEach((x) => x.classList.toggle("on", x.dataset.o === cxOrder));
   if (isPhone() && vis.length) { box.innerHTML = vis.map(cxRow).join(""); return; }
@@ -6825,7 +6862,7 @@ function renderConcepts() {
         <div class="cx-acts"><button class="btn sm pri" data-cx-teach>Teach</button>
           ${c.trained ? `<button class="btn sm ghost" data-cx-find title="The moments that show it">Results</button>${c.off ? "" : '<button class="btn sm ghost" data-cx-cat title="The Catalogue, most of this first">Catalogue</button>'}
           <a class="btn sm ghost" href="/megaboard/?src=concept&key=${encodeURIComponent(c.slug)}" target="_blank" title="A megaboard of its strongest moments">Megaboard</a>` : ""}
-          <span class="grow"></span><button class="btn sm ghost" data-cx-ren title="Give it another name">Rename</button><button class="btn sm ghost" data-cx-del title="Forget this concept and your marks for it" aria-label="Forget ${esc(c.name)}">✕</button></div></div></div>`).join("")
+          ${cxCopyBtn(c)}<span class="grow"></span><button class="btn sm ghost" data-cx-ren title="Give it another name">Rename</button><button class="btn sm ghost" data-cx-del title="Forget this concept and your marks for it" aria-label="Forget ${esc(c.name)}">✕</button></div></div></div>`).join("")
     : `<p class="faint small">${all.length ? (q ? "No concept by that name here." : "None of these. Pick another above.") : cxVr ? "No VR concepts yet. Teach one here, or name a pattern in Discover." : "No concepts yet."}</p>`;
 }
 document.addEventListener("error", (e) => {              // a yes frame whose scene has gone: the next one takes its place
@@ -6978,7 +7015,7 @@ function cxDraw(say = "") {
   const c = cxList.find((x) => x.slug === cxT.slug) || { name: cxT.slug, yes: 0, no: 0, reliability: "" }, strip = cxStrip(c);
   $("#cx-teach").innerHTML = `<div class="cx-top"><div class="cx-top-t"><span class="faint">Is this</span><h2 title="${esc(c.name)}">${esc(c.name)}${cxTag(c)}</h2>${c.slug ? '<button class="btn sm ghost" data-cx-ren title="Give it another name">Rename</button>' : ""}</div>
       <div class="cx-strip" title="Frames you said yes to">${strip}</div>
-      <span class="cx-keys faint small" tabindex="0" title="Arrows move, Y or N answers, S is “Can't tell” (again takes it back), M shows more, Esc when done. ${c.yes ? "Frames like the ones you said yes to, and a few that aren't." : "A first round: some guesses from the name, some at random. Say yes to one and it follows that look."}">Keys</span><button class="btn" data-cx-more title="Other frames (M)">More</button>
+      <span class="cx-keys faint small" tabindex="0" title="Arrows move, Y or N answers, S is “Can't tell” (again takes it back), M shows more, Esc when done. ${c.yes ? "Frames like the ones you said yes to, and a few that aren't." : c.from ? `A first round: most were picked by the ${cxSideName(!c.vr)} concept, a few are least like it.` : "A first round: some guesses from the name, some at random. Say yes to one and it follows that look."}">Keys</span><button class="btn" data-cx-more title="Other frames (M)">More</button>
       ${cxT.queue.length > 1 ? '<button class="btn" data-cx-next>Next concept</button>' : ""}<button class="btn pri" data-cx-close title="Back to the list (Esc)">Done</button></div>
     <div id="cx-count"></div>
     <div class="cx-grid">${cxT.items.map((x, i) => `<div class="cx-cell" data-i="${i}"><img data-frame="${i}" alt="Frame ${i + 1}" />${likeDot(i)}${x.guess != null ? `<em class="cx-guess">Peaks: ${x.guess >= 0.5 ? `${cxPc(x.guess)}% yes` : `${100 - cxPc(x.guess)}% no`}</em>` : ""}

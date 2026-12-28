@@ -1664,6 +1664,8 @@ body.picks-off .pick-span { display: none !important; }
 .cxk-o { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 14px 24px; margin-top: 10px; } .cxk-o > div > div { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin-top: 6px; } .cxk-o img { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 8px; } .cxk-o img:nth-child(n+5) { display: none; }
 @media (max-width: 800px) { #cxk { width: calc(100vw - 12px); height: calc(100dvh - 12px); } #cx-count .cx-str { display: grid; } }
 @media (min-width: 3000px) { #cxk { width: 2100px; height: min(1500px, calc(100dvh - 64px)); font-size: 18px; } .cxk-g { grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); } .cxk-m span, .cx-str { font-size: 16px; } .cx-str-n { font-size: 17px; } #cxk .btn { font-size: 17px; height: 42px; } #cxk p { font-size: 18px; } .cxk-h h2 { font-size: 32px; } .cxk-b h3 { font-size: 25px; } #cx-count .cx-str { --edge: 96px; height: 54px; grid-template-columns: auto 240px auto calc(4 * var(--edge) + 12px); grid-template-rows: 27px 27px; } }
+/* copy concepts to the other side */
+.cxcp-r { cursor: pointer; } .cxcp-r input, .cxcp-all input { width: 20px; height: 20px; accent-color: var(--accent); flex: none; } .cxcp-all { display: flex; gap: 10px; align-items: center; padding: 8px 12px; cursor: pointer; min-height: 44px; } .cxcp-f { justify-content: flex-end; margin-top: 12px; }
 /* What makes a Merveilleuse, and the taps after giving one */
 .fnd-which { display: inline-flex; margin-bottom: 14px; }
 .ts-part { color: var(--mer); font-weight: 600; } .ts-how { margin: -4px 0 0; } .ts-you { margin: 0; color: var(--dim); } .fnd-r.ts-up i { background: var(--mer); }

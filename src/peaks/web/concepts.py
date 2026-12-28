@@ -35,6 +35,7 @@ from .cxcheckup import shown
 from .cxrule import NEW_SECS, SURE, apart_by, counts, stretches, without
 from .recipes import NEAR
 
+SEED_UNTIL = 10           # yes marks a copied concept has when it no longer follows the one it came from
 MIN_EACH = 3              # yes and no marks each before a concept is trained
 SEED_N = 12               # frames offered per teaching round
 SHOW_YES = 8                   # yes frames sent with each concept, to recognise it by
@@ -382,7 +383,7 @@ class ConceptsMixin:
                     seen.setdefault(x.scene_id or x.key, x)
             rep = v.get("report") or {}
             out.append({"slug": slug, "name": v.get("name", slug), "kind": "visual", "vr": self._cx_is_vr(slug), "yes": pos, "no": neg,
-                        "bucket": v.get("bucket"), "done": self._cx_done(v, mine), "off": bool(v.get("off")), "strict": self._cx_strict(slug, reg), "secs": self._cx_secs(slug, reg), "untimed": slug in untimed, "fix": fix.get(slug, 0),
+                        "bucket": v.get("bucket"), "from": v.get("from") if v.get("from") in reg else None, "done": self._cx_done(v, mine), "off": bool(v.get("off")), "strict": self._cx_strict(slug, reg), "secs": self._cx_secs(slug, reg), "untimed": slug in untimed, "fix": fix.get(slug, 0),
                         "trained": bool(rep.get("trained")), **self._cx_standing(v, pos, neg),
                         "trained_at": rep.get("at"),
                         "last": max([x.ts or 0.0 for x in mine] + [v.get("created", 0) or 0]),
@@ -479,6 +480,47 @@ class ConceptsMixin:
                 reg[slug] = {"name": name, "created": time.time(), "report": None, "secs": NEW_SECS}     # (how long it has to last, if it's an action)
                 self._cx_save_reg(reg)
         return next(c for c in self._visual_concepts() if c["slug"] == slug)
+
+    def concepts_copy(self, slugs: list[str], vr: bool) -> list[dict]:
+        """These concepts on the other side too (→ [{"slug", "to", "name", "made"}]). The two look too
+        different to share marks or scores, so a copy starts untaught, and what the first one learned
+        only picks the frames it asks about to begin with (`_cx_seed`). It takes along the name, the
+        kind, and how long an action has to last. One that's already there by that name keeps
+        everything it has. The first one isn't touched."""
+        out = []
+        with self._cx_lock():
+            reg = self._cx_reg()
+            for s in dict.fromkeys(slugs):
+                v = reg.get(s)
+                if v is None:
+                    raise LookupError(f"no concept “{s}”")
+                if self._cx_is_vr(s) == vr:
+                    raise ValueError(f"“{v.get('name', s)}” is already a {'VR' if vr else 'flat'} concept")
+                if not (v.get("report") or {}).get("trained"):
+                    raise ValueError(f"“{v.get('name', s)}” hasn't learned anything to bring over yet: teach it a little first")
+            for s in dict.fromkeys(slugs):
+                name = reg[s].get("name", s)
+                to = self._cx_find(name, vr, reg)
+                if made := to is None:
+                    to = self._cx_free_id(name, vr, reg)
+                    reg[to] = {"name": name, "created": time.time(), "report": None, "secs": reg[s].get("secs", NEW_SECS),
+                               **({"bucket": reg[s]["bucket"]} if reg[s].get("bucket") else {})}
+                reg[to]["from"] = s
+                out.append({"slug": s, "to": to, "name": name, "made": made})
+            self._cx_save_reg(reg)
+        return out
+
+    def _cx_seed(self, slug: str, idx) -> np.ndarray | None:
+        """What the concept this one was copied from makes of every frame, while this one is still
+        short of yes marks of its own. Only good for an order: how sure it is means nothing over here."""
+        src = (self._cx_reg().get(slug) or {}).get("from")
+        if not src or src not in self._cx_reg() or self._cx_store().counts(slug)[0] >= SEED_UNTIL:
+            return None
+        try:
+            p = self._cx_frame_probs(src)
+        except Exception:  # noqa: BLE001 — a head start, not a requirement
+            return None
+        return p if p is not None and len(p) == idx.size else None
 
     def concept_yes_frames(self, name_or_slug: str, odd: bool = False) -> dict:
         """Every frame you said yes to, newest first: to look over when a concept has shifted.
@@ -682,6 +724,14 @@ class ConceptsMixin:
         was = None if draw is None else soon.get(slug) if ahead else soon.pop(slug, None)
         if was and p is not None and was[:3] == (draw, id(idx), getattr(idx, "gen", 0)):
             take(was[3], n)                                     # got ready while you answered: kept
+        seed = self._cx_seed(slug, idx)                         # copied from the other side: that one points the way at first
+        if seed is not None:
+            best = self._cx_strongest(slug, idx, seed, mark_free=True)
+            if p is not None or looks is not None:              # with what it has learned here
+                take(best, max(1, n // 2))
+            else:                                               # and scenes it's least like, so it learns what it isn't
+                take(best, n - n // 4)
+                take(rng.permutation(mine[seed[mine] <= np.median(seed[mine])] if len(mine) else mine)[:20000], n)
         if p is not None:
             # its strongest finds, in Find's order: when one is wrong, that's plain to see, and teaches it the most.
             # Then the next surest that you can probably tell, and a clear no (more of those while it's short of them).

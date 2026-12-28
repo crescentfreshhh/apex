@@ -3139,6 +3139,19 @@ def create_app(cfg=None):
         except ValueError as exc:
             raise HTTPException(400, str(exc))
 
+    @app.post("/api/concepts-copy")
+    def concepts_copy(body: dict = Body(...)):
+        """Flat concepts to VR, or VR ones to flat: `slugs`, and `vr`: which side they go to."""
+        slugs = body.get("slugs")
+        if not isinstance(slugs, list) or not slugs:
+            raise HTTPException(400, "which concepts?")
+        try:
+            return service.concepts_copy([str(s) for s in slugs], bool(body.get("vr")))
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
     @app.delete("/api/concepts/{name}")
     def concepts_delete(name: str):
         try:
