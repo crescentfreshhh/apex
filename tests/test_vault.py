@@ -490,6 +490,98 @@ def test_what_was_judged_before_stays(lib, monkeypatch):
     assert [x["scene_id"] for x in s.vault_of("group")["items"] if x["say"] == "no"] == ["trio"]
 
 
+# --- naming a scene ------------------------------------------------------------------------------------------
+
+def _finish(s, pid):
+    for x in _open(s, pid):
+        s.vault_answer(pid, x, "no")
+
+
+def _name(lib, sid, *who):
+    _credit(lib, sid, *who)
+    lib.s._catalogue_all(refresh=True)
+    lib.s.vault_run()
+
+
+@pytest.mark.parametrize("before", [(), (UP,)], ids=["nobody", "only Upscale"])
+def test_a_named_orphan_is_new_once(lib, before):
+    s, p1 = lib.s, ("p1", "Name 1")
+    for x, g in (("strong", 1.0), ("weak", 0.0)):
+        lib.stash.s[x] = {"tag_ids": [], **_sc(NONE, list(before)), "duration": 1800, "size": 10 ** 9}
+        lib.good[x] = g
+    lib.index()
+    s._catalogue_all(refresh=True)
+    s.vault_run()
+    _finish(s, "p1")
+    extra = s.vault_of("p1")["extra"]
+    assert s.vault()["new"] == 0 and s.vault()["unnamed"] == 2
+    _name(lib, "weak", *before, p1)
+    assert s.vault()["new"] == 0 and s.vault_of("p1")["extra"] == extra + 1
+    _name(lib, "strong", *before, p1)
+    assert s.vault()["new"] == 1 and _open(s, "p1") == ["strong"]
+    _name(lib, "strong", *before)                                                             # undone
+    assert s.vault()["new"] == 0 and not _open(s, "p1")
+    _name(lib, "strong", *before, p1)
+    assert s.vault()["new"] == 1 and _open(s, "p1") == ["strong"]
+    s.vault_answer("p1", "strong", "no")
+    s.vault_run()
+    assert s.vault()["new"] == 0 and s.vault_of("p1")["done"]
+
+
+def test_a_second_name_is_new_to_them_only(lib):
+    s = lib.s
+    _finish(s, "p1"), _finish(s, "p2")
+    lib.add("one", {**_sc(NONE, [("p1", "Name 1")]), "duration": 1800}, 1.0)
+    assert _open(s, "p1") == ["one"]
+    before = s.store().map_get("vault_round", "p1")
+    _name(lib, "one", ("p1", "Name 1"), ("p2", "Name 2"))
+    assert _open(s, "p2") == ["one"] and s.store().map_get("vault_round", "p1") == before and s.vault()["new"] == 1
+    s.vault_answer("p2", "one", "yes")
+    assert s.vault()["new"] == 0 and not _open(s, "p1")
+
+
+def test_the_update_is_quiet_but_for_orphans_named_since(lib):
+    """What's seen used to be kept by scene."""
+    s = lib.s
+    for x in ("named", "older"):
+        lib.stash.s[x] = {"tag_ids": [], **_sc(NONE, [UP]), "duration": 1800, "size": 10 ** 9}
+        lib.good[x] = 1.0
+    lib.index()
+    s._catalogue_all(refresh=True)
+    s.vault_run()
+    _finish(s, "p1")
+    d = json.loads(s._vault_path().read_text())
+    d["seen"], d["sig"] = {k: 0.0 for k in [*d["scenes"], "named", "older"]}, "before"
+    s._vault_path().write_text(json.dumps(d))
+    r = s.store().map_get("vault_round", "p1")
+    s.store().map_set("vault_round", "p1", {**r, "at": r["at"] - 60})
+    s._log_scene("performers", {"scene_id": "named"}, source="orphans", before=["up"], after=["up", "p1"])
+    for x in ("named", "older"):
+        _credit(lib, x, UP, ("p1", "Name 1"))
+    s._catalogue_all(refresh=True)
+    s.vault_run()
+    assert _open(s, "p1") == ["named"] and s.vault()["new"] == 1
+    s.store().map_set("top_stays", "nothing", {"at": 0})
+    assert s.vault_run() and s.vault()["new"] == 1
+
+
+def test_naming_many_is_one_look(lib, monkeypatch):
+    import peaks.web.concepts as cx
+
+    s, looks = lib.s, []
+
+    def highlights_warm(self, wait=False):
+        looks.append(1)
+    monkeypatch.setattr(type(s), "highlights_warm", highlights_warm)
+    monkeypatch.setattr(cx, "WARM_AFTER", 0.3)
+    lib.stash.performers = [{"id": "p1", "name": "Name 1"}, {"id": "p9", "name": "Name 9"}]
+    for x in ("s2x0", "s2x1", "s2x2", "s2x3"):
+        s.add_performer(x, "p9")
+    assert not looks
+    time.sleep(0.8)
+    assert looks == [1]
+
+
 # --- nothing in it goes without asking ---------------------------------------------------------------
 
 def test_a_vault_scene_is_not_deleted_unasked(lib, monkeypatch, tmp_path):

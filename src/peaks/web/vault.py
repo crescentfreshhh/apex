@@ -79,7 +79,7 @@ class VaultMixin:
         st, reg = self.store(), self._cx_reg()
         say = st.map_all("vault_say")
         return self._hl_hash(
-            VERSION, taste, sorted((r["scene_id"], r["tier"], tuple(p for p, _ in self._people(r)), r.get("duration")) for r in rows),
+            VERSION, "by performer", taste, sorted((r["scene_id"], r["tier"], tuple(p for p, _ in self._people(r)), r.get("duration")) for r in rows),
             stamp(self._cxn_path()), stamp(self._cxg_path()), sorted(self._cx_off()), sorted((s, v.get("bucket")) for s, v in reg.items()),
             self._crit_store().version("criteria"), sorted((p, [e.get(a) for a in READS]) for p, e in self.performer_criteria().items()),
             len(pics) // 25, len(light) // 25, sorted((s, v.get("first")) for s, v in say.items()), sorted(st.map_all("top_stays")), sorted(self._vault_balance().items()))
@@ -109,8 +109,7 @@ class VaultMixin:
         if was.get("sig") == sig:
             return False
         out = {"v": VERSION, "sig": sig, "at": time.time(), "taste": tsig, **self._vault_score(rows, idx, taste, tsig, was)}
-        seen, now = was.get("seen") or {}, time.time() if was else 0.0       # (all that's there the first time isn't new)
-        out["seen"] = {s: seen.get(s, now) for s in {*seen, *out["scenes"]}}
+        out["seen"] = self._vault_seen(was, out["scenes"], {r["scene_id"]: [p for p, _ in self._people(r)] for r in rows})
         out["suggest"] = self._vault_suggest()
         with self._vault_lock():
             p = self._vault_path()
@@ -120,6 +119,29 @@ class VaultMixin:
         self.__dict__.pop("_pic_todo_cache", None)
         self.__dict__.pop("_light_todo_cache", None)
         return True
+
+    def _vault_seen(self, was: dict, scenes: dict, who: dict[str, list[str]]) -> dict[str, dict[str, float]]:
+        """{scene: {performer: since when it's known as theirs}}: a scene is new to someone when it first has
+        their name. What's there the first time isn't new."""
+        now, old = time.time() if was else 0.0, was.get("seen") or {}
+        named: dict[tuple, float] = {}
+        if any(not isinstance(v, dict) for v in old.values()):           # it used to be by scene: orphans named since then are in the history
+            for e in self.history(5000):
+                if e.get("action") == "performers" and e.get("source") == "orphans":
+                    try:
+                        at = _dt.datetime.fromisoformat(e["ts"]).timestamp()
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    for p in {str(x) for x in e.get("after") or []} - {str(x) for x in e.get("before") or []}:
+                        named.setdefault((str(e.get("scene_id")), p), at)
+        out = {}
+        for s in {*old, *scenes}:
+            had = old.get(s)
+            if s in scenes:
+                ps = who.get(s, [])
+                had = {p: named.get((s, p), had) for p in ps} if had is not None and not isinstance(had, dict) else {**{p: now for p in ps}, **(had or {})}
+            out[s] = had
+        return out
 
     def _vault_moments(self, rows, idx, taste, tsig, was) -> tuple[dict, float]:
         """scene → its moments. Those whose frames and scores haven't changed keep theirs."""
@@ -237,11 +259,12 @@ class VaultMixin:
             if any((say.get(s) or {}).get("say") for s in ids):
                 twins.update(dict.fromkeys(ids))
         counted, add = set(L["counted"]), {}
-        for s, t in d["seen"].items():
-            if t <= 0 or s not in L["ok"] or s in say or s in twins:
+        for s, since in d["seen"].items():
+            if s not in L["ok"] or not isinstance(since, dict) or not any(since.values()) or s in say or s in twins:
                 continue
             for p, v in self._vault_totals(d, s).items():
-                if v < L["line"] or p == "group":
+                t = since.get(p, 0)
+                if v < L["line"] or p == "group" or t <= 0:
                     continue
                 r = add.get(p) or rounds.get(p)
                 if r is None:

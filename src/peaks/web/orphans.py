@@ -259,5 +259,6 @@ class OrphansMixin:
         self.invalidate_meta(sid)
         row = self._cat_update_row(sid)
         self._perf_stats_cache = None              # her scene count changed
+        self._cx_warm_soon()                       # a minute after the last one: whose vault list it's for now
         self._log_scene("performers", row, source=source, before=prev, after=new)
         return {"scene": row, "previous": prev}
