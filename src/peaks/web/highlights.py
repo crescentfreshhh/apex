@@ -256,6 +256,7 @@ class HighlightsMixin:
         def run():
             done = {"concepts": 0}
             try:
+                self._ck_try()                           # what your examples look like, apart from their scenes
                 if self._hl_loaded(self._model_name()) is not None:
                     self.concepts_split()                # VR marks to their own side, then
                     self.concepts_relearn()              # those taught before they could see colour

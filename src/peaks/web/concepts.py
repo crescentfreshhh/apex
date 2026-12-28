@@ -372,7 +372,7 @@ class ConceptsMixin:
         for lab in self._cx_store():
             if lab.source == "explicit":
                 marks.setdefault(lab.profile, []).append(lab)
-        out, fix, untimed = [], self._cku_counts(marks), set(self._tm_open(reg))
+        out, fix, untimed, (gone, kept) = [], self._cku_counts(marks), set(self._tm_open(reg)), self._ck_gone()
         for slug, v in sorted(reg.items(), key=lambda kv: kv[1].get("created", 0)):
             mine = sorted(marks.get(slug, []), key=lambda x: -(x.ts or 0.0))
             pos = sum(1 for x in mine if x.label == 1)
@@ -381,8 +381,9 @@ class ConceptsMixin:
             for x in mine:
                 if x.label == 1:
                     seen.setdefault(x.scene_id or x.key, x)
-            rep = v.get("report") or {}
-            out.append({"slug": slug, "name": v.get("name", slug), "kind": "visual", "vr": self._cx_is_vr(slug), "yes": pos, "no": neg,
+            rep, left = v.get("report") or {}, [(x.key, round(float(x.time), 2)) for x in mine if x.key in gone]
+            out.append({"slug": slug, "gone": len(left), "lost": sum(a not in kept for a in left),       # examples whose scene was deleted; those that can't be used
+                         "name": v.get("name", slug), "kind": "visual", "vr": self._cx_is_vr(slug), "yes": pos, "no": neg,
                         "bucket": v.get("bucket"), "from": v.get("from") if v.get("from") in reg else None, "done": self._cx_done(v, mine), "off": bool(v.get("off")), "strict": self._cx_strict(slug, reg), "secs": self._cx_secs(slug, reg), "untimed": slug in untimed, "fix": fix.get(slug, 0),
                         "trained": bool(rep.get("trained")), **self._cx_standing(v, pos, neg),
                         "trained_at": rep.get("at"),
@@ -527,12 +528,12 @@ class ConceptsMixin:
         `odd`: the ones least like your others first, and how sure it would be of each without it (`fit`)."""
         slug = self._cx_slug_of(name_or_slug)
         yes = sorted((x for x in self._cx_store().for_profile(slug) if x.label == 1 and x.source == "explicit"), key=lambda x: -(x.ts or 0.0))
-        fit = self._cx_fit(slug) if odd else {}
+        fit, gone = self._cx_fit(slug) if odd else {}, self._ck_gone()[0]
         if odd:
             yes.sort(key=lambda x: fit.get((x.key, x.time), 2.0))          # (stable: newest first among equals)
         return {"slug": slug, "name": self._cx_reg()[slug].get("name", slug), "least": MIN_EACH,
                 "frames": [{"key": x.key, "t": x.time, "scene_id": x.scene_id, "thumb": f"/api/frame?key={x.key}&t={x.time:g}",
-                            **({"fit": round(fit[x.key, x.time], 2)} if (x.key, x.time) in fit else {})} for x in yes]}
+                            **({"fit": round(fit[x.key, x.time], 2)} if (x.key, x.time) in fit else {}), **({"gone": True} if x.key in gone else {})} for x in yes]}
 
     def _cx_fit(self, slug: str) -> dict:
         """{(key, time): how sure the concept would be of each yes frame, had it learned from the other scenes only}."""
@@ -817,14 +818,17 @@ class ConceptsMixin:
         `no`: nearer to a frame you said no to; `edge`/`mid`: per look, where your yes
         frames end, and halfway from there to an ordinary frame (of its own `side`). Kept for the last
         concept until its marks (or the index) change."""
-        rows, taught = {0: set(), 1: set()}, False
+        rows, taught, kept = {0: set(), 1: set()}, False, {0: {}, 1: {}}
         for lab in self._cx_store().for_profile(slug):
             taught |= bool(lab.label)
             span = idx._key_rows.get(lab.key)
             if span and span[1] > span[0]:                      # its scene may be gone
                 a, b = span
                 rows[int(bool(lab.label))].add(a + int(np.argmin(np.abs(idx.times[a:b] - lab.time))))
-        if not rows[1]:
+            elif (v := self._ck_vector(self._model_name(), lab.key, lab.time)) is not None:
+                kept[int(bool(lab.label))][lab.key, lab.time] = v
+        seen = {x: [idx.take(sorted(rows[x]))] * bool(rows[x]) + ([np.stack(list(kept[x].values()))] if kept[x] else []) for x in (0, 1)}
+        if not seen[1]:
             return None, taught
         gen = getattr(idx, "gen", id(idx))
         if side is None:
@@ -833,7 +837,7 @@ class ConceptsMixin:
         if not len(mine):
             return None, taught
         own = (gen, self._cx_is_vr(slug), len(mine))
-        sig = (slug, own, frozenset(rows[1]), frozenset(rows[0]))
+        sig = (slug, own, frozenset(rows[1]), frozenset(rows[0]), frozenset(kept[1]), frozenset(kept[0]))
         hit = self.__dict__.get("_cx_look")
         if hit and hit[0] == sig:
             return hit[1], taught
@@ -841,8 +845,8 @@ class ConceptsMixin:
         if not avg or avg[0] != own:
             avg = self._cx_mean = (own, idx.take(mine[np.unique(np.linspace(0, len(mine) - 1, 4096).astype(int))]).mean(axis=0))
         mean = avg[1]
-        yes, group = _looks(idx.take(sorted(rows[1])) - mean, LOOKS)
-        no = _looks(idx.take(sorted(rows[0])) - mean, NO_LOOKS)[0] if rows[0] else yes[:0]
+        yes, group = _looks(np.concatenate(seen[1]) - mean, LOOKS)
+        no = _looks(np.concatenate(seen[0]) - mean, NO_LOOKS)[0] if seen[0] else yes[:0]
         # cosine of (frame - mean) with each look, for every frame in one pass
         q = np.concatenate([yes, no, mean[None]]).T
         d = idx.dot(q)
@@ -862,7 +866,7 @@ class ConceptsMixin:
                 e = float(np.quantile(sim[mine], 0.99))               # too few to tell: the closest 1%
             edge.append(max(e, usual))
         out = {"look": look, "sim": sim, "no": s[:, k:].max(axis=1) > sim if len(no) else np.zeros(len(sim), bool),
-               "spread": group["apart"] > LOOKS, "few_no": len(rows[0]) * 2 < len(rows[1]), "edge": edge, "mid": [(e + usual) / 2 for e in edge], "usual": usual}
+               "spread": group["apart"] > LOOKS, "few_no": (len(rows[0]) + len(kept[0])) * 2 < len(rows[1]) + len(kept[1]), "edge": edge, "mid": [(e + usual) / 2 for e in edge], "usual": usual}
         self._cx_look = (sig, out)
         return out, taught
 
@@ -1085,7 +1089,7 @@ class ConceptsMixin:
                 v = np.asarray(got[0], np.float32) if len(got) else None
             except Exception:  # noqa: BLE001 — that scene is gone
                 pass
-        return v
+        return self._ck_vector(self._model_name(), key, t) if v is None else v
 
     def scene_concepts(self, scene_id: str) -> dict:
         """What the player shows: every concept this scene has by the one rule (`cxrule`), as lines on a
@@ -1221,6 +1225,13 @@ class ConceptsMixin:
                 at.append((lab.key, float(lab.time)))
         pos, neg = sum(y), len(y) - sum(y)
         if pos < MIN_EACH or neg < MIN_EACH:
+            said, was = [int(x.label) for x in self._cx_store().for_profile(slug)], (self._cx_reg().get(slug) or {}).get("report") or {}
+            if min(sum(said), len(said) - sum(said)) >= MIN_EACH and was.get("trained") and was.get("model") == model and self._cx_npz(slug) is not None:
+                with self._cx_lock():                        # you've said enough, but the scenes are gone: what it learned stays
+                    reg = self._cx_reg()
+                    if slug in reg and reg[slug].pop("relearn", None):
+                        self._cx_save_reg(reg)
+                return was
             rep = {"trained": False, "yes": pos, "no": neg,
                    "reason": f"mark at least {MIN_EACH} yes and {MIN_EACH} no"}
         else:
@@ -1318,7 +1329,7 @@ class ConceptsMixin:
                     if len(keep) >= 4000:
                         keep.clear()
                     out[i] = keep[(clip, key, at[i][1])] = np.array(v, dtype=np.float32)
-        return out
+        return [self._ck_vector(clip, *at[i]) if v is None else v for i, v in enumerate(out)]       # (its scene is gone)
 
     def _cx_more(self, slug: str) -> dict | None:
         """The probe over both models, when this concept goes by more than shape."""

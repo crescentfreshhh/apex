@@ -3986,6 +3986,10 @@ def create_app(cfg=None):
 
     def _frame_decode(key: str, t: float, size: int) -> bytes:
         path = service.path_for_key(key)
+        if not path or not Path(path).exists():
+            still = service.concept_still(key, t)                    # a frame you marked, of a scene that's gone
+            if still:
+                return still
         if not path:
             raise HTTPException(404, "unknown scene key")
         if not Path(path).exists():          # renamed/moved (e.g. by the renamer after a grade)

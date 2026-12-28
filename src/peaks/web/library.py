@@ -845,6 +845,7 @@ class LibraryMixin:
         models = cache.models()
         mine = self.__dict__.setdefault("_peaks_deleted", set())
         mine.update(r["scene_id"] for r in rows)             # deleted by Peaks: not a headset delete
+        self._ck_try(only={str(r.get("fingerprint") or path_key(r.get("path") or r["scene_id"])) for r in rows}, going=True)
         for r in rows:
             key = r.get("fingerprint") or path_key(r.get("path") or r["scene_id"])
             for m in models:
@@ -917,6 +918,11 @@ class LibraryMixin:
                 ok_rows.append(row)
             if not ok_rows:
                 continue
+            try:                                        # frames you taught your concepts with: they still count
+                self.concept_frames_before_delete(ok_rows)
+            except Exception as exc:  # noqa: BLE001 — never block a delete on this
+                if job is not None:
+                    job.log(f"concept examples: {exc}")
             if reason == "reject":
                 try:
                     self._remember_rejects(ok_rows)

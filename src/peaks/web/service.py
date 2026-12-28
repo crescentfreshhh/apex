@@ -67,6 +67,7 @@ from .findings import FindingsMixin
 from .topshelf import TopShelfMixin
 from .vault import VaultMixin
 from .cxcheckup import CheckupMixin
+from .cxkeep import ConceptKeepMixin
 from .cxrule import RuleMixin
 from .concept_views import ConceptViewsMixin
 from .timeline import TimelineMixin
@@ -92,7 +93,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
               VerdictMixin, SeedboxMixin, PerfReviewMixin, FindMixin, StudiosMixin,
               PictureMixin, UpgradesMixin, SeedJobsMixin, OrphansMixin,
               ArbiterMixin, MomentCheckMixin, TrendMixin, ConceptsMixin, ConceptGroupsMixin, ZoomMixin, LabMixin, SettleMixin,
-              HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, PoseTrialMixin, EyeTestMixin, SecondLookMixin, CloserMixin, ConceptGradeMixin, RuleMixin, ConceptCountMixin, BodyCheckMixin, DiscoverMixin, PerfGrabMixin, TimelineMixin, CriteriaMixin,
+              HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, PoseTrialMixin, EyeTestMixin, SecondLookMixin, CloserMixin, ConceptGradeMixin, RuleMixin, ConceptKeepMixin, ConceptCountMixin, BodyCheckMixin, DiscoverMixin, PerfGrabMixin, TimelineMixin, CriteriaMixin,
               PickMarkersMixin, HeadsetMixin, HighlightsMixin, RecipesMixin, FindingsMixin, TopShelfMixin, VaultMixin, CheckupMixin, ConceptViewsMixin):
     @property
     def gpu(self) -> GpuLease:
@@ -1794,6 +1795,8 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 safe_prune = False
                 log(f"  ! {total['held_back']} scenes are gone from Stash all at once. That can mean a missing disk, so "
                     "nothing was removed from the cache. If you did delete them, run Sync again and confirm")
+        if safe_prune:
+            self._ck_try()                                    # your concepts' examples in them still count
         changed = False
         for model in models:
             log(f"sync: model {model} ({len(scenes)} live scenes)")
@@ -1810,6 +1813,8 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             changed = changed or bool(s.get("pruned") or moved)
         if changed:
             self.invalidate_meta()
+        if total["pruned"]:
+            self._ck_try()                                    # (which of them are from deleted scenes)
         total["models"] = len(models)
         if total["moved"]:
             log("moved = files renamed or moved since they were embedded (e.g. by your renamer "
