@@ -129,7 +129,7 @@ def lib(tmp_path, monkeypatch):
     s = svc_mod.Service(cfg)
     monkeypatch.setattr(svc_mod.Service, "_hl_loaded", lambda self, m: None)
     light = {}
-    for row in s._catalogue_all():
+    for row in sorted(s._catalogue_all(), key=lambda x: x["scene_id"]):              # (ids that aren't numbers are listed in any order: the same light every run)
         i = int(row["scene_id"][1:]) if row["scene_id"][1:].isdigit() else 999
         light[s._pic_key(row)] = {"v": 1, "bright": r.random(), "contrast": r.random(), "warm": r.random() + (0.9 if i < 30 else 0), "colour": r.random(), "hard": r.random(), "stand": r.random()}
     monkeypatch.setattr(svc_mod.Service, "_light_measures", lambda self: light)
