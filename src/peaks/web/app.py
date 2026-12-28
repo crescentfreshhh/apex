@@ -948,9 +948,9 @@ def create_app(cfg=None):
 
     @app.post("/api/vault/{what}")
     def vault_do(what: str, body: dict = Body(...)):
-        """answer (yes / no / undo) · later · more · place · balance."""
+        """answer (yes / no / undo) · no (a first one) · later · more · place · balance."""
         pid, sid = str(body.get("pid") or ""), str(body.get("scene_id") or "")
-        do = {"answer": lambda: service.vault_answer(pid, sid, str(body.get("say") or "")),
+        do = {"answer": lambda: service.vault_answer(pid, sid, str(body.get("say") or "")), "no": lambda: service.vault_no(pid, sid),
               "later": lambda: service.vault_later(pid, sid), "more": lambda: service.vault_more(pid),
               "place": lambda: service.vault_place(pid, sid, body.get("t")), "balance": lambda: service.vault_set_balance(body.get("balance") or {})}.get(what)
         if do is None:
@@ -5041,7 +5041,7 @@ import re as _re
 # telemetry writes that still matter to the scheduler (the pause, the folder watch,
 # the seedbox jobs, stopping a job)
 _WAKES = ("/api/hold", "/api/watch", "/api/seedjob", "/api/jobs/")
-_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|topshelf/|vault/(later|more|place|balance)$|recipes|concepts/[^/]+/(strict|secs)$|concepts-times$|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
+_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|topshelf/|vault/(no|later|more|place|balance)$|recipes|concepts/[^/]+/(strict|secs)$|concepts-times$|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
                          r"seedjobs?|prefs/|labels$|memory/|criteria$|scene/[^/]+/criteria|performer/[^/]+/criteria|"
                          r"moments/(check|feedback)|pick/|search/picks$)")
 

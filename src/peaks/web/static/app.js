@@ -30,8 +30,8 @@ if (INSTALLED) {
 // writes that change what the library-management counts show
 // writes that change nothing a page shows (exposure pings, watching, 👍/👎, the pause
 // button, picture answers, job controls): they don't throw away every cached page
-const TELEMETRY_WRITES = /^\/api\/(board\/exposure|taste\/engage|hold|watch|jobs\/|picture\/(answer|rate)|floor|seedjobs?|prefs\/|labels$|memory\/|moments\/(check|feedback)|pick\/)/;
-const LIBRARY_WRITES = /^\/api\/(catalogue\/(grade|restore|grade-bulk|restore-bulk|delete|tag-sync|train|keep)|verdicts\/|duplicates\/(resolve|ignore)|backups\/|ingest|scene\/)/;
+const TELEMETRY_WRITES = /^\/api\/(board\/exposure|taste\/engage|hold|watch|jobs\/|picture\/(answer|rate)|vault\/(no|later|more|place|balance)$|floor|seedjobs?|prefs\/|labels$|memory\/|moments\/(check|feedback)|pick\/)/;
+const LIBRARY_WRITES = /^\/api\/(vault\/answer$|catalogue\/(grade|restore|grade-bulk|restore-bulk|delete|tag-sync|train|keep)|verdicts\/|duplicates\/(resolve|ignore)|backups\/|ingest|scene\/)/;
 // --- the page cache: never wait on a page you've seen ---------------------------
 // GETs remember their last answer (in memory, and in IndexedDB so a reopened app
 // draws at once). `swr(path, render)` draws from that copy immediately and again
@@ -41,7 +41,7 @@ const LIBRARY_WRITES = /^\/api\/(catalogue\/(grade|restore|grade-bulk|restore-bu
 // on (Duplicates) are never served from a copy.
 const SWR = new Map();                  // path -> { data, text, at }
 const INFLIGHT = new Map();             // path -> Promise
-const SWR_SKIP = /^\/api\/(jobs|activity|perf|memory|duplicates|dupes|login|logout|floor|range|warm|hold|watch|seedbox|seedjobs|ingest|today)|\/progress|\/status|[?&](refresh|fresh)=/;
+const SWR_SKIP = /^\/api\/(vault|jobs|activity|perf|memory|duplicates|dupes|login|logout|floor|range|warm|hold|watch|seedbox|seedjobs|ingest|today)|\/progress|\/status|[?&](refresh|fresh)=/;
 const SWR_MAX = 100;                     // pages remembered in memory (the oldest go first)
 const swrDB = (() => {
   let db = null;
@@ -221,7 +221,7 @@ function pparam(extra = {}) {
 function ptag() { return PROFILE.isDefault() ? undefined : PROFILE.name; }
 
 // --- navigation: sidebar pages, remembered in the URL hash ----------------------
-const VIEWS = ["foryou", "board", "explore", "performers", "studios", "upgrades", "range", "catalogue", "review", "dupes",
+const VIEWS = ["foryou", "board", "explore", "performers", "studios", "upgrades", "range", "catalogue", "review", "vault", "dupes",
   "statistics", "lab", "taste", "activity", "seedbox", "dashboard", "perfreview", "highlights", "concepts", "discover"];
 // a video plays only where you can see it: not on a page you've left, not in a hidden
 // pane or the closed scene viewer. Leaving a page pauses its videos, and any play that
@@ -244,7 +244,7 @@ const AREAS = {
   watch: ["foryou", "highlights", "board"],
   concepts: ["concepts", "discover", "explore"],        // (explore: Find, by the name its bookmarks have)
   library: ["catalogue", "performers", "studios"],
-  curate: ["review", "perfreview", "dupes", "upgrades"],
+  curate: ["review", "vault", "perfreview", "dupes", "upgrades"],
   understand: ["statistics", "taste", "lab"],
   system: ["activity", "range", "seedbox", "dashboard"],
 };
@@ -289,6 +289,7 @@ function showView(name) {
   $("#tab-more")?.classList.toggle("on", !["foryou", "review", "catalogue"].includes(name));
   const sec = { highlights: "review", discover: "concepts" }[name] || name;          // Highlights plays in the Review player
   $("#concepts")?.classList.toggle("disc", name === "discover");
+  if (name !== "vault" && typeof vtLeave === "function") vtLeave();
   if (name !== "highlights" && typeof hlCancelPictures === "function") { hlCancelPictures(); hlLeave(); }
   document.querySelectorAll(".view").forEach((x) => x.classList.toggle("active", x.id === sec));
   $("#review")?.classList.toggle("hl", name === "highlights");
@@ -353,6 +354,7 @@ function go(name) {
   if (name === "dashboard") { loadTierNames(); loadTierTags(); }
   if (name === "seedbox") openSeedbox();
   if (name === "perfreview") openPerfReview();
+  if (name === "vault") vtOpen();
 }
 document.querySelectorAll(".nav[data-view]").forEach((b) => b.addEventListener("click", () => {
   if (b.dataset.view === "review") rv.fromNav = true;      // the menu's Review queue: the queue, not the last list
@@ -1261,9 +1263,11 @@ async function loadCopies(action) {
   else html = `Found ${what(L.files, L.bytes)} across ${L.plans.length.toLocaleString()} scene${L.plans.length === 1 ? "" : "s"}${c.approved ? "" : " — first time, so nothing was deleted yet"}.
       ${c.approved ? `<button class="btn sm" data-cp="run">Remove now</button>` : `<button class="btn pri sm" data-cp="approve">Approve &amp; remove — then automatic on every Sync / Ingest</button>`}
       <div class="cp-list">${plans.join("")}${L.plans.length > 40 ? `<div class="faint">…and ${(L.plans.length - 40).toLocaleString()} more scenes</div>` : ""}</div>${extras}`;
+  if (c.on && L?.vault?.length) html += `<div class="cp-list"><div><b>${plural(L.vault.length, "scene")} in the vault ${L.vault.length > 1 ? "have" : "has"} extra copies too.</b> Left alone until you say so. <button class="btn sm" data-cp="vault">Remove those too…</button></div>${L.vault.map((v) => `<div class="cp-plan"><div>${link(v.scene_id, v.title || "Scene " + v.scene_id)}</div>${v.paths.map((p) => `<div class="cp-drop">✕ ${esc(p)}</div>`).join("")}</div>`).join("")}</div>`;
   if (c.on) html += ` <button class="btn sm ghost" data-cp="off" title="Stop removing copies on Sync / Ingest">Turn off</button>`;
   el.innerHTML = html;
   el.querySelectorAll("[data-cp]").forEach((b) => b.onclick = () => {
+    if (b.dataset.cp === "vault" && !confirm(`These are in the vault:\n\n${L.vault.map((v) => "  · " + (v.title || "Scene " + v.scene_id)).join("\n")}\n\nDelete their extra, identical files? The scenes and one file each stay.`)) return;
     if (b.dataset.cp === "approve" && !confirm(`Delete ${what(L.files, L.bytes)} from disk?\n\nOnly files with the exact same size and content hash as a file the scene keeps. Scenes, grades, markers and tags stay. After this, every Sync and Ingest does it automatically (turn it off here any time).`)) return;
     b.disabled = true;
     loadCopies(b.dataset.cp);
@@ -2920,6 +2924,7 @@ function renderPerfDetail(d, prof = {}) {
         <div class="pf-focus"><input id="pd-focus" class="search" placeholder="Her best, focused on… (e.g. lingerie) — optional" />
           <button id="pd-bestof" class="btn pri">⭐ Best of</button></div>
         <div class="perf-actions" style="margin-top:10px">
+          <button id="pd-vault" class="btn" title="Their ten best scenes for ${esc(gradeName("merveilleuse"))}, without showing the grades they have now">Judge these blind</button>
           <button id="pd-board" class="ghost" title="Her best moments on the megaboard, endlessly">▶ Megaboard</button>
           <button id="pd-best" class="ghost">💾 Save best-of</button>
           <button id="pd-reel" class="ghost" title="Export a single video of her top 300 taste-ranked moments">⬇ Reel</button>
@@ -8084,6 +8089,7 @@ function drawSidebar(d) {
     if (rj) { const n = d.counts.rejected || 0; $("#nav-ct-rej").textContent = n ? n.toLocaleString() : ""; rj.classList.toggle("none", !n); }
     set("#tab-ct-review", d.counts.unreviewed);
     if (d.dupes != null) setDupeCount(d.dupes);
+    vtBadge(d.vault_new || 0);
     const un = $("#nav-ct-upg"); if (un) { un.hidden = !d.upgrades; un.textContent = d.upgrades || ""; }
     const nb = $("#btn-cat-new");
     if (nb) {
@@ -9302,12 +9308,14 @@ async function dupeKeep(g, keep) {                 // keep null: delete every co
   const df = dupeDeleteFiles();
   const more = df ? g.scenes.filter((r) => r.scene_id !== keep).flatMap((r) => (r.more_files || []).map((f) => f.path)) : [];
   if (more.length && !confirm(`A copy you're deleting has more than one file. These go too:\n\n${more.join("\n")}`)) return;
+  const vault = g.scenes.filter((r) => r.scene_id !== keep && r.tier === "merveilleuse");
+  if (vault.length && !confirm(`${vault.map((r) => `“${r.title || "Scene " + r.scene_id}”`).join(", ")} ${vault.length > 1 ? "are" : "is"} in the vault (${gradeName("merveilleuse")}).\n\n${df ? "Delete" : "Remove"} ${vault.length > 1 ? "them" : "it"} anyway?${keep ? " The copy you keep takes the grade." : ""}`)) return;
   dupe.data.groups = dupe.data.groups.filter((x) => x !== g);
   dupe.data.reclaim -= g.reclaim;
   renderDupes();
   try {
     const r = await api("/api/duplicates/queue", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ keep, delete: others, delete_file: df }) });
+      body: JSON.stringify({ keep, delete: others, delete_file: df, vault_ok: vault.map((r) => r.scene_id) }) });
     renderDupeQueue(r);
     toast(keep ? `Queued: keeping 1, ${df ? "deleting" : "removing"} ${plural(others.length, "copy", "copies")} — Undo in the bar for 5 s`
       : `Queued: ${df ? "deleting" : "removing"} all ${others.length} copies — Undo in the bar for 5 s`);
@@ -9488,7 +9496,7 @@ $("#btn-dupe-all")?.addEventListener("click", async () => {
     });
     const d = await api("/api/duplicates"); if (d.groups) { dupe.data = d; renderDupes(); }
     renderDupeQueue(r);
-    toast(`Queued ${plural(r.added, "group")}${r.skipped ? ` · ${r.skipped} skipped (already queued)` : ""}${r.several_files ? ` · ${r.several_files} left for you: a copy there has more than one file` : ""}`);
+    toast(`Queued ${plural(r.added, "group")}${r.skipped ? ` · ${r.skipped} skipped (already queued)` : ""}${r.several_files ? ` · ${r.several_files} left for you: a copy there has more than one file` : ""}${r.vault ? ` · ${r.vault} left for you: a copy to delete is in the vault` : ""}`);
   } catch (err) { toast(err.message, true); }
 });
 $("#btn-cat-delete")?.addEventListener("click", () => openDeleteDialog(null));
@@ -11833,6 +11841,275 @@ async function idleWarm() {
   finally { if (idle.at === stamp) setTimeout(() => { idle.busy = false; }, 1000); else idle.busy = false; }
 }
 setInterval(idleWarm, 5000);
+// --- the vault: each performer's ten best for Merveilleuse, blind both ways -----------------------
+// The server never says what a nominee is graded now, and what Peaks made of it only once you've answered.
+const vt = { d: null, who: null, i: 0, seq: 0, undo: [], show: lsGet("peaks.vtShow") || "all", sort: "best", q: "", max: 120, scoring: false };
+const vtPost = (what, body, opts = {}) => api(`/api/vault/${what}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), ...opts });
+const vtOn = () => curView === "vault" && !!vt.who, vtNow = () => (vt.who ? vt.who.items[vt.i] : null);
+const vtClock = (t) => { t = Math.max(0, Math.floor(t || 0)); const m = Math.floor(t / 60) % 60, h = Math.floor(t / 3600); return `${h ? h + ":" + String(m).padStart(2, "0") : m}:${String(t % 60).padStart(2, "0")}`; };
+function vtBadge(n) { const el = $("#nav-ct-vault"); if (el) { el.hidden = !n; el.textContent = n || ""; } }
+async function vtOpen() {
+  if (vt.who) { const it = vtNow(); if (it) vtPlayer(it, $("#vt-v").currentTime); return; }          // back to where you were
+  if (!vt.d) $("#vt-home").innerHTML = '<p class="dim">Loading…</p>';
+  await vtHome();
+}
+async function vtHome() {
+  try { vt.d = await apiSoon("/api/vault", 30000); vtHomeDraw(); if (vt.d.ready) vtBadge(vt.d.new); }
+  catch (e) { if (!vt.d) $("#vt-home").innerHTML = `<p class="dim">${esc(e.message)}</p><button class="btn" onclick="vtHome()">Try again</button>`; else toast(e.message, true); }
+}
+const vtSizeWords = (s) => plural(s.n, "scene") + (s.bytes ? `, ${fmtBytes(s.bytes)}` : "");
+const vtGrew = (s) => (s.grew ? `${s.grew > 0 ? "+" : "−"}${fmtBytes(Math.abs(s.grew))} ${s.since ? "since you started" : "this week"}` : "");
+function vtHomeDraw() {
+  const d = vt.d, M = esc(gradeName("merveilleuse")), box = $("#vt-home");
+  if (!d.ready) { box.innerHTML = `<div class="head"><h1>Vault</h1></div><p class="dim">Peaks is still working out everyone's best scenes. It does that by itself once your taste scores are ready, usually within a few minutes.</p>`; return; }
+  const n = d.next, s = d.size;
+  const go_ = n ? `<button class="btn pri vt-go" data-vt-go><b>${n.again ? "Continue" : "Start"}</b><span>${esc(n.name)}${n.t ? " · " + vtClock(n.t) : ""}</span></button>` : `<div class="vt-go done"><b>All done</b><span>New scenes will show up here</span></div>`;
+  const sg = d.suggest, words = (b) => Object.entries(d.names).map(([k, w]) => `${esc(w)} ${b[k]}`).join(" · ");
+  box.innerHTML = `<div class="vt-top">${go_}
+      <div class="vt-pct"><b>${d.pct}%</b><div><span class="vt-meter" role="progressbar" aria-valuenow="${d.pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${d.pct}%"></i></span>
+        <span>${d.judged.toLocaleString()} of ${plural(d.total, "scene")} judged</span><span>${d.done.toLocaleString()} of ${plural(d.performers, "performer")} done</span></div></div>
+      <button class="vt-size" data-vt-size aria-expanded="${!!vt.chart}" title="How it grew"><small>${M}</small><b>${vtSizeWords(s)}</b><span>${s.n ? plural(s.hours < 10 ? s.hours : Math.round(s.hours), "hour") : "Nothing in it yet"}${vtGrew(s) ? " · " + vtGrew(s) : ""}</span></button></div>
+    <div id="vt-chart" ${vt.chart ? "" : "hidden"}></div>
+    ${d.new ? `<div class="vt-note"><span><b>${plural(d.new, "new scene")}</b> for performers you've started</span><button class="btn pri" data-vt-who="new">Judge new</button></div>` : ""}
+    ${sg ? `<div class="vt-note"><span><b>Your answers fit another balance better.</b> It puts a scene you admitted above one you didn't ${Math.round(100 * sg.now)}% of the time, against ${Math.round(100 * sg.was)}% now.<small>${words(sg.balance)}</small></span><button class="btn pri" data-vt-use>Use this</button></div>` : ""}
+    <div class="vt-f"><div class="seg">${[["all", "All"], ["going", "In progress"], ["fresh", "Not started"], ["done", "Done"], ["new", "New"]].map(([k, w]) => `<button class="cat-chip ${vt.show === k ? "on" : ""}" data-vt-show="${k}" aria-pressed="${vt.show === k}">${w}</button>`).join("")}</div>
+      <input class="search" id="vt-q" type="search" placeholder="Find a performer" aria-label="Find a performer" value="${esc(vt.q)}">
+      <select id="vt-sort" aria-label="Order"><option value="best">Strongest first</option><option value="name">By name</option><option value="scenes">Most scenes</option></select>
+      <button class="btn" data-vt-scoring aria-expanded="${vt.scoring}">Scoring</button></div>
+    <div id="vt-scoring" ${vt.scoring ? "" : "hidden"}></div><div id="vt-people"></div>`;
+  $("#vt-sort").value = vt.sort;
+  vtPeople(); vtScoring(); if (vt.chart) vtChart();
+}
+function vtPeople() {
+  const d = vt.d, box = $("#vt-people"); if (!box) return;
+  const q = vt.q.trim().toLowerCase();
+  let L = d.list.filter((p) => (vt.show === "all" || (vt.show === "new" ? p.new : p.state === vt.show)) && (!q || p.name.toLowerCase().includes(q)));
+  if (vt.sort === "name") L = [...L].sort((a, b) => a.name.localeCompare(b.name));
+  if (vt.sort === "scenes") L = [...L].sort((a, b) => b.scenes - a.scenes);
+  const shown = L.slice(0, vt.max), card = (p) => `<button class="vt-p ${p.state}" data-vt-who="${esc(p.id)}">${p.id === "group" ? `<div class="pf-pic"><span class="pf-initials">3+</span></div>` : perfPicHTML({ id: p.id, name: p.name, photo: p.photo, lib: 1 }, { clip: false })}
+      <span class="vt-pt"><b>${esc(p.name)}</b><span>${p.state === "done" ? "Done" : `${p.judged} of ${p.n}`}${p.in ? ` · ${p.in} in the vault` : ""}</span><span class="vt-meter"><i style="width:${p.n ? 100 * p.judged / p.n : 100}%"></i></span></span>${p.new ? `<em>${p.new} new</em>` : ""}</button>`;
+  const main = shown.filter((p) => p.counts), opt = shown.filter((p) => !p.counts);
+  const group = d.group && !q && (vt.show === "all" || vt.show === d.group.state) ? d.group : null;
+  box.innerHTML = (main.length ? `<div class="vt-ps">${main.map(card).join("")}</div>` : "")
+    + (opt.length || group ? `<h3>Optional</h3><p class="cap">These don't count towards the ${"%"}: scenes with three or more performers, and anyone without a scene that stands out yet.</p><div class="vt-ps">${group ? card(group) : ""}${opt.map(card).join("")}</div>` : "")
+    + (!shown.length && !group ? `<p class="dim">Nobody here${q ? " by that name" : ""}.</p>` : "") + (L.length > vt.max ? `<button class="btn" data-vt-more>Show more (${(L.length - vt.max).toLocaleString()})</button>` : "");
+  laneWatch(box);
+}
+function vtScoring() {
+  const d = vt.d, box = $("#vt-scoring"); if (!box) return;
+  const sum = Object.values(d.balance).reduce((a, b) => a + b, 0) || 1;
+  box.innerHTML = `<p class="cap">What counts most when Peaks picks everyone's ten. Lists you've started don't change.</p>${Object.entries(d.names).map(([k, w]) =>
+    `<label><span>${esc(w)}</span><input type="range" min="0" max="100" step="5" value="${d.balance[k]}" data-vt-bal="${k}"><output>${Math.round(100 * d.balance[k] / sum)}%</output></label>`).join("")}<button class="btn" data-vt-even>All equal</button>`;
+}
+const vtBalance = () => Object.fromEntries([...document.querySelectorAll("[data-vt-bal]")].map((x) => [x.dataset.vtBal, +x.value]));
+async function vtSetBalance(balance) {
+  try { vt.d = await vtPost("balance", { balance }); vtHomeDraw(); } catch (e) { toast(e.message, true); vtScoring(); }
+}
+// how the vault grew: one line, its size on the days it changed
+function vtChart() {
+  const box = $("#vt-chart"), days = vt.d.days; if (!box) return;
+  if (days.length < 2) { box.innerHTML = '<p class="dim">The chart starts once the vault has grown on two different days.</p>'; return; }
+  const W = Math.max(300, box.clientWidth), H = 150, L = 64, R = 12, T = 12, B = 24, at = days.map(([k]) => +new Date(k + "T12:00")), top = Math.max(...days.map((x) => x[2])) * 1.08 || 1;
+  const x = (t) => L + (W - L - R) * (t - at[0]) / Math.max(1, at.at(-1) - at[0]), y = (b) => H - B - (H - T - B) * b / top;
+  const pts = days.map((v, i) => [x(at[i]), y(v[2])]), path = pts.map(([a, b], i) => (i ? `H${a.toFixed(1)}V${b.toFixed(1)}` : `M${a.toFixed(1)} ${b.toFixed(1)}`)).join("");
+  const day = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  box.innerHTML = `<svg width="${W}" height="${H}" role="img" aria-label="Size of the vault over time, now ${esc(vtSizeWords(vt.d.size))}">${[0, 0.5, 1].map((f) => `<line x1="${L}" x2="${W - R}" y1="${y(top * f / 1.08)}" y2="${y(top * f / 1.08)}"/><text x="${L - 8}" y="${y(top * f / 1.08) + 4}" text-anchor="end">${f ? fmtBytes(top * f / 1.08) : "0"}</text>`).join("")}
+    <path d="${path}"/><circle cx="${pts.at(-1)[0]}" cy="${pts.at(-1)[1]}" r="4"/><text x="${L}" y="${H - 6}">${day(at[0])}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${day(at.at(-1))}</text><line class="hv" y1="${T}" y2="${H - B}" visibility="hidden"/></svg><div class="vt-tip" hidden></div>`;
+  const svg = box.querySelector("svg"), tip = box.querySelector(".vt-tip"), hv = box.querySelector(".hv");
+  svg.onpointermove = (e) => {
+    const px = e.clientX - svg.getBoundingClientRect().left, i = pts.reduce((b, p, k) => (Math.abs(p[0] - px) < Math.abs(pts[b][0] - px) ? k : b), 0);
+    hv.setAttribute("x1", pts[i][0]); hv.setAttribute("x2", pts[i][0]); hv.setAttribute("visibility", "visible");
+    tip.hidden = false; tip.innerHTML = `<b>${fmtBytes(days[i][2])}</b> ${plural(days[i][1], "scene")}<br>${day(at[i])}`; tip.style.left = `${Math.min(W - 130, Math.max(0, pts[i][0] - 60))}px`;
+  };
+  svg.onpointerleave = () => { tip.hidden = true; hv.setAttribute("visibility", "hidden"); };
+}
+$("#vt-home")?.addEventListener("click", (e) => {
+  const q = (s) => e.target.closest(s);
+  if (q("[data-vt-go]")) return vtWho(vt.d.next.pid, vt.d.next.scene_id, vt.d.next.t);
+  if (q("[data-vt-who]")) return vtWho(q("[data-vt-who]").dataset.vtWho);
+  if (q("[data-vt-size]")) { vt.chart = !vt.chart; $("#vt-chart").hidden = !vt.chart; q("[data-vt-size]").setAttribute("aria-expanded", vt.chart); if (vt.chart) vtChart(); }
+  if (q("[data-vt-use]")) return vtSetBalance(vt.d.suggest.balance);
+  if (q("[data-vt-even]")) return vtSetBalance(Object.fromEntries(Object.keys(vt.d.names).map((k) => [k, 25])));
+  if (q("[data-vt-more]")) { vt.max += 240; vtPeople(); }
+  if (q("[data-vt-scoring]")) { vt.scoring = !vt.scoring; $("#vt-scoring").hidden = !vt.scoring; q("[data-vt-scoring]").setAttribute("aria-expanded", vt.scoring); }
+  const s = q("[data-vt-show]");
+  if (s) { vt.show = s.dataset.vtShow; lsSet("peaks.vtShow", vt.show); vt.max = 120; document.querySelectorAll("[data-vt-show]").forEach((b) => { const on = b === s; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); }); vtPeople(); }
+});
+$("#vt-home")?.addEventListener("input", (e) => {
+  if (e.target.id === "vt-q") { vt.q = e.target.value; vtPeople(); }
+  if (e.target.dataset.vtBal) { const b = vtBalance(), sum = Object.values(b).reduce((x, y) => x + y, 0) || 1; document.querySelectorAll("[data-vt-bal]").forEach((x) => { x.nextElementSibling.textContent = `${Math.round(100 * +x.value / sum)}%`; }); }
+});
+$("#vt-home")?.addEventListener("change", (e) => {
+  if (e.target.id === "vt-sort") { vt.sort = e.target.value; vtPeople(); }
+  if (e.target.dataset.vtBal) vtSetBalance(vtBalance());
+});
+// one performer's list. "new": the new scenes of everyone you've started
+async function vtWho(pid, sid, t) {
+  const seq = ++vt.seq;
+  let w;
+  try { await gradesSaved(); w = await apiSoon(`/api/vault/${encodeURIComponent(pid)}`, 30000); } catch (e) { return toast(e.message, true); }
+  if (seq !== vt.seq) return;
+  if (curView !== "vault") showView("vault");
+  if (!w.items.length) { toast("Nothing left to judge there"); vt.who = null; vtShow(); return vtHome(); }
+  vt.who = w; vt.sum = w.done && !sid;
+  const open = w.items.findIndex((x) => !x.say), at = sid ? w.items.findIndex((x) => x.scene_id === String(sid)) : -1;
+  vt.i = at >= 0 ? at : Math.max(0, open);
+  vtShow(); vtGo(vt.i, at >= 0 ? t : null);
+}
+function vtShow() {
+  const on = !!vt.who; $("#vt-home").hidden = on; $("#vt-play").hidden = !on; $("#vault").classList.toggle("judging", on);
+  if (!on) { const v = $("#vt-v"); v.pause(); v.removeAttribute("src"); v.load(); delete v.dataset.sid; }
+}
+function vtGo(i, t = null) {
+  const it = vt.who.items[i]; if (!it) return;
+  vt.i = i; vtDraw(); vtPlayer(it, t); vtPlace();
+  const nx = vt.who.items.find((x, k) => k > i && !x.say); (nx?.thumbs || []).slice(0, 1).forEach((u) => lanePrefetch(u));
+}
+function vtPlayer(it, t) {
+  const v = $("#vt-v"), start = t ?? it.moments[0] ?? 0;
+  if (v.dataset.sid === it.scene_id && v.src) { v.play().catch(() => {}); return; }
+  v.dataset.sid = it.scene_id; v.poster = it.thumbs[0] || ""; vt.m = 0;
+  v.volume = rvAudio.vol; v.muted = rvAudio.muted || !rvAudio.vol; vtMuted();
+  v.src = sceneStreamUrl(it.stream);
+  v.onloadedmetadata = () => { v.currentTime = Math.min(start, Math.max(0, (v.duration || 1e9) - 1)); v.play().catch(() => { v.muted = true; vtMuted(); v.play().catch(() => {}); }); vtTicks(); };
+  vtTicks(); vtTime(start);
+}
+const vtLen = () => { const v = $("#vt-v"); return (isFinite(v.duration) && v.duration) || vtNow()?.duration || 0; };
+function vtTicks() {
+  const it = vtNow(), len = vtLen(); if (!it) return;
+  $("#vt-scrub s").innerHTML = len ? it.moments.map((m) => `<u style="left:${(100 * Math.min(1, m / len)).toFixed(2)}%"></u>`).join("") : "";
+  $("#vt-d").textContent = len ? vtClock(len) : "";
+}
+function vtTime(t) {
+  const len = vtLen(), p = len ? Math.min(100, 100 * t / len) : 0;
+  $("#vt-scrub i").style.width = `${p.toFixed(2)}%`; $("#vt-t").textContent = vtClock(t); $("#vt-scrub").setAttribute("aria-valuenow", Math.round(p)); $("#vt-scrub").setAttribute("aria-valuetext", vtClock(t));
+}
+function vtMuted() { const v = $("#vt-v"); $("#vt-mute").textContent = v.muted ? "🔇" : "🔊"; }
+function vtSeek(t) { const v = $("#vt-v"); v.currentTime = Math.max(0, Math.min(t, vtLen() - 0.5)); vtTime(v.currentTime); }
+function vtMoment() {                                      // best first, then the next best
+  const it = vtNow(); if (!it?.moments.length) return;
+  vt.m = ((vt.m || 0) + 1) % it.moments.length;
+  vtSeek(it.moments[vt.m]); $("#vt-v").play().catch(() => {}); vtMomentLabel();
+}
+function vtMomentLabel() { const b = $("[data-vt-moment] small"), it = vtNow(); if (b && it) b.textContent = `${(vt.m || 0) + 1} of ${it.moments.length}`; }
+function vtDraw() {
+  const w = vt.who, it = vtNow(), left = w.items.filter((x) => !x.say).length, n = w.items.length, p = w.progress, k = (x) => `<kbd>${x}</kbd>`;
+  $("#vt-who").textContent = w.name; $("#vt-n").textContent = left ? `${n - left} of ${n} judged` : "Done";
+  $("#vt-all").innerHTML = `<b>${p.pct}%</b> overall<span> · ${vtSizeWords(p.size)}</span>`;
+  const who = it.performers.join(", "), said = it.say ? (it.say === "yes" ? "In the vault" : "Not this one") : "";
+  const s = it.seen, sum = vt.sum && !left ? `<div class="vt-sum"><b>${esc(w.name)} is done.</b> ${plural(w.items.filter((x) => x.say === "yes").length, "scene")} admitted.${w.of ? ` Peaks agreed with ${w.agreed} of ${w.of}.` : ""}
+      <span class="row">${w.extra && w.id !== "new" ? `<button class="btn" data-vt-ten>Show ${Math.min(10, w.extra)} more</button>` : ""}<button class="btn pri" data-vt-next>Next performer</button></span></div>` : "";
+  $("#vt-say").innerHTML = `<div class="vt-tl"><b>${esc(it.title || "Scene " + it.scene_id)}</b><span>${[who, it.studio, it.date, it.size ? fmtBytes(it.size) : ""].filter(Boolean).map(esc).join(" · ")}</span></div>`
+    + (it.say ? `<div class="vt-seen">${s ? `<div class="vt-sc"><b>${s.score}</b><span>${said}<small>${s.above ? "Peaks would have admitted it" : "Peaks wouldn't have admitted it"}</small></span></div>
+        <div class="vt-bars">${Object.entries(w.names || vt.names).map(([a, x]) => `<div title="${esc(x)}: ${s.parts[a]} out of 100"><span>${esc(x)}</span><span class="vt-meter"><i style="width:${s.parts[a]}%"></i></span></div>`).join("")}</div>
+        <p>${s.why.map(esc).join(". ")}.${s.unknown.length ? ` <em>Not measured yet: ${s.unknown.join(", ")}.</em>` : ""}</p>` : `<div class="vt-sc"><span>${said}<small>${it.busy ? "Saving…" : ""}</small></span></div>`}
+        ${it.say === "yes" && !it.busy ? `<div class="ts-taps"><span>What tipped it?</span>${Object.entries(TIP).map(([g, x]) => `<button class="ts-tap" data-ts-tap="${g}" data-sid="${esc(it.scene_id)}" aria-pressed="false">${x}</button>`).join("")}</div>` : ""}</div>` : "") + sum;
+  const mom = it.moments.length > 1 ? `<button class="btn vt-mo" data-vt-moment>Next moment <small>${(vt.m || 0) + 1} of ${it.moments.length}</small>${k("N")}</button>` : "";
+  $("#vt-acts").innerHTML = mom + (it.say ? `<button class="btn" data-vt-undo ${it.busy ? "disabled" : ""}>Undo${k("Z")}</button>${sum ? "" : `<button class="btn pri vt-wide" data-vt-on>${left ? "Next scene" : "Finish"}${k("↵")}</button>`}`
+    : `<button class="btn" data-vt-say="no">Not this one${k("X")}</button><button class="btn" data-vt-say="later">Later${k("L")}</button><button class="btn pri" data-vt-say="yes">Admit${k("A")}</button>`);
+  $("#vt-play").classList.toggle("said", !!it.say);
+  let line = false;
+  $("#vt-list").innerHTML = w.items.map((x, i) => {
+    const cut = w.line && !line && x.seen && x.seen.score < w.line ? (line = true, `<div class="vt-cut">Peaks would have stopped here</div>`) : "";
+    return `${cut}<button class="vt-c ${i === vt.i ? "on" : ""} ${x.say || ""}" data-vt-i="${i}" ${i === vt.i ? 'aria-current="true"' : ""}><span class="vt-im">${x.thumbs[0] ? `<img data-lsrc="${esc(x.thumbs[0])}" alt="" onerror="this.remove()">` : ""}${x.say ? `<em>${x.say === "yes" ? "✓ Admitted" : "Not this one"}</em>` : x.new ? "<em>New</em>" : ""}${x.seen ? `<strong>${x.seen.score}</strong>` : ""}</span><span class="vt-ct">${esc(x.title || "Scene " + x.scene_id)}</span></button>`;
+  }).join("");
+  laneWatch($("#vt-list"));
+  $("#vt-list .on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+// answering doesn't wait for Stash: they're saved in order, and the score shows when it's back
+function vtSay(say) {
+  const w = vt.who, it = vtNow(); if (!it || it.busy || (say !== "undo" && it.say)) return;
+  if (say === "later") {
+    const i = vt.i, last = w.items.findLastIndex((x) => !x.say);
+    vtSend(() => vtPost("later", { pid: it.pid, scene_id: it.scene_id })).catch((e) => toast(e.message, true));
+    if (i === last) return toast("That's the last one left here");
+    w.items.splice(i, 1); w.items.splice(last, 0, it);
+    const nx = w.items.findIndex((x, j) => j >= i && !x.say);
+    return vtGo(nx < 0 ? w.items.findIndex((x) => !x.say) : nx);
+  }
+  const was = { say: it.say, seen: it.seen, busy: false }, light = say === "no" && !vt.undo.some((u) => u.sid === it.scene_id && u.say === "yes");
+  Object.assign(it, { say: say === "undo" ? null : say, seen: null, busy: true }); vt.sum = false;
+  if (say !== "undo") vt.undo.push({ pid: w.id, sid: it.scene_id, say });
+  vtDraw();
+  vtSend(() => vtPost(light ? "no" : "answer", { pid: it.pid, scene_id: it.scene_id, say })).then((r) => {
+    Object.assign(it, { seen: null }, r.item, { busy: false }); w.progress = r.progress; vtBadge(r.progress.new);
+  }).catch((e) => { Object.assign(it, was); if (say !== "undo") vt.undo.pop(); toast(e.message, true); })
+    .finally(() => { if (vt.who === w) vtDraw(); });
+}
+function vtSend(fn) {
+  gradeQ.n++; gradeQNote();
+  const p = gradeQ.chain.then(fn);
+  gradeQ.chain = p.catch(() => {}).finally(() => { gradeQ.n--; gradeQNote(); });
+  return p;
+}
+async function vtUndo() {                                      // this one if it's answered, or else the last one you answered
+  let it = vtNow();
+  if (it && !it.say) {
+    const u = vt.undo.at(-1); if (!u) return toast("Nothing to undo");
+    if (u.pid !== vt.who.id || !vt.who.items.some((x) => x.scene_id === u.sid)) await vtWho(u.pid, u.sid);
+    else vtGo(vt.who.items.findIndex((x) => x.scene_id === u.sid));
+    it = vtNow(); if (!it || it.scene_id !== u.sid) return;
+  }
+  if (it?.busy) await gradeQ.chain;
+  vt.undo = vt.undo.filter((u) => u.sid !== it.scene_id);
+  if (it?.say) vtSay("undo");
+}
+function vtNext() {
+  const w = vt.who, open = w.items.map((x, i) => [x, i]).filter(([x]) => !x.say).map(([, i]) => i);
+  if (open.length) return vtGo(open.find((i) => i > vt.i) ?? open[0]);
+  if (w.id === "new") return vtBack();
+  return vtWho(w.id);                                          // done: its list again, best first
+}
+async function vtNextWho() { await gradesSaved(); try { vt.d = await apiSoon("/api/vault", 30000); } catch (e) { return toast(e.message, true); } const n = vt.d.next; if (n) vtWho(n.pid, n.scene_id, n.t); else vtBack(); }
+async function vtBack() { vtPlace(true); vt.seq++; vt.who = null; vtShow(); $("#content").scrollTo(0, 0); await gradesSaved(); vtHome(); }
+// where you are, for any device: kept when you move on, pause or leave
+function vtPlace(keep = false) {
+  const it = vtNow(), v = $("#vt-v"); if (!it || it.say) return;
+  const t = v.dataset.sid === it.scene_id && v.readyState >= 1 ? v.currentTime : null, key = `${it.scene_id}@${t === null ? "" : Math.round(t)}`;
+  if (vt.placed === key) return;
+  vt.placed = key; vtPost("place", { pid: it.pid, scene_id: it.scene_id, t }, { keepalive: keep }).catch(() => {});
+}
+function vtLeave() { if (vt.who) { vtPlace(true); $("#vt-v").pause(); } }
+document.addEventListener("visibilitychange", () => { if (document.hidden && vtOn()) vtPlace(true); });
+addEventListener("pagehide", () => { if (vtOn()) vtPlace(true); });
+$("#vt-play")?.addEventListener("click", (e) => {
+  const q = (s) => e.target.closest(s), v = $("#vt-v");
+  if (q("#vt-back")) return vtBack();
+  if (q("[data-vt-say]")) return vtSay(q("[data-vt-say]").dataset.vtSay);
+  if (q("[data-vt-undo]")) return vtUndo();
+  if (q("[data-vt-on]")) return vtNext();
+  if (q("[data-vt-next]")) return vtNextWho();
+  if (q("[data-vt-moment]")) return vtMoment();
+  if (q("[data-vt-i]")) return vtGo(+q("[data-vt-i]").dataset.vtI);
+  if (q("[data-vt-ten]")) return vtPost("more", { pid: vt.who.id }).then((w) => { vt.who = w; vt.sum = false; vtGo(Math.max(0, w.items.findIndex((x) => !x.say))); }).catch((x) => toast(x.message, true));
+  if (q("#vt-mute")) { rvToggleMute(); v.volume = rvAudio.vol; v.muted = rvAudio.muted; return vtMuted(); }
+  if (q("#vt-full")) return vtFull();
+  if (q(".vt-stage")) return v.paused ? v.play().catch(() => {}) : v.pause();
+});
+function vtFull() {
+  const v = $("#vt-v"), s = $(".vt-stage");
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else if (s.requestFullscreen) s.requestFullscreen().catch(() => {}); else v.webkitEnterFullscreen?.();       // (an iPhone only does the video itself)
+}
+{
+  const v = $("#vt-v"), bar = $("#vt-scrub"), pp = () => { $("#vt-pp").hidden = !v.paused; };
+  v?.addEventListener("timeupdate", () => { if (!vt.drag) vtTime(v.currentTime); });
+  v?.addEventListener("play", pp); v?.addEventListener("pause", () => { pp(); if (vtOn()) vtPlace(); });
+  const to = (e) => { const r = bar.getBoundingClientRect(); vtSeek(vtLen() * Math.min(1, Math.max(0, (e.clientX - r.left) / r.width))); };
+  bar?.addEventListener("pointerdown", (e) => { vt.drag = true; bar.setPointerCapture(e.pointerId); to(e); });
+  bar?.addEventListener("pointermove", (e) => { if (vt.drag) to(e); });
+  for (const x of ["pointerup", "pointercancel"]) bar?.addEventListener(x, () => { vt.drag = false; });
+}
+document.addEventListener("keydown", (e) => {
+  if (!vtOn() || !$("#viewer").hidden || !$("#cmdk").hidden || document.querySelector("dialog[open]") || e.metaKey || e.ctrlKey || e.altKey || e.target.closest("input:not([type=range]), select, textarea")) return;
+  const k = e.key.toLowerCase(), it = vtNow(), v = $("#vt-v"), on = e.target.closest("#vt-play button");
+  const f = { a: () => vtSay("yes"), x: () => vtSay("no"), l: () => vtSay("later"), n: vtMoment, z: vtUndo, m: () => $("#vt-mute").click(), escape: () => (document.fullscreenElement ? 0 : vtBack()),
+    enter: on ? null : () => { if (it?.say) (vt.sum ? vtNextWho : vtNext)(); }, " ": on ? null : () => (v.paused ? v.play().catch(() => {}) : v.pause()), f: vtFull,
+    arrowright: () => vtSeek(v.currentTime + 10), arrowleft: () => vtSeek(v.currentTime - 10), j: () => vtGo(vt.i + 1), k: () => vtGo(vt.i - 1) }[k];
+  if (!f || (e.repeat && !k.startsWith("arrow"))) return;
+  e.preventDefault(); e.stopImmediatePropagation(); f();
+}, true);
+document.addEventListener("click", (e) => { if (e.target.closest("#pd-vault")) { const id = $("#pd-cx")?.dataset.pid; if (id) vtWho(id); } });
 
 // (last, so every page's code is defined before the first route runs)
 // land on the page in the URL (#/catalogue …), else For You — the home page

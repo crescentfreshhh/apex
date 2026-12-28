@@ -6198,7 +6198,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             upgrades = 0
         return {"total": len(rows), "counts": counts, "views": views, "new": new,
                 "tier_state": self.tier_state(),
-                "dupes": len(dupes["groups"]) if dupes else None, "upgrades": upgrades,
+                "dupes": len(dupes["groups"]) if dupes else None, "upgrades": upgrades, "vault_new": self.vault_new(),
                 "model": self.tier_model_status()}
 
     def library_health(self) -> dict:

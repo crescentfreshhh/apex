@@ -367,7 +367,7 @@ class VaultMixin:
         base = days[max(before)] if before else [0, 0] if not days else days[min(days)]
         judged = len(every) - len(left)
         return {"pct": 100 if every and not left else int(100 * judged / len(every)) if every else 0, "judged": judged, "total": len(every),
-                "done": done, "performers": len(L["counted"]), "new": sum(len(x["new"]) for p, x in L["who"].items()),
+                "done": done, "performers": len(L["counted"]), "new": len({s for x in L["who"].values() for s in x["new"]}),
                 "size": {"n": n, "bytes": size, "hours": round(hours, 1), "grew": size - base[1], "since": None if before or not days else min(days)}}
 
     def _vault_next(self, L: dict) -> dict | None:
@@ -387,6 +387,12 @@ class VaultMixin:
             x = L["who"][p]
             return (not x["open"], not (x["started"] and x["open"]), p not in counted, -x["best"], x["name"])
         return sorted((p for p in L["who"] if p != "group"), key=key)
+
+    def vault_new(self) -> int:
+        """The tab's badge: how many new scenes there are by those you've started."""
+        if not self.store().map_all("vault_round") or not self._vault_read():
+            return 0
+        return len({s for x in self._vault_lists()["who"].values() for s in x["new"]})
 
     def vault(self) -> dict:
         d = self._vault_read()
@@ -430,7 +436,7 @@ class VaultMixin:
         names = [reg[s].get("name", s) for s in x["has"] if s in reg and not reg[s].get("off")]
         if x["ck"]:
             why.append(f"{len(names)} of your concepts" + (": " + ", ".join(names[:4]) if names else ""))
-        why.append(f"{x['n']} standout moment{'' if x['n'] == 1 else 's'}" + ({0: ", most in the first third", 1: ", most in the middle", 2: ", best in the last third"}.get(x["third"], "") if x["n"] > 2 else ""))
+        why.append(f"{x['n'] or 'No'} standout moment{'' if x['n'] == 1 else 's'}" + ({0: ", most in the first third", 1: ", most in the middle", 2: ", best in the last third"}.get(x["third"], "") if x["n"] > 2 else ""))
         b = x["beats"].get(p)
         if b is not None and abs(b) >= 0.08:
             why.append("Better than their usual scene" if b > 0 else "Weaker than their usual scene")
@@ -451,7 +457,7 @@ class VaultMixin:
         if pid == "new":
             open_ = [(s, p) for p in self._vault_order(L) for s in L["who"][p]["new"]]
             open_ = [(s, p) for i, (s, p) in enumerate(open_) if s not in {a for a, _ in open_[:i]}]
-            return {"id": "new", "name": "New scenes", "items": [self._vault_card(s, p, L, d) for s, p in open_], "done": False, "in": None, "extra": 0, "photo": 0, "progress": self._vault_progress(L)}
+            return {"id": "new", "name": "New scenes", "items": [self._vault_card(s, p, L, d) for s, p in open_], "done": False, "in": None, "extra": 0, "photo": 0, "names": NAMES, "progress": self._vault_progress(L)}
         x = L["who"].get(str(pid))
         if x is None:
             raise LookupError("no scenes for the vault by that performer")
@@ -512,6 +518,12 @@ class VaultMixin:
             st.map_set("vault_say", sid, rec)
             self._vault_note_size()
         return self._vault_after(pid, sid)
+
+    def vault_no(self, pid: str, scene_id: str) -> dict:
+        """A first "Not this one": nothing changes in Stash, so nothing else has to be worked out again."""
+        if (self.store().map_get("vault_say", str(scene_id)) or {}).get("say") == "yes":
+            raise ValueError("it's in the vault: undo that first")
+        return self.vault_answer(pid, scene_id, "no")
 
     def _vault_after(self, pid: str, sid: str) -> dict:
         L, d = self._vault_lists(), self._vault_read()

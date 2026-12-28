@@ -25,7 +25,7 @@
       <button class="area" data-area="watch" title="Watch — For You, Highlights &amp; Radio, Megaboard"><span class="ic">▶</span><span class="lb">Watch</span><span class="ab" hidden></span></button>
       <button class="area" data-area="concepts" title="Concepts — My concepts, Discover, Find"><span class="ic">◎</span><span class="lb">Concepts</span><span class="ab" hidden></span></button>
       <button class="area" data-area="library" title="Library — Catalogue, Performers, Studios"><span class="ic">📚</span><span class="lb">Library</span><span class="ab" hidden></span></button>
-      <button class="area" data-area="curate" title="Curate — Review queue, Performer review, Duplicates, Upgrades"><span class="ic">☑</span><span class="lb">Curate</span><span class="ab" hidden></span></button>
+      <button class="area" data-area="curate" title="Curate — Review queue, Vault, Performer review, Duplicates, Upgrades"><span class="ic">☑</span><span class="lb">Curate</span><span class="ab" hidden></span></button>
       <button class="area" data-area="understand" title="Understand — Insights, Taste, Lab"><span class="ic">✦</span><span class="lb">Understand</span><span class="ab" hidden></span></button>
       <button class="area" data-area="system" title="System — Activity, Range, Seedbox, Settings"><span class="ic">⚙</span><span class="lb">System</span><span class="ab" hidden></span></button>
     </nav>
@@ -48,6 +48,7 @@
         <button class="nav tab" data-area="library" data-view="performers"><span class="ic">♛</span>Performers</button>
         <button class="nav tab" data-area="library" data-view="studios"><span class="ic">🏢</span>Studios</button>
         <button class="nav tab" data-area="curate" data-view="review"><span class="ic">▶</span>Review queue<span class="ct alert" id="nav-ct-review"></span></button>
+        <button class="nav tab" data-area="curate" data-view="vault"><span class="ic">◆</span>Vault<span class="ct alert" id="nav-ct-vault" title="New scenes for performers you've started" hidden></span></button>
         <button class="nav tab" data-area="curate" data-view="perfreview"><span class="ic">♀</span>Performer review</button>
         <button class="nav tab" data-area="curate" data-view="dupes"><span class="ic">⧉</span>Duplicates<span class="ct hot alert" id="nav-ct-dupes" hidden></span></button>
         <button class="nav tab" data-area="curate" data-view="upgrades"><span class="ic">⬆</span>Upgrades<span class="ct hot alert" id="nav-ct-upg" hidden></span></button>
@@ -370,6 +371,26 @@
   </section>
 
   <!-- REVIEW QUEUE: one scene at a time -->
+  <!-- THE VAULT: each performer's ten best for the top grade, blind both ways -->
+  <section id="vault" class="view">
+    <div id="vt-home"></div>
+    <div id="vt-play" hidden>
+      <header class="vt-h">
+        <button class="btn" id="vt-back" title="Back to everyone (Esc)">← <span>Vault</span></button>
+        <b id="vt-who"></b><span id="vt-n"></span><span class="grow"></span><span id="vt-all"></span>
+      </header>
+      <div class="vt-stage">
+        <video id="vt-v" playsinline webkit-playsinline preload="auto"></video>
+        <button class="vt-play" id="vt-pp" aria-label="Play">▶</button>
+        <div class="vt-tools"><button id="vt-mute" aria-label="Sound"></button><button id="vt-full" aria-label="Full screen">⛶</button></div>
+      </div>
+      <div class="vt-bar"><span id="vt-t">0:00</span><div id="vt-scrub" role="slider" aria-label="Where in the scene" tabindex="0" aria-valuemin="0" aria-valuemax="100"><i></i><s></s></div><span id="vt-d"></span></div>
+      <div class="vt-say" id="vt-say"></div>
+      <div class="vt-acts" id="vt-acts"></div>
+      <aside class="vt-list" id="vt-list" aria-label="This performer's scenes"></aside>
+    </div>
+  </section>
+
   <!-- PERFORMER REVIEW: one performer at a time — her repertoire first, then her scenes -->
   <section id="perfreview" class="view">
     <div class="head"><h1>Performer review</h1><span class="sub2">one performer at a time — her repertoire first, then her scenes best first</span>
