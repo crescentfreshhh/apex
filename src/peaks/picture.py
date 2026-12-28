@@ -289,6 +289,75 @@ def measure(path: str, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe", n: int 
     return rec
 
 
+# --- the light (small colour stills: a separate, lighter read) -------------------------------
+
+LIGHT_VERSION = 1
+
+
+def read_colour(path: str, info: dict, n: int = N_STILLS, ffmpeg: str = "ffmpeg", timeout: float = 60.0, wide: int = 480):
+    """Yield small colour stills (h × w × 3, 0–1), spread over 10–90 % of the running time."""
+    w, h, dur = info["w"], info["h"], info["duration"]
+    if not (w and h):
+        return
+    from .sampling import decode_threads_for, run_low
+
+    tall = max(2, round(h * wide / w / 2) * 2)
+    for i in range(n):
+        t = dur * (0.1 + 0.8 * i / max(1, n - 1)) if dur else 0.0
+        try:
+            r = run_low([ffmpeg, "-v", "error", "-nostdin", "-threads", str(decode_threads_for(2)), "-ss", f"{t:.3f}", "-i", path, "-an", "-sn",
+                         "-frames:v", "1", "-vf", f"scale={wide}:{tall}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], timeout=timeout)
+        except subprocess.CalledProcessError:
+            continue
+        if len(r.stdout or b"") >= wide * tall * 3:
+            yield np.frombuffer(r.stdout[:wide * tall * 3], np.uint8).reshape(tall, wide, 3).astype(np.float32) / 255.0
+
+
+def light_of(stills: list[np.ndarray]) -> dict:
+    """How it's lit (medians over the stills, all of them higher = more of it):
+    bright, contrast; warm (the tint of the brightest unclipped parts, so skin and
+    furniture count less); colour (richness); hard (how abruptly light turns to
+    shadow, on a blurred still); stand (the middle lit more than the edges)."""
+    from scipy.ndimage import gaussian_filter
+
+    if not stills:
+        raise ValueError("no stills")
+    y0 = [(s @ np.array([0.2126, 0.7152, 0.0722], np.float32)) for s in stills]
+    x0, t0, x1, t1 = active_box([(255 * y).astype(np.uint8) for y in y0])
+    per: dict[str, list[float]] = {k: [] for k in ("bright", "contrast", "warm", "colour", "hard", "stand")}
+    for s, y in zip(stills, y0):
+        s, y = s[t0:t1, x0:x1], y[t0:t1, x0:x1]
+        lo, hi = (float(v) for v in np.percentile(y, [5, 95]))
+        if hi < 0.06 or hi - lo < 0.03:                          # a black or empty frame says nothing about the light
+            continue
+        per["bright"].append(float(y.mean()))
+        per["contrast"].append(hi - lo)
+        ok = s.max(axis=2) < 0.97
+        if ok.sum() > 0.05 * ok.size:
+            top = s[ok & (y >= np.percentile(y[ok], 90))].mean(axis=0)
+            per["warm"].append(float((top[0] - top[2]) / max(float(top.sum()), 1e-3)))
+        rg, yb = s[..., 0] - s[..., 1], 0.5 * (s[..., 0] + s[..., 1]) - s[..., 2]
+        per["colour"].append(float(np.hypot(rg.std(), yb.std()) + 0.3 * np.hypot(rg.mean(), yb.mean())))
+        g = np.hypot(*np.gradient(gaussian_filter(y, max(1.0, y.shape[1] / 120))))
+        per["hard"].append(float(np.percentile(g, 98)) * y.shape[1] / (hi - lo))
+        h, w = y.shape
+        mid = np.zeros((h, w), bool)
+        mid[h // 5:h - h // 10, w * 3 // 10:w * 7 // 10] = True
+        per["stand"].append(float(y[mid].mean() - y[~mid].mean()))
+    return {k: round(float(np.median(v)), 4) if v else None for k, v in per.items()}
+
+
+def light(path: str, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe", n: int = N_STILLS) -> dict:
+    info = probe(path, ffprobe)
+    stills = list(read_colour(path, info, n=n, ffmpeg=ffmpeg))
+    if not stills:
+        raise RuntimeError("couldn't decode any stills")
+    rec = {"v": LIGHT_VERSION, "n": len(stills), **light_of(stills)}
+    if info["hdr"]:                                                   # its colours mean something else until they're mapped
+        rec.update(bright=None, contrast=None, warm=None, colour=None, hard=None, stand=None, hdr=True)
+    return rec
+
+
 # --- what it means to you: features, the pairwise model, reasons in words ---------------
 
 FEATURES = ("real_detail", "eff_h", "sharp", "noise", "block", "band", "comb", "frozen", "active",

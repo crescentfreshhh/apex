@@ -1531,7 +1531,8 @@ async function applyGrade(sid, grade, undoKey = "Z", { settle = false } = {}) {
   });
   const entry = { sid: String(sid), prev: r.previous, grade, settled: !!r.settled, rulingPrev: r.ruling_prev || null };
   gradeUndo.push(entry); if (gradeUndo.length > 200) gradeUndo.shift();
-  toast(`${gradeName(grade)} — ${undoKey} to undo`);
+  if (grade === "merveilleuse") tipShow(String(sid), r.scene?.title, undoKey);       // (says it's saved, too)
+  else { tipHide(sid); toast(`${gradeName(grade)} — ${undoKey} to undo`); }
   if (r.in_ingest) {                       // still in the running ingest: once the reject sticks, it's dropped
     setTimeout(() => { if (gradeUndo.includes(entry)) toast(`${gradeName(grade)} — dropped from the running ingest (not embedded)`); }, 5500);
   }
@@ -1564,6 +1565,7 @@ async function undoGrade() {
     if (u.settled) await api(`/api/settle/rule/${encodeURIComponent(u.sid)}`, {     // an earlier "Keep mine" comes back
       method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ restore: u.rulingPrev }),
     }).catch(() => {});
+    tipHide(u.sid);
     toast(`Undone (${gradeName(u.grade)})${u.settled ? " — Settle will ask again" : ""}`);
     return r.scene;
   } catch (e) { gradeUndo.push(u); toast(e.message, true); return null; }
@@ -4027,16 +4029,21 @@ document.addEventListener("click", async (e) => {
   }
 });
 // --- What makes a Légendaire: what turns up more in them than in your other graded scenes ----------
+const fndSeg = () => `<div class="seg fnd-which" role="tablist">${["merveilleuse", "legendaire"].map((t) => `<span class="${(loadFindings.which || "merveilleuse") === t ? "on" : ""}" data-fnd-which="${t}" role="tab">${esc(gradeName(t))}</span>`).join("")}</div>`;
+function fndAgain(fn) {                                  // worked out behind, then shown
+  if (Date.now() - (loadFindings._ask || 0) > 20000) { loadFindings._ask = Date.now(); api("/api/highlights/warm", { method: "POST" }).catch(() => {}); }
+  const el = $("#fnd"), again = () => { if (el.hidden || !$("#taste").classList.contains("active")) return; document.hidden ? (loadFindings._t = setTimeout(again, 3000)) : fn(); };
+  loadFindings._t = setTimeout(again, 3000);
+}
 async function loadFindings() {
   const el = $("#fnd"); clearTimeout(loadFindings._t);
+  if ((loadFindings.which || "merveilleuse") === "merveilleuse") return loadTopShelf();
   let d; try { d = await apiSoon("/api/findings"); } catch (e) { el.innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
-  if (el.hidden) return;
+  if (el.hidden || loadFindings.which !== "legendaire") return;
   const L = esc(gradeName("legendaire")), pc = (x) => `${Math.round(100 * x)}%`, w = (x) => `width:${Math.max(1, 100 * x).toFixed(1)}%`;
   const busy = d.stale && !d.loading;
   if (busy) {                                            // your grades or concepts changed: worked out behind, then shown
-    if (Date.now() - (loadFindings._ask || 0) > 20000) { loadFindings._ask = Date.now(); api("/api/highlights/warm", { method: "POST" }).catch(() => {}); }
-    const again = () => { if (el.hidden || !$("#taste").classList.contains("active")) return; document.hidden ? (loadFindings._t = setTimeout(again, 3000)) : loadFindings(); };
-    loadFindings._t = setTimeout(again, 3000);
+    fndAgain(loadFindings);
   }
   const card = (c, up) => `<article class="fnd-c"><div class="fnd-p">${c.frames.map((x) => `<img data-lsrc="${esc(x.thumb)}&size=640" alt="" />`).join("")}</div><div class="fnd-b"><b>${c.names.map(esc).join(" + ")}</b>
       <div class="fnd-r ${up ? "up" : ""}"><span>Your ${L}s</span><i style="${w(c.in)}"></i><em>${pc(c.in)}</em></div><div class="fnd-r"><span>Your other grades</span><i style="${w(c.others)}"></i><em>${pc(c.others)}</em></div>
@@ -4048,8 +4055,88 @@ async function loadFindings() {
   else if (d.best < d.need || d.others < d.need) body = `<p class="dim">Not enough to go on yet. Peaks has looked at ${plural(d.best, `${L}`)} and ${plural(d.others, "other graded scene")} of yours, and needs ${d.need} of each.</p>`;
   else body = (d.more.length ? `<div class="fnd-list">${d.more.map((c) => card(c, true)).join("")}</div>` : `<p class="dim">None of your ${plural(d.used, "concept")}, alone or in pairs, turns up clearly more often in your ${L}s. More concepts give it more to find.</p>`)
     + (d.less.length ? `<h3>Less often in your ${L}s</h3><div class="fnd-list">${d.less.map((c) => card(c, false)).join("")}</div>` : "");
-  el.innerHTML = `<h3>What makes a ${L}</h3><p class="cap">Which of your concepts turn up more often in your ${L}s than in the other scenes you graded. Only what's too strong to be luck is shown.${busy && d.ready ? " Updating…" : ""}</p>${body}${left}`;
+  el.innerHTML = `${fndSeg()}<h3>What makes a ${L}</h3><p class="cap">Which of your concepts turn up more often in your ${L}s than in the other scenes you graded. Only what's too strong to be luck is shown.${busy && d.ready ? " Updating…" : ""}</p>${body}${left}`;
 }
+// --- What makes a Merveilleuse: how the few at the very top differ from your Légendaires ------------
+const TS_PARTS = { picture: "Picture", light: "Lighting", performer: "Who's in it", looks: "Looks", outfit: "Outfit", action: "Action", other: "Your concepts", sound: "Sound", rest: "The rest" };
+const tsImg = (c) => c.thumb ? `<img data-lsrc="${esc(c.thumb)}&size=640" alt="" onerror="this.style.opacity=0" />` : '<span class="ts-noimg"></span>';
+const tsTaps = (sid, what) => Object.entries(loadTopShelf.groups || TIP).map(([g, w]) => `<button class="ts-tap ${what.includes(g) ? "on" : ""}" data-ts-tap="${g}" data-sid="${esc(sid)}" aria-pressed="${what.includes(g)}">${w}</button>`).join("");
+async function loadTopShelf(quiet) {
+  const el = $("#fnd");
+  let d; try { d = await apiSoon("/api/topshelf"); } catch (e) { el.innerHTML = `${fndSeg()}<p class="dim">${esc(e.message)}</p>`; return; }
+  if (el.hidden || (loadFindings.which || "merveilleuse") !== "merveilleuse") return;
+  clearTimeout(loadFindings._t);
+  if (d.stale) fndAgain(loadFindings);
+  loadTopShelf.groups = d.groups;
+  const M = esc(gradeName("merveilleuse")), L = esc(gradeName("legendaire")), pc = (x) => `${Math.round(100 * x)}%`, w = (x) => `width:${Math.max(1, 100 * x).toFixed(1)}%`;
+  const said = Object.entries(d.said).filter(([, n]) => n).sort((a, b) => b[1] - a[1]);
+  const sayRow = said.length ? `<p class="ts-said"><b>You said:</b> ${said.map(([g, n]) => `<span>${esc(d.groups[g])} <em>${n}</em></span>`).join("")}<i class="faint small">out of ${d.answered} you answered for</i></p>` : "";
+  const bar = (f) => f.how
+    ? `<div class="fnd-r ts-up"><span>Your ${M}s</span><i style="${w(f.in)}"></i><em>${pc(f.in)}</em></div><div class="fnd-r"><span>Your ${L}s</span><i style="${w(f.others)}"></i><em>${pc(f.others)}</em></div>`
+    : `<div class="ts-line" role="img" aria-label="${esc(f.text)}"><i style="left:${(100 * (0.5 + Math.abs(f.far))).toFixed(1)}%"></i></div><div class="ts-ends">Typical ${L}</div>`;
+  const card = (f) => `<article class="fnd-c"><div class="fnd-p">${f.scenes.map(tsImg).join("")}</div><div class="fnd-b"><small class="ts-part">${TS_PARTS[f.group] || ""}</small><b>${esc(f.text)}</b>
+      ${f.how ? `<p class="dim small ts-how">${f.how === "has" ? "How many scenes have it" : "How much of the scene shows it"}</p>` : ""}${bar(f)}${f.you ? `<p class="small ts-you">You named this too, on ${plural(f.you, "scene")}</p>` : ""}</div></article>`;
+  const left = d.n < d.early ? `${d.early - d.n} more and Peaks can show early signs.` : d.n < d.full ? `${d.full - d.n} more and it can tell a finding from luck.` : "";
+  let body;
+  if (!d.n) body = `<p class="dim">You haven't graded a ${M} yet. Grade a few and Peaks starts comparing them with your ${L}s: the picture, the light, who's in it, what happens and how it sounds.</p>`;
+  else if (d.others < d.need_others) body = `<p class="dim">Peaks compares them with your ${L}s, and needs ${d.need_others} of those. You have ${d.others}.</p>`;
+  else if (!d.ready || (d.stale && !d.scenes.some((s) => s.facts.length) && !d.found.length)) body = '<p class="dim">Comparing them… This takes a minute or two the first time.</p>';
+  else {
+    const few = d.stage === "facts" && d.n >= d.early ? `They need to be by at least ${d.need_voices} performers, so one favourite doesn't decide it. Yours are by ${d.voices}.` : "";
+    const head = d.stage === "sure" ? (d.found.length ? `<h3>What sets them apart</h3><p class="cap">Only what's too strong to be luck.</p>` : "")
+      : d.stage === "early" ? `<h3>Early signs</h3><p class="cap ts-early"><b>Not proven.</b> With ${d.n} of them, some of this can still be luck. ${left}</p>` : `<p class="cap">${few || `${plural(d.n, M)} so far: facts about each one, no conclusions yet. ${left}`}</p>`;
+    body = head + (d.found.length ? `<div class="fnd-list">${d.found.map(card).join("")}</div>` : d.stage === "facts" ? "" : `<p class="dim">Nothing stands out clearly from your ${L}s yet. Your answers to "What tipped it?" help it look in the right place.</p>`);
+    if (d.list.length) body += `<div class="ts-h"><h3>Worth another look</h3><button class="btn sm pri" data-ts-open>▶ Open in Review</button></div><p class="cap">${L}s that share the most of this. It picks out a ${M} it hasn't seen ${Math.round(10 * d.held.right)} times in 10. Only you decide.</p>
+      <div class="ts-grid">${d.list.map((c) => `<article class="ts-c" data-sid="${esc(c.scene_id)}"><button class="ts-pic" data-ts-open="${esc(c.scene_id)}" aria-label="Open ${esc(c.title)} in Review">${tsImg(c)}</button><div><b>${esc(c.title)}</b><small class="dim">${c.performers.map(esc).join(", ")}</small><ul>${c.because.map((x) => `<li>${esc(x)}</li>`).join("")}</ul><button class="btn sm ghost" data-ts-stays="${esc(c.scene_id)}">Stays ${L}</button></div></article>`).join("")}</div>`;
+    else if (d.stage === "sure" && d.held) body += `<p class="dim small">${L}s that share these traits will show here once Peaks can pick out a ${M} it hasn't seen well enough. It isn't there yet.</p>`;
+  }
+  if (d.n) body += `<h3>Each one</h3>${d.who.length ? `<p class="cap">Seen more than once: ${d.who.map((x) => `${esc(x.name)} (${x.n})`).join(", ")}</p>` : ""}<div class="ts-grid">${d.scenes.map((c) => `<article class="ts-c"><button class="ts-pic" data-ts-mine="${esc(c.scene_id)}" aria-label="Open ${esc(c.title)} in Review">${tsImg(c)}</button><div><b>${esc(c.title)}</b><small class="dim">${c.performers.map(esc).join(", ")}</small>${c.facts.length ? `<ul>${c.facts.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}<small class="dim">What tipped it?</small><div class="ts-taps">${tsTaps(c.scene_id, c.what)}</div></div></article>`).join("")}</div>`;
+  const miss = d.n && d.ready ? [["picture", "picture"], ["light", "light"], ["sound", "sound"]].filter(([k]) => d.known[k] !== undefined && d.known[k] < 0.9).map(([k, n]) => `${n} for ${pc(d.known[k])}`) : [];
+  el.innerHTML = `${fndSeg()}<h3>What makes a ${M}</h3><p class="cap">How your ${M}s differ from your ${L}s.${d.stale && d.ready && d.n ? " Updating…" : ""}</p>${sayRow}${body}${miss.length ? `<p class="faint small">Measured so far: ${miss.join(", ")} of these scenes. What isn't measured is left out.</p>` : ""}`;
+}
+async function tsOpen(p, sid) {                          // one of these lists, in Review, from this scene on
+  cat.view = p.view || ""; cat.tier = p.tier || ""; cat.isNew = false; cat.performerId = ""; cat.sortTouched = false; cat.sortDir = "";
+  $("#cat-q").value = ""; $("#cat-res").value = ""; $("#cat-mbps").value = ""; cat.f = CF_EMPTY();
+  await openCatalogue();
+  if (!cat.items.length) return toast("That list is empty now");
+  cat.focus = Math.max(0, cat.items.findIndex((r) => r.scene_id === sid)); rv.fromCatalogue = true; rv.graded = new Set();
+  go("review");
+}
+// after a Merveilleuse: what tipped it? A few taps if you like, gone by itself if you don't
+const TIP = { performer: "Performer", body: "Body", outfit: "Outfit", action: "Action", light: "Lighting", picture: "Picture", sound: "Sound" };
+function tipHide(sid) { const t = $("#tip-row"); if (t && (sid === undefined || t.dataset.sid === String(sid))) { clearTimeout(tipShow._t); t.remove(); } }
+function tipShow(sid, title, undoKey = "Z") {
+  tipHide(); $("#toast").hidden = true;
+  const t = document.createElement("div"); t.id = "tip-row"; t.dataset.sid = sid; t.setAttribute("role", "group"); t.setAttribute("aria-label", "What tipped it?");
+  t.innerHTML = `<p><b>What tipped it?</b> <span>${esc(title || "")}</span><small>${esc(gradeName("merveilleuse"))} — ${esc(undoKey)} to undo</small><button class="tip-x" aria-label="Close">✕</button></p><div class="ts-taps">${Object.entries(TIP).map(([g, w]) => `<button class="ts-tap" data-ts-tap="${g}" data-sid="${esc(sid)}" aria-pressed="false">${w}</button>`).join("")}</div>`;
+  (document.fullscreenElement || document.body).appendChild(t);
+  const wait = (ms) => { clearTimeout(tipShow._t); tipShow._t = setTimeout(() => tipHide(sid), ms); };
+  t.addEventListener("click", (e) => { if (e.target.closest(".tip-x")) tipHide(sid); else wait(5000); });
+  wait(12000);
+}
+const tsWhyQ = {};
+document.addEventListener("click", (e) => {
+  const b = e.target.closest?.("[data-ts-tap]"); if (!b) return;
+  const sid = b.dataset.sid, box = b.closest(".ts-taps"), on = !b.classList.contains("on");
+  b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); b.blur();      // (keys go on grading)
+  const what = [...box.querySelectorAll(".ts-tap.on")].map((x) => x.dataset.tsTap);
+  tsWhyQ[sid] = (tsWhyQ[sid] || Promise.resolve()).then(() => api("/api/topshelf/why", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scene_id: sid, what }) }))
+    .catch((x) => { b.classList.toggle("on", !on); b.setAttribute("aria-pressed", !on); toast(x.message, true); });
+});
+$("#fnd")?.addEventListener("click", async (e) => {
+  const q = (s) => e.target.closest(s), which = q("[data-fnd-which]"), open = q("[data-ts-open]"), mine = q("[data-ts-mine]"), stay = q("[data-ts-stays]");
+  if (which) { loadFindings.which = which.dataset.fndWhich; return loadFindings(); }
+  if (open) return tsOpen({ view: "topshelf" }, open.dataset.tsOpen);
+  if (mine) return tsOpen({ tier: "merveilleuse" }, mine.dataset.tsMine);
+  if (!stay) return;
+  const on = !stay.classList.contains("on"), c = stay.closest(".ts-c");
+  stay.disabled = true;
+  try {
+    await api("/api/topshelf/stays", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scene_id: stay.dataset.tsStays, on }) });
+    stay.classList.toggle("on", on); c.classList.toggle("off", on); stay.textContent = on ? "Undo" : `Stays ${gradeName("legendaire")}`;
+  } catch (x) { toast(x.message, true); }
+  stay.disabled = false;
+});
 $("#fnd")?.addEventListener("click", (e) => {
   const b = e.target.closest("[data-fnd-mix]"); if (!b) return;
   const slugs = b.dataset.fndMix.split(",");
@@ -9800,6 +9887,7 @@ function catListLabel() {
     const [g, v] = (cat.cell || ">").split(">");
     return `Arbiter · you ${className(g)}, Peaks ${className(v)}`;
   }
+  if (cat.view === "topshelf") return "Worth another look";
   if (cat.view) return (CAT_VIEWS.find((v) => v[0] === cat.view) || [0, cat.view])[1];
   return cat.tier ? TIER_NAMES[cat.tier] : "All scenes";
 }

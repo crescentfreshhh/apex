@@ -64,6 +64,7 @@ from .perfgrab import PerfGrabMixin
 from .highlights import HighlightsMixin
 from .recipes import RecipesMixin
 from .findings import FindingsMixin
+from .topshelf import TopShelfMixin
 from .cxcheckup import CheckupMixin
 from .cxrule import RuleMixin
 from .concept_views import ConceptViewsMixin
@@ -91,7 +92,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
               PictureMixin, UpgradesMixin, SeedJobsMixin, OrphansMixin,
               ArbiterMixin, MomentCheckMixin, TrendMixin, ConceptsMixin, ConceptGroupsMixin, ZoomMixin, LabMixin, SettleMixin,
               HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, PoseTrialMixin, EyeTestMixin, SecondLookMixin, CloserMixin, ConceptGradeMixin, RuleMixin, ConceptCountMixin, BodyCheckMixin, DiscoverMixin, PerfGrabMixin, TimelineMixin, CriteriaMixin,
-              PickMarkersMixin, HeadsetMixin, HighlightsMixin, RecipesMixin, FindingsMixin, CheckupMixin, ConceptViewsMixin):
+              PickMarkersMixin, HeadsetMixin, HighlightsMixin, RecipesMixin, FindingsMixin, TopShelfMixin, CheckupMixin, ConceptViewsMixin):
     @property
     def gpu(self) -> GpuLease:
         """The GPU lease (peaks.gpu): who holds the card, batches, text-search borrows."""
@@ -6083,7 +6084,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         if vrp:
             preds = {**preds, **vrp}
         whole = len(pool) == len(rows)
-        in_view = view in self.TRIAGE_VIEWS or view == "arbiter"
+        in_view = view in self.TRIAGE_VIEWS or view in ("arbiter", "topshelf")
         if whole:
             d = self._derived(rows, preds)
             floor, signals, views = d["floor"], d["signals"], dict(d["views"])
@@ -6096,6 +6097,9 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                       for v in self.TRIAGE_VIEWS})
         if view == "arbiter":                  # a cell of the Insights agreement grid
             pool = self.arbiter_cell(pool, preds, cell or "")
+        elif view == "topshelf":               # "What makes a Merveilleuse": the Légendaires worth another look
+            at = {s: i for i, s in enumerate(self.topshelf_ids())}
+            pool = sorted((r for r in pool if r["scene_id"] in at), key=lambda r: at[r["scene_id"]])
         elif in_view:
             pool = (d["lists"][view] if d is not None and view in d["lists"]
                     else self._triage(view, pool, preds, floor, signals))      # the view's own order

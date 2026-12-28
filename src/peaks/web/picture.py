@@ -77,6 +77,59 @@ class PictureMixin:
         self._pic_meas_cache = (mt, out)
         return out
 
+    def _light_measures(self) -> dict[str, dict]:
+        """key → how the scene is lit (`pq.light`), your Légendaires and Merveilleuses only."""
+        p = self._pic_dir() / "light.jsonl"
+        try:
+            st = p.stat()
+        except OSError:
+            return {}
+        sig, c = (st.st_mtime_ns, st.st_size), self.__dict__.get("_light_cache")
+        if c is None or c[0] != sig:
+            out: dict[str, dict] = {}
+            with open(p, encoding="utf-8") as fh:
+                for line in fh:
+                    try:
+                        r = json.loads(line)
+                        out[r["key"]] = r
+                    except (ValueError, KeyError):
+                        continue
+            c = self._light_cache = (sig, out)
+        return c[1]
+
+    def _light_todo(self) -> list[dict]:
+        """Flat scenes whose light isn't measured yet, Merveilleuses first. A file replaced since is
+        measured again; one that can't be read waits until it changes. Remembered like `_pic_todo`."""
+        rows, had = self._catalogue_all(), self._light_measures()
+        key = (self.__dict__.get("_cat_ver", 0), len(rows), self.__dict__.get("_cat_edit_seq", 0), (self.__dict__.get("_light_cache") or (None,))[0])
+        hit = self.__dict__.get("_light_todo_cache")
+        if hit is not None and hit[0] == key and time.monotonic() - hit[2] < 600:
+            return hit[1]
+        out = []
+        for r in rows:
+            if r["tier"] not in ("legendaire", "merveilleuse") or r.get("vr") or not r.get("path"):
+                continue
+            rec = had.get(self._pic_key(r))
+            if rec is not None and rec.get("v") == pq.LIGHT_VERSION:
+                st = self._pic_stat(r["path"])
+                if not (st and st != rec.get("st")):
+                    continue
+            elif rec is None and self._pic_stat(r["path"]) is None:       # no such file from here: nothing to read
+                continue
+            out.append(r)
+        out.sort(key=lambda r: r["tier"] != "merveilleuse")
+        self._light_todo_cache = (key, out, time.monotonic())
+        return out
+
+    def light_measure_row(self, row: dict) -> dict:
+        rec = {"key": self._pic_key(row), "scene_id": row["scene_id"], "st": self._pic_stat(row["path"]), "t": time.time()}
+        try:
+            rec = {**pq.light(row["path"]), **rec}
+        except Exception as exc:  # noqa: BLE001 — recorded; tried again once the file changes
+            rec.update(v=pq.LIGHT_VERSION, error=str(exc)[:300])
+        self._pic_append("light.jsonl", rec)
+        return rec
+
     def _pic_append(self, name: str, rec: dict) -> None:
         with self._pic_lock(), open(self._pic_dir() / name, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec) + "\n")
@@ -216,27 +269,31 @@ class PictureMixin:
     def picture_due(self) -> bool:
         try:
             owed, rest = self._pic_todo()
+            lit = self._light_todo()
         except Exception:  # noqa: BLE001 — Stash down: try again next minute
             return False
-        return bool(owed or rest)
+        return bool(owed or rest or lit)
 
     def run_picture(self, job=None) -> dict:
         """One pass: new files first, then (if on) the library backfill. Stops on
         cancel; picks up where it left off next time."""
         log = job.log if job else print
         owed, rest = self._pic_todo()
-        todo = owed + rest
-        done = failed = 0
+        todo, lit = owed + rest, self._light_todo()          # (how your best scenes are lit comes after what's new)
+        todo = [(r, self.picture_measure_row) for r in owed] + [(r, self.light_measure_row) for r in lit] + [(r, self.picture_measure_row) for r in rest]
+        done = failed = lights = 0
         t0 = time.time()
         if job is not None:
             job.progress = {"total": len(todo), "done": 0}
-        for i, row in enumerate(todo):
+        for i, (row, measure) in enumerate(todo):
             if job is not None and job.cancelled:
                 log("stopped — the rest waits for the next pass")
                 break
-            rec = self.picture_measure_row(row)
+            rec = measure(row)
             if rec.get("error"):
                 failed += 1
+            elif measure == self.light_measure_row:
+                lights += 1
             else:
                 done += 1
             if job is not None:
@@ -246,8 +303,8 @@ class PictureMixin:
             st = self._pic_state()
             st.update(backfill=False, finished=time.time())
             self._pic_save_state(st)
-        log(f"measured {done} file(s){f', {failed} unreadable' if failed else ''}")
-        return {"measured": done, "failed": failed}
+        log(f"measured {done} file(s){f', the light in {lights}' if lights else ''}{f', {failed} unreadable' if failed else ''}")
+        return {"measured": done, "failed": failed, **({"light": lights} if lights else {})}
 
     # --- your picks and the model ---------------------------------------------------------
 

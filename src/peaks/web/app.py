@@ -935,6 +935,22 @@ def create_app(cfg=None):
         """What makes a Légendaire: read from what the background worked out."""
         return await _side("hl", 4, service.findings)
 
+    @app.get("/api/topshelf")
+    async def topshelf():
+        """What makes a Merveilleuse: read from what the background worked out."""
+        return await _side("hl", 4, service.topshelf)
+
+    @app.post("/api/topshelf/why")
+    async def topshelf_why(body: dict = Body(...)):
+        what = body.get("what") or []
+        if not isinstance(what, list):
+            raise HTTPException(400, "what is a list")
+        return await _side("hl", 4, _rcp, service.topshelf_why, str(body.get("scene_id") or ""), what)
+
+    @app.post("/api/topshelf/stays")
+    async def topshelf_stays(body: dict = Body(...)):
+        return await _side("hl", 4, _rcp, service.topshelf_stays, str(body.get("scene_id") or ""), bool(body.get("on", True)))
+
     @app.get("/api/board/apexes")
     def board_apexes(tag: str | None = None):
         return service.board_apexes(tag)
@@ -4977,7 +4993,7 @@ import re as _re
 # telemetry writes that still matter to the scheduler (the pause, the folder watch,
 # the seedbox jobs, stopping a job)
 _WAKES = ("/api/hold", "/api/watch", "/api/seedjob", "/api/jobs/")
-_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|recipes|concepts/[^/]+/(strict|secs)$|concepts-times$|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
+_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|topshelf/|recipes|concepts/[^/]+/(strict|secs)$|concepts-times$|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
                          r"seedjobs?|prefs/|labels$|memory/|criteria$|scene/[^/]+/criteria|performer/[^/]+/criteria|"
                          r"moments/(check|feedback)|pick/|search/picks$)")
 
