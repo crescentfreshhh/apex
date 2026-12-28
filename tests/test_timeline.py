@@ -18,7 +18,7 @@ def test_a_scene_timeline_tells_the_story(tmp_path, monkeypatch):
 
     import peaks.web.app as app_mod
 
-    svc, stash, (wrong,), _ = _library(tmp_path, monkeypatch, drain=False)
+    svc, stash, (wrong,), _ = _library(tmp_path, monkeypatch)
     svc.catalogue(limit=5, refresh=True)
     svc._tier_predictions(svc._catalogue_all())              # Peaks has an opinion before you grade
     svc.grade_scene(wrong, "exceptionnelle")

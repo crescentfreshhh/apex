@@ -56,7 +56,7 @@ def _svc(tmp_path, monkeypatch, pattern="slow", seed=0):
 
     svc, stash = _triage_svc(tmp_path, monkeypatch)
     rng = np.random.default_rng(seed)
-    graded = [sid for sid, v in stash.s.items() if v["rating100"] == 100 and v["o_counter"] in (16, 17, 18)]
+    graded = [sid for sid, v in stash.s.items() if v["rating100"] == 100 and v["o_counter"] in (17, 18, 19)]
     slow = {sid: CENTERS[int(rng.integers(3, 5))] for sid in graded}           # slow build in a low-taste window
     spike = {sid: CENTERS[0] for sid in graded}
     saved = {sid: [slow[sid] + 4.0 if pattern == "slow" else CENTERS[int(rng.integers(0, 5))] + 4.0] for sid in graded}
