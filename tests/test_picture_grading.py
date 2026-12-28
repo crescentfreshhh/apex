@@ -81,7 +81,7 @@ def test_models_saved_before_pictures_still_predict():
 
 @pytest.fixture
 def stash():
-    return FakeStash({str(i): {"rating100": 100, "o_counter": 16, "title": f"Scene {i}",
+    return FakeStash({str(i): {"rating100": 100, "o_counter": 17, "title": f"Scene {i}",
                                "created_at": "2024-01-01T00:00:00Z"} for i in range(1, 5)})
 
 
@@ -116,6 +116,10 @@ def test_so_so_content_with_a_poor_picture_gets_a_nudge(svc):
     sig = {"saves": 0, "best": 0.45, "new": False, "pic": {"score": 18, "band": "Poor"}}
     r = svc._recommend(_row(svc), {"keeper": 0.4}, sig)
     assert r["grade"] == "reject" and r["why"].startswith("so-so content and a poor picture")
+    # never a top grade, whatever the picture
+    svc.grade_scene("2", "merveilleuse")
+    assert svc._recommend(_row(svc, "2"), {"keeper": 0.4}, sig) is None
+    assert svc._recommend(_row(svc, "2"), {"keeper": 0.4}, {**sig, "saves": 3}) is None      # nor "make it Légendaire"
     # the same content with a Watchable picture, or no measure: no nudge (as before)
     assert svc._recommend(_row(svc), {"keeper": 0.4}, {**sig, "pic": {"score": 40, "band": "Watchable"}}) is None
     assert svc._recommend(_row(svc), {"keeper": 0.4}, {k: v for k, v in sig.items() if k != "pic"}) is None

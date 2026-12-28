@@ -23,7 +23,7 @@ from ..config import Config
 from ..embedding import canonical_name
 from ..gpu import GpuLease, gpu_owned
 from ..search import Hit, SearchIndex
-from ..tiers import TIER_WEIGHT, tier_of
+from ..tiers import TIER_WEIGHT, TOP_TIERS, tier_of
 from .library import LibraryMixin
 from .performers import PerformersMixin
 from .backup import BackupMixin
@@ -79,9 +79,11 @@ class IndexMemoryError(RuntimeError):
     """Not enough memory to load the library index right now (retried later)."""
 
 
+# grades Peaks never nudges down: Légendaire or better, and your rejects
+SETTLED_TIERS = (*TOP_TIERS, "rejected")
 # the Catalogue's "Tier" sort: best → worst
 GRADE_OF_CLASS = {"reject": "reject", "exceptionnelle": "exceptionnelle", "legendaire": "legendaire"}
-TIER_RANK_SORT = {"legendaire": 6, "exceptionnelle": 5, "merveilleuse": 4, "anomaly": 2, "unreviewed": 1, "rejected": 0}
+TIER_RANK_SORT = {"merveilleuse": 7, "legendaire": 6, "exceptionnelle": 5, "anomaly": 2, "unreviewed": 1, "rejected": 0}
 
 
 class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin, DupeQueueMixin,
@@ -251,11 +253,10 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         return self._settings_cache
 
     def _apply_tier_state(self, s: dict) -> None:
-        """Retired and draining tiers (peaks.tiers): Merveilleuse drains by
-        default, and retires once nothing is left in it."""
+        """Retired and draining tiers (peaks.tiers): none, unless RETIRABLE names one."""
         from ..tiers import set_retired
 
-        set_retired(s.get("retired_tiers") or [], s.get("draining_tiers", ["merveilleuse"]))
+        set_retired(s.get("retired_tiers") or [], s.get("draining_tiers") or [])
 
     def tier_state(self) -> dict:
         """What the UI needs to hide retired tiers and show the drain."""
@@ -263,7 +264,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
 
         self._settings()
         return {"retired": list(retired()), "draining": list(draining()), "keepers": list(keeper_tiers()),
-                "retired_note": self._settings().get("tier_retired_note")}
+                "retired_note": self._settings().get("tier_retired_note") if retired() else None}
 
     @_settings_saver
     def set_tier_state(self, retired: list[str] | None = None, draining: list[str] | None = None) -> dict:
@@ -1706,7 +1707,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         # no Stash call; the board loads the scenes on pick). A combined key
         # ("exceptionnelle,legendaire") still works from a link.
         tiers = [{"key": t, "label": names[t]}
-                 for t in ("legendaire", "exceptionnelle", "merveilleuse")]
+                 for t in ("merveilleuse", "legendaire", "exceptionnelle")]
         tiers.append({"key": "unreviewed", "label": "Unreviewed — best moments"})
         tiers.append({"key": "unsaved", "label": "No saved moments yet"})
         try:                                      # your trained concepts, each a channel
@@ -2941,14 +2942,14 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         return Path(self.cfg.modeling.dir) / "taste" / f"{safe_tag(profile)}__{model}.pkl"
 
     # tier → weight of its best moments as weak positives
-    _TIER_WEAK = {"legendaire": 0.5, "exceptionnelle": 0.35, "merveilleuse": 0.2}
+    _TIER_WEAK = {"merveilleuse": 0.5, "legendaire": 0.5, "exceptionnelle": 0.35}
 
     def _weak_taste_rows(self, profile: str, model: str):
         """(weak rows, in-taste scene keys) — what you've already told Stash,
         turned into training signal:
         - ⭐ markers the label store never saw (saved before the scene embedded)
         - the 3 best moments (≥10 s apart, by the current scorer) of each scene
-          graded Merveilleuse / Exceptionnelle / Légendaire
+          graded Exceptionnelle / Légendaire / Merveilleuse
         - 3 random moments of each rejected scene, as soft negatives
         Tier and reject rows are scaled so, in total, they never outweigh your
         explicit ratings. The in-taste keys are kept out of background negatives."""
@@ -6141,7 +6142,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 "settle": self.settle_info(r["scene_id"]) if view == "settle" else None,
             })
         grace_new = sum(1 for r in pool_all if (signals.get(r["scene_id"]) or {}).get("new")
-                        and r["tier"] not in ("legendaire", "rejected")
+                        and r["tier"] not in SETTLED_TIERS
                         and not (signals.get(r["scene_id"]) or {}).get("saves"))
         drain = None
         if view == "drain" and draining():
@@ -6229,7 +6230,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             buckets[k] += 1
         trim = self._triage("trim", rows, preds, floor, sig)
         # everything that would be in the trim pool but for age / embedding
-        base = [r for r in rows if r["tier"] not in ("legendaire", "rejected")
+        base = [r for r in rows if r["tier"] not in SETTLED_TIERS
                 and not sig[r["scene_id"]]["saves"]]
         ages = {"new": 0, "30d-6mo": 0, "6mo+": 0, "unknown": 0}
         for r in base:
@@ -6421,7 +6422,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
     def grade_scene(self, scene_id: str, grade: str, source: str = "catalogue", no_learn: bool = False) -> dict:
         """Apply one of the user's grades (peaks.tiers.GRADES) in Stash.
 
-        Renamer-safe write order for the tagged tiers (16/17/18):
+        Renamer-safe write order for the tagged tiers (17/18/19):
         1) move the O-count to the grade's value, then 2) ONE sceneUpdate with
         the rating, the complete tag list (every tier tag removed, this tier's
         added, any retired tier tag dropped) and organized = true — so a plugin hooked on scene updates fires
@@ -6430,6 +6431,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
 
         Returns the updated catalogue row and the previous state
         {rating100, o_counter, tag_ids, organized} so the UI can undo."""
+        from ..tier_model import train_class
         from ..tiers import GRADES, grades
 
         if grade not in grades():
@@ -6496,7 +6498,9 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                                 "tier": tier_of(prev["rating100"], prev["o_counter"], vr=vr)},
                         after={"rating100": row["rating100"], "o_counter": row["o_counter"],
                                "tier": row["tier"]})
-        self._quick_learn(sid, row)               # the other scenes' guesses move now, not at the retrain
+        was, now = tier_of(prev["rating100"], prev["o_counter"], vr=vr), row["tier"]
+        if was == now or train_class(was) != train_class(now):      # Légendaire ↔ Merveilleuse teaches nothing new
+            self._quick_learn(sid, row)           # the other scenes' guesses move now, not at the retrain
         self._note_grade()
         self.record_verdict(sid, row["tier"], source=source)         # your answer, remembered
         if not vr:                                # (VR has no tier tag: the renamer never moves it)
@@ -7362,8 +7366,8 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
     TRIAGE_VIEWS = ("likely", "quality", "drain", "promote", "second", "anomaly", "conflict", "saved", "trim",
                     "passed", "orphans", "settle", "teach")
     DRAIN_SURE = 0.8      # drain suggestions this sure are offered as one bulk grade per tier
-    # tiers a saved moment promotes to Légendaire (a 1★ is your verdict — never)
-    PROMOTABLE = ("unreviewed", "merveilleuse", "exceptionnelle", "anomaly")
+    # tiers a saved moment promotes to Légendaire (a 1★ is your verdict — never; Merveilleuse is above it)
+    PROMOTABLE = ("unreviewed", "exceptionnelle", "anomaly")
 
     def _lib_key(self, rows: list[dict]) -> tuple:
         """What the per-scene signals and the views depend on: when none of it has
@@ -7566,7 +7570,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                     "detail": f"{round(pred['conf'] * 100)}% sure"}
         q25, b = getattr(self, "_best_q25", None), sig.get("best")
         keeper = (pred or {}).get("keeper")
-        eligible = (tier not in ("legendaire", "rejected") and not n and not sig.get("new")
+        eligible = (tier not in SETTLED_TIERS and not n and not sig.get("new")
                     and not self._answered("reject", row, pred, sig))
         weak = (b is not None and q25 is not None and b <= q25 and (keeper is None or keeper < 0.5))
         pic = sig.get("pic")              # measured + calibrated picture (not VR), or None
@@ -7614,7 +7618,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
     def _triage_raw(self, view: str, pool: list[dict], preds: dict, floor: dict,
                     signals: dict | None = None) -> list[dict]:
         from ..tier_model import ORDINAL, quality_flag
-        from ..tiers import draining, learned_tiers
+        from ..tiers import draining
 
         signals = signals or {}
         if view == "settle":
@@ -7630,7 +7634,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             # no saved moments, past the grace period, judged by the model: weakest first
             def ok(r):
                 sg = signals.get(r["scene_id"]) or {}
-                return (r["tier"] not in ("legendaire", "rejected") and sg.get("saves", 0) == 0
+                return (r["tier"] not in SETTLED_TIERS and sg.get("saves", 0) == 0
                         and not sg.get("new") and sg.get("best") is not None)
             # scenes the megaboard keeps showing you without a response come first; then
             # weakest first — taste, nudged down by a picture you'd replace (a Poor
@@ -7646,7 +7650,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                           key=lambda r: (not signals[r["scene_id"]].get("passed"), weakest(r)))
         if view == "passed":
             # often passed over on the megaboard: same scope as the trim list, most-ignored first
-            out = [r for r in pool if r["tier"] not in ("legendaire", "rejected")
+            out = [r for r in pool if r["tier"] not in SETTLED_TIERS
                    and (signals.get(r["scene_id"]) or {}).get("passed")
                    and not (signals.get(r["scene_id"]) or {}).get("new")]
             return sorted(out, key=lambda r: -signals[r["scene_id"]].get("showings", 0))
@@ -7667,25 +7671,14 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             out = [r for r in pool if r["tier"] in drain]
             return sorted(out, key=lambda r: -(preds.get(r["scene_id"]) or {}).get("conf", -1))
         if view == "promote":
-            if "merveilleuse" not in learned_tiers():
-                # no middle tier: Exceptionnelle scenes the model rates Légendaire, surest first
-                out = [r for r in pool if r["tier"] == "exceptionnelle" and r["scene_id"] in preds
-                       and preds[r["scene_id"]]["tier"] == "legendaire"]
-                return sorted(out, key=lambda r: preds[r["scene_id"]]["probs"].get("legendaire", 0), reverse=True)
-
-            def up(r):
-                p = preds[r["scene_id"]]["probs"]
-                return p.get("exceptionnelle", 0) + p.get("legendaire", 0)
-            out = [r for r in pool if r["tier"] == "merveilleuse" and r["scene_id"] in preds
-                   and preds[r["scene_id"]]["tier"] in ("exceptionnelle", "legendaire")]
-            return sorted(out, key=up, reverse=True)
+            # Exceptionnelle scenes the model rates Légendaire, surest first
+            out = [r for r in pool if r["tier"] == "exceptionnelle" and r["scene_id"] in preds
+                   and preds[r["scene_id"]]["tier"] == "legendaire"]
+            return sorted(out, key=lambda r: preds[r["scene_id"]]["probs"].get("legendaire", 0), reverse=True)
         if view == "second":
-            if "merveilleuse" in learned_tiers():
-                low = lambda r: ORDINAL[preds[r["scene_id"]]["tier"]] <= ORDINAL["merveilleuse"]  # noqa: E731
-            else:          # no middle tier to look like: anything the model rates below its grade
-                low = lambda r: ORDINAL[preds[r["scene_id"]]["tier"]] < ORDINAL[r["tier"]]  # noqa: E731
-            out = [r for r in pool if r["tier"] in ("exceptionnelle", "legendaire")
-                   and r["scene_id"] in preds and low(r)]
+            # anything the model rates below its grade (Merveilleuse is yours alone: never questioned)
+            out = [r for r in pool if r["tier"] in ("exceptionnelle", "legendaire") and r["scene_id"] in preds
+                   and ORDINAL[preds[r["scene_id"]]["tier"]] < ORDINAL[r["tier"]]]
             return sorted(out, key=lambda r: preds[r["scene_id"]]["expected"])
         if view == "conflict":
             return [r for r in pool if r["tag_state"]["conflict"]]

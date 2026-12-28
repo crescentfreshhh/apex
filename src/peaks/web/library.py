@@ -981,7 +981,7 @@ class LibraryMixin:
 
     DUPE_SAME_MBPS = 0.03     # bitrates this close (and…
     DUPE_SAME_SIZE = 0.02     # …sizes this close) at the same resolution are the same file
-    DUPE_GRADE_RANK = {"legendaire": 4, "exceptionnelle": 3, "merveilleuse": 2, "anomaly": 1}
+    DUPE_GRADE_RANK = {"merveilleuse": 4, "legendaire": 3, "exceptionnelle": 2, "anomaly": 1}
 
     @staticmethod
     def dupe_keeper(rows: list[dict]) -> str:
@@ -1141,11 +1141,13 @@ class LibraryMixin:
         """The highest keeper tier anywhere in a duplicate group — from a copy's
         grade OR any tier tag it carries — and where it came from ('grade' /
         'tag'). A rejected copy never counts, whatever tag it still carries: a
-        reject leaves the tags as they were."""
-        for t in ("legendaire", "exceptionnelle", "merveilleuse"):
+        reject leaves the tags as they were. Merveilleuse counts from a grade only:
+        its tag may be left over from when it was the lowest keeper."""
+        for t in ("merveilleuse", "legendaire", "exceptionnelle"):
             if any(r.get("tier") == t for r in rows):
                 return t, "grade"
-            if any(t in ((r.get("tag_state") or {}).get("present") or []) for r in rows if r.get("tier") != "rejected"):
+            if t != "merveilleuse" and any(t in ((r.get("tag_state") or {}).get("present") or [])
+                                           for r in rows if r.get("tier") != "rejected"):
                 return t, "tag"
         return None, None
 
@@ -1229,7 +1231,7 @@ class LibraryMixin:
         if why_not:
             raise RuntimeError(f"nothing deleted: {why_not}")
         best, best_from = self.dupe_best_tier(list(rows.values()))
-        order = ["merveilleuse", "exceptionnelle", "legendaire"]
+        order = ["exceptionnelle", "legendaire", "merveilleuse"]
         kept_tier = tier_of(fresh[keep_id].get("rating100"), fresh[keep_id].get("o_counter"),
                             vr=self.is_vr_meta(fresh[keep_id]))
         kept_tags = (rows[keep_id].get("tag_state") or {}).get("present") or []

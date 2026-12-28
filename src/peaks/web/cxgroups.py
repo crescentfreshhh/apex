@@ -44,6 +44,7 @@ import time
 import numpy as np
 
 from .. import cores
+from ..tiers import is_top
 from .cxtraits import TraitsMixin
 from .cxworn import WornMixin
 
@@ -532,7 +533,7 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
             for f in found:
                 s = next((s for s in seen_now if self._cg_is_seen(f["centre"], [s], mean, OWN_SAME.get(own, SAME))), None)
                 drop(s) if s else fresh.append(f)
-            at1 = kind == 1 if moments else np.array([pool[sids[w]].get("tier") == "legendaire" for w in which], bool)
+            at1 = kind == 1 if moments else np.array([is_top(pool[sids[w]].get("tier")) for w in which], bool)
             tally["scenes"] = len({int(w) for w in which[at1]})
             if moments:
                 tally["moments"] = int(at1.sum())
@@ -730,8 +731,8 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         """{scene id: row} of your Légendaires and the other graded scenes."""
         rows = {str(x["scene_id"]): x for x in self._catalogue_all()
                 if bool(x.get("vr")) == vr and str(x["scene_id"]) in idx.sid_key}
-        best = [s for s, x in rows.items() if x.get("tier") == "legendaire"]
-        rest = [s for s, x in rows.items() if x.get("tier") in ("exceptionnelle", "merveilleuse", "rejected")]
+        best = [s for s, x in rows.items() if is_top(x.get("tier"))]
+        rest = [s for s, x in rows.items() if x.get("tier") in ("exceptionnelle", "rejected")]
         kind = "VR " if vr else ""
         if len(best) < LOVE_MIN:
             raise RuntimeError(f"Not enough yet: this needs {LOVE_MIN} {kind}Légendaires that Peaks has looked at, and you have {len(best)}")
@@ -886,8 +887,8 @@ class ConceptGroupsMixin(TraitsMixin, WornMixin):
         scene = np.repeat(np.arange(len(at)), np.diff(np.r_[at, len(which)]))
         ids = [str(sids[which[i]]) for i in at]
         tier = [pool[s].get("tier") for s in ids]
-        best = np.array([x == "legendaire" for x in tier])
-        rest = np.array([x in ("exceptionnelle", "merveilleuse", "rejected") for x in tier])
+        best = np.array([is_top(x) for x in tier])
+        rest = np.array([x in ("exceptionnelle", "rejected") for x in tier])
         fav = best[scene]
         half = np.random.default_rng(1).permutation(len(ids)) % 2
         kept: list = []

@@ -98,7 +98,7 @@ def test_keep_carries_the_grade_first_then_deletes_others(svc, stash, monkeypatc
 
 def test_keep_never_downgrades_the_kept_copy(svc, stash, monkeypatch):
     stash.s["2"].update(rating100=100, o_counter=18, tag_ids=["11"], organized=True)  # already Légendaire, tagged
-    stash.s["1"].update(o_counter=16)                       # the other is only Merveilleuse
+    stash.s["1"].update(o_counter=17)                       # the other is only Exceptionnelle
     client = _api(svc, monkeypatch)
     j = _wait(client, client.post("/api/duplicates/resolve",
                                   json={"keep": "2", "delete": ["1"], "confirm": True}).json())
@@ -166,11 +166,21 @@ def test_a_tier_tag_on_a_deleted_copy_carries_to_the_keeper(svc, tagged):
 
 
 def test_disagreeing_tags_the_higher_one_wins_and_the_lower_goes(svc, tagged):
-    tagged.s["4"].update(rating100=100, o_counter=16, tag_ids=["13"], organized=True)   # Merveilleuse
-    tagged.s["5"]["tag_ids"] = ["12"]                                                    # tagged exceptionnelle
+    tagged.s["4"].update(rating100=100, o_counter=17, tag_ids=["12"], organized=True)   # Exceptionnelle
+    tagged.s["5"]["tag_ids"] = ["11"]                                                    # tagged légendaire
     r = svc.resolve_duplicate(None, "4", ["5"], confirm=True)
-    assert r["carried_grade"] == "exceptionnelle"
-    assert tagged.s["4"]["o_counter"] == 17 and _tags(tagged, "4") == ["exceptionnelle"]
+    assert r["carried_grade"] == "legendaire"
+    assert tagged.s["4"]["o_counter"] == 18 and _tags(tagged, "4") == ["legendaire"]
+
+
+def test_merveilleuse_carries_from_a_grade_but_never_from_a_leftover_tag(svc, tagged):
+    tagged.s["5"]["tag_ids"] = ["13"]                       # an old tag, no grade
+    assert svc.resolve_duplicate(None, "4", ["5"], confirm=True)["carried_grade"] is None
+    assert tagged.s["4"]["o_counter"] == 0
+    tagged.s["1"].update(o_counter=18, tag_ids=["11"], organized=True)
+    tagged.s["2"].update(rating100=100, o_counter=19, tag_ids=["13"], organized=True)
+    assert svc.resolve_duplicate(None, "1", ["2"], confirm=True)["carried_grade"] == "merveilleuse"
+    assert tagged.s["1"]["o_counter"] == 19 and _tags(tagged, "1") == ["merveilleuse"]
 
 
 def test_keeper_already_highest_and_tagged_is_left_alone(svc, tagged):
@@ -427,8 +437,8 @@ def test_a_clearly_better_file_still_beats_the_grade(svc):
 def test_on_a_tie_the_higher_grade_wins(svc):
     assert svc.dupe_keeper([_copy("a", "unreviewed", 3840, 2160, 40, 5e9),
                             _copy("b", "anomaly", 3840, 2160, 40, 4.95e9)]) == "b"
-    assert svc.dupe_keeper([_copy("a", "merveilleuse", 3840, 2160, 40, 5e9),
-                            _copy("b", "legendaire", 3840, 2160, 40, 4.95e9)]) == "b"
+    assert svc.dupe_keeper([_copy("a", "legendaire", 3840, 2160, 40, 5e9),
+                            _copy("b", "merveilleuse", 3840, 2160, 40, 4.95e9)]) == "b"
 
 
 # --- never the last copy, never a file you weren't shown --------------------------------

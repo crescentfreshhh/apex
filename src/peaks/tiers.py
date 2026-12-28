@@ -5,9 +5,9 @@ used as the grade *above* 5 stars — not as an event count:
 
     unrated / 2-4 stars        → unreviewed
     1 star  (rating100 <= 20)  → rejected (Peaks hides these everywhere)
-    5 stars, O = 16            → merveilleuse
     5 stars, O = 17            → exceptionnelle
     5 stars, O = 18            → legendaire
+    5 stars, O = 19            → merveilleuse   (the very top)
     5 stars, any other O       → anomaly        (to revalidate)
 
 There used to be an Upscale tier (5 stars, O = 0, tag "personal upscale"); it
@@ -15,13 +15,18 @@ was retired once every one of those scenes was re-graded. A 5★ scene with O 0
 now reads as an anomaly, and a scene still carrying the old tag as a tag
 conflict — stragglers surface instead of being filed silently.
 
-Merveilleuse is being retired the same way, in two steps (settings.json):
+Merveilleuse was once the lowest keeper (O = 16) and was retired. It is now the
+top grade, above Légendaire, with an O-count of its own: a scene still at 16 reads
+as an anomaly, never as top shelf. Only you give it: the tier model learns from it
+as Légendaire and never suggests it. Flat scenes only — VR's top is 5★.
+
+A tier can be retired in two steps (settings.json), though none is open to it now
+(`RETIRABLE`), so what an older version saved there is ignored:
 
 * **draining** (`draining_tiers`): the tier still exists and still grades, but
-  the tier model stops learning from it — what's left is just the scenes not
-  re-graded yet, a biased sample — and Peaks suggests a live tier for each;
-* **retired** (`retired_tiers`, set by Peaks once nothing is left in it): its
-  O-count reads as an anomaly, it can't be graded into, and it leaves every list.
+  the tier model stops learning from it, and Peaks suggests a live tier for each;
+* **retired** (`retired_tiers`): its O-count reads as an anomaly, it can't be
+  graded into, and it leaves every list.
 
 Tier keys are stable ASCII ids; display names are configurable (settings.json
 `tier_names`) and default to the user's own names.
@@ -32,10 +37,12 @@ from __future__ import annotations
 # ordered worst → best among graded keepers, with the review states around them
 TIERS: tuple[str, ...] = (
     "unreviewed", "rejected", "anomaly",
-    "merveilleuse", "exceptionnelle", "legendaire",
+    "exceptionnelle", "legendaire", "merveilleuse",
 )
 
-KEEPER_TIERS: tuple[str, ...] = ("merveilleuse", "exceptionnelle", "legendaire")
+KEEPER_TIERS: tuple[str, ...] = ("exceptionnelle", "legendaire", "merveilleuse")
+# the best of the best: never suggested lower, never promoted by a saved moment
+TOP_TIERS: tuple[str, ...] = ("legendaire", "merveilleuse")
 
 DEFAULT_NAMES: dict[str, str] = {
     "unreviewed": "Unreviewed",
@@ -48,13 +55,13 @@ DEFAULT_NAMES: dict[str, str] = {
 
 # grade → (rating100, o_counter). o_counter None = leave the O-count untouched.
 GRADES: dict[str, tuple[int, int | None]] = {
+    "merveilleuse": (100, 19),
     "legendaire": (100, 18),
     "exceptionnelle": (100, 17),
-    "merveilleuse": (100, 16),
     "reject": (20, None),
 }
 
-_O_TIER = {16: "merveilleuse", 17: "exceptionnelle", 18: "legendaire"}
+_O_TIER = {17: "exceptionnelle", 18: "legendaire", 19: "merveilleuse"}
 
 # VR is graded on the stars alone — no O-count, no tier tags, no Merveilleuse:
 #   unrated / 2-3 stars → unreviewed · 1 star → rejected
@@ -62,8 +69,8 @@ _O_TIER = {16: "merveilleuse", 17: "exceptionnelle", 18: "legendaire"}
 VR_GRADES: dict[str, int] = {"legendaire": 100, "exceptionnelle": 80, "reject": 20}
 _VR_TIER = {100: "legendaire", 80: "exceptionnelle"}
 
-# keeper tiers that can be drained and retired (the top keeper never is)
-RETIRABLE: tuple[str, ...] = ("merveilleuse",)
+# keeper tiers that can be drained and retired: none now
+RETIRABLE: tuple[str, ...] = ()
 _RETIRED: set[str] = set()
 _DRAINING: set[str] = set()
 
@@ -75,6 +82,11 @@ def set_retired(tiers, draining=()) -> None:
     _RETIRED.update(t for t in tiers or () if t in RETIRABLE)
     _DRAINING.clear()
     _DRAINING.update(t for t in draining or () if t in RETIRABLE and t not in _RETIRED)
+
+
+def is_top(tier) -> bool:
+    """Légendaire or better."""
+    return tier in TOP_TIERS
 
 
 def draining() -> tuple[str, ...]:
@@ -100,7 +112,7 @@ def grades() -> dict[str, tuple[int, int | None]]:
     return {g: v for g, v in GRADES.items() if g not in _RETIRED}
 
 # weights for ranking by tier (performer leaderboard, statistics)
-TIER_WEIGHT: dict[str, int] = {"merveilleuse": 1, "exceptionnelle": 2, "legendaire": 3}
+TIER_WEIGHT: dict[str, int] = {"exceptionnelle": 2, "legendaire": 3, "merveilleuse": 4}
 
 
 def tier_of(rating100, o_counter, vr: bool = False) -> str:

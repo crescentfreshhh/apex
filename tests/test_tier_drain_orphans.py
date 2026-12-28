@@ -1,6 +1,5 @@
-"""Retiring Merveilleuse (drain, then retire) and orphans (no performer)."""
+"""Merveilleuse, once the lowest keeper and now the top grade — and orphans (no performer)."""
 
-import json
 import os
 import sys
 
@@ -16,80 +15,66 @@ from peaks.tier_model import live_ordinal, train_class  # noqa: E402
 
 # --- the scheme ------------------------------------------------------------------------
 
-def test_retired_tier_reads_as_anomaly_and_cannot_be_graded():
-    assert tiers.tier_of(100, 16) == "merveilleuse"
-    tiers.set_retired(["merveilleuse"])
-    assert tiers.tier_of(100, 16) == "anomaly"
-    assert tiers.tier_of(100, 17) == "exceptionnelle"
-    assert "merveilleuse" not in tiers.grades() and "reject" in tiers.grades()
-    assert tiers.keeper_tiers() == ("exceptionnelle", "legendaire")
-    assert "merveilleuse" not in tiers.tier_tags()
-    st = tiers.tag_state("anomaly", ["merveilleuse"], True)
-    assert st["conflict"] and "retired" in st["conflict"]          # a straggler surfaces
+@pytest.mark.parametrize("saved", [{"retired_tiers": ["merveilleuse"], "draining_tiers": []},
+                                   {"draining_tiers": ["merveilleuse"]}, {}])
+def test_merveilleuse_is_the_top_grade_whatever_was_saved(tmp_path, monkeypatch, saved):
+    """It was the lowest keeper once, and retired: settings that still say so change nothing."""
+    svc, stash = _triage_svc(tmp_path, monkeypatch, settings=saved)
+    svc._settings()
+    assert tiers.keeper_tiers() == ("exceptionnelle", "legendaire", "merveilleuse")
+    assert tiers.tier_of(100, 19) == "merveilleuse" and tiers.tier_of(100, 16) == "anomaly"
+    st = svc.tier_state()
+    assert st["retired"] == [] and st["draining"] == [] and st["retired_note"] is None
+    svc.catalogue(refresh=True)
+    assert svc.tier_state()["retired"] == []                       # and nothing retires it again
+    r = svc.grade_scene("u1", "merveilleuse")
+    assert r["scene"]["tier"] == "merveilleuse" and stash.s["u1"]["o_counter"] == 19
+    first = svc.catalogue(sort="tier", limit=200)["items"][0]
+    assert first["tier"] == "merveilleuse"
 
 
-def test_draining_tier_is_not_training_data():
-    tiers.set_retired((), draining=["merveilleuse"])
-    assert train_class("merveilleuse") is None
-    assert train_class("exceptionnelle") == "exceptionnelle" and train_class("rejected") == "reject"
-    assert tiers.learned_tiers() == ("exceptionnelle", "legendaire")
-    # no gap where the middle tier was: reject and Exceptionnelle are one step apart
+def test_it_is_learned_from_as_legendaire(tmp_path, monkeypatch):
+    """Promoting Légendaires changes nothing Peaks learns or guesses."""
+    assert train_class("merveilleuse") == "legendaire" and train_class("anomaly") is None
+    svc, stash = _triage_svc(tmp_path, monkeypatch)
+    for v in stash.s.values():
+        v["o_counter"] = 18 if v["o_counter"] == 19 else v["o_counter"]
+    one = svc.train_tier_model()
+    before = {s: p["probs"] for s, p in svc._tier_predictions(svc._catalogue_all(refresh=True)).items()}
+    up = [s for s, v in stash.s.items() if v["o_counter"] == 18][:9]
+    for sid in up:
+        svc.grade_scene(sid, "merveilleuse")
+    assert not svc.__dict__.get("_quick_head")                     # not learned a second time either
+    two = svc.train_tier_model()
+    after = {s: p["probs"] for s, p in svc._tier_predictions(svc._catalogue_all(refresh=True)).items()}
+    assert one["counts"] == two["counts"] and one["classes"] == two["classes"] and before == after
+
+
+def test_nothing_talks_it_down(tmp_path, monkeypatch):
+    svc, stash = _triage_svc(tmp_path, monkeypatch)
+    rows = svc._catalogue_all()
+    row = next(r for r in rows if r["tier"] == "merveilleuse")
+    sid = row["scene_id"]
+    low = {"tier": "reject", "probs": {"reject": .9, "exceptionnelle": .1, "legendaire": 0}, "conf": .9, "expected": 0, "keeper": .1}
+    svc._best_q25, svc._best_q50 = .5, .6
+    for sig in ({"saves": 0, "best": .1, "passed": True, "showings": 30, "shown_days": 9}, {"saves": 4, "best": .1}):
+        for view in ("promote", "second", "trim", "passed", "saved", "drain"):
+            assert not svc._triage(view, [row], {sid: low}, {}, {sid: sig}), view
+        assert svc._recommend(row, low, sig) is None
+    monkeypatch.setattr(type(svc), "curation_settings", lambda self: {"auto_legendaire_on_save": True})
+    assert svc.promote_on_save(sid) is None and stash.s[sid]["o_counter"] == 19      # saving a moment leaves it
+
+
+def test_no_gap_where_the_old_step_was():
     assert live_ordinal(["reject", "exceptionnelle", "legendaire"]) == {
         "reject": 0, "exceptionnelle": 1, "legendaire": 2}
 
 
-# --- drain, then retire ------------------------------------------------------------------
-
-def test_drain_view_suggests_live_tiers_then_retires(tmp_path, monkeypatch):
-    svc, stash = _triage_svc(tmp_path, monkeypatch, settings={"draining_tiers": ["merveilleuse"]})
-    rep = svc.train_tier_model()
-    assert rep["trained"] and set(rep["classes"]) == {"exceptionnelle", "legendaire"}   # Merveilleuse left out
-    assert rep["counts"]["merveilleuse"] == 0
-
-    d = svc.catalogue(view="drain", limit=100)
-    merv = {sid for sid, v in stash.s.items() if v["rating100"] == 100 and v["o_counter"] == 16}
-    assert {r["scene_id"] for r in d["items"]} == merv                  # every scene left in it
-    confs = [r["pred"]["conf"] for r in d["items"]]
-    assert confs == sorted(confs, reverse=True)                         # surest first
-    sug = d["items"][0]["suggest"]
-    assert sug["drain"] and sug["grade"] in ("exceptionnelle", "legendaire")
-    assert "retiring Merveilleuse" in sug["why"]
-    assert d["tier_state"]["draining"] == ["merveilleuse"]
-    assert d["drain"] is not None
-    assert all(set(ids) <= merv for ids in d["drain"].values())
-
-    # predictions only ever name live classes
-    assert all(r["pred"]["tier"] != "merveilleuse" for r in d["items"])
-
-    # re-grade the last of them (here: straight in Stash) → it retires on its own
-    for sid in merv:
-        stash.s[sid]["o_counter"] = 17
-    svc.catalogue(refresh=True)
-    st = svc.tier_state()
-    assert st["retired"] == ["merveilleuse"] and st["draining"] == []
-    assert st["retired_note"]["tiers"] == ["merveilleuse"]
-    saved = json.loads(open(os.environ["PEAKS_SETTINGS"]).read())
-    assert saved["retired_tiers"] == ["merveilleuse"]
-    with pytest.raises(ValueError, match="retired"):
-        svc.grade_scene("0", "merveilleuse")
-    stash.s["0"]["o_counter"] = 16                       # a straggler
-    rows = {r["scene_id"]: r for r in svc.catalogue(refresh=True, limit=200)["items"]}
-    assert rows["0"]["tier"] == "anomaly"
-
-
-def test_no_retirement_without_a_real_listing(tmp_path, monkeypatch):
-    svc, _ = _triage_svc(tmp_path, monkeypatch, settings={"draining_tiers": ["merveilleuse"]})
-    svc._check_drained([])                              # Stash down / empty: never retire
-    assert svc.tier_state()["retired"] == []
-
-
-def test_promotion_after_retirement_is_exceptionnelle_to_legendaire(tmp_path, monkeypatch):
+def test_promotion_is_exceptionnelle_to_legendaire(tmp_path, monkeypatch):
     import peaks.web.service as svc_mod
     from fakestash import FakeStash
     from peaks.config import Config
 
-    with open(os.environ["PEAKS_SETTINGS"], "w") as fh:
-        json.dump({"retired_tiers": ["merveilleuse"], "draining_tiers": []}, fh)
     stash = FakeStash({"1": {"rating100": 100, "o_counter": 17}, "2": {"rating100": 100, "o_counter": 17},
                        "3": {"rating100": 100, "o_counter": 17}, "4": {"rating100": 100, "o_counter": 18}})
     cfg = Config()
@@ -122,7 +107,7 @@ def _orphan_svc(tmp_path, monkeypatch):
     svc, stash = _triage_svc(tmp_path, monkeypatch)
     stash.performers = [{"id": "1", "name": "Ava"}, {"id": "2", "name": "Bea"}, {"id": "3", "name": "Cleo"},
                         {"id": "9", "name": "upscale"}]
-    who = {17: ("1", "Ava"), 18: ("2", "Bea"), 16: ("3", "Cleo")}
+    who = {17: ("1", "Ava"), 18: ("2", "Bea"), 19: ("3", "Cleo")}
     for sid, v in stash.s.items():
         if v["rating100"] == 100 and v["o_counter"] in who:
             pid, name = who[v["o_counter"]]

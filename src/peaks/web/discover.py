@@ -1,7 +1,7 @@
 """Discover: scenes you'd probably like but don't have.
 
 Your favourites come from your grades — performers and studios whose scenes you
-keep (Légendaire counts most, rejects count against). For each one linked to
+keep (Merveilleuse counts most, rejects count against). For each one linked to
 StashDB (the stash-box set up in your Stash), Peaks lists their scenes there,
 drops the ones you already own (matched by StashDB id), and ranks the rest by
 how well their performers and studio fit your grades.
@@ -20,7 +20,7 @@ from .. import atomic
 from .. import prowlarr as pw
 from ..atomic import settings_saver as _settings_saver
 
-TIER_W = {"legendaire": 3.0, "exceptionnelle": 2.0, "merveilleuse": 1.0, "rejected": -2.0}
+TIER_W = {"merveilleuse": 4.0, "legendaire": 3.0, "exceptionnelle": 2.0, "rejected": -2.0}
 MIN_KEEPS = 2              # keepers of theirs before a performer / studio counts as a favourite
 TOP_PERFORMERS = 25
 TOP_STUDIOS = 10

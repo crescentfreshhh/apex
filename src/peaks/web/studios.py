@@ -5,9 +5,10 @@ records (the same ones the performer pages use)."""
 
 from __future__ import annotations
 
+from ..tiers import KEEPER_TIERS
 from .find import TIER_RANK
 
-TIER_ORDER = ("legendaire", "exceptionnelle", "merveilleuse", "anomaly", "unreviewed", "rejected")
+TIER_ORDER = ("merveilleuse", "legendaire", "exceptionnelle", "anomaly", "unreviewed", "rejected")
 
 
 class StudiosMixin:
@@ -52,7 +53,7 @@ class StudiosMixin:
             cover = self._best_first(live or rows)[0]["scene_id"]
             dates = [r["date"] for r in rows if r.get("date")]
             out.append({"name": name, "scenes": len(live), "rejected": len(rows) - len(live), "tiers": tiers,
-                        "top": tiers.get("legendaire", 0) + tiers.get("exceptionnelle", 0),
+                        "top": sum(tiers.get(t, 0) for t in KEEPER_TIERS),
                         "record": self._studio_record(enc, name), "cover": cover,
                         "latest": max(dates) if dates else ""})
         if sort == "recent":                                   # latest release first, undated last
@@ -78,7 +79,7 @@ class StudiosMixin:
             for pid, pname in zip(r.get("performer_ids") or [], r["performers"]):
                 e = perf.setdefault(pid, [pname, 0, 0])
                 e[1] += 1
-                e[2] += r["tier"] in ("legendaire", "exceptionnelle")
+                e[2] += r["tier"] in KEEPER_TIERS
         live = [r for r in rows if r["tier"] != "rejected"]
         dates = sorted(r["date"] for r in live if r.get("date"))
         top_perf = sorted(perf.items(), key=lambda kv: (-kv[1][1], -kv[1][2], self._fold(kv[1][0])))[:16]

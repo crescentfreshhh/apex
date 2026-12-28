@@ -871,7 +871,7 @@ $("#btn-export-save")?.addEventListener("click", saveExportSettings);
 loadExportSettings();
 
 // --- tier display names (Settings) --------------------------------------------
-const TIER_NAME_KEYS = [["legendaire", "18"], ["exceptionnelle", "17"], ["merveilleuse", "16"],
+const TIER_NAME_KEYS = [["merveilleuse", "19"], ["legendaire", "18"], ["exceptionnelle", "17"],
   ["anomaly", "other O"], ["unreviewed", "unrated"], ["rejected", "1★"]];
 async function loadCuration() {
   const cb = $("#cur-auto-leg"); if (!cb) return;
@@ -951,7 +951,7 @@ $("#btn-tier-names-save")?.addEventListener("click", async () => {
 // --- tier tags for the renamer (Settings) ---------------------------------------
 let TIER_TAGS = { legendaire: "legendaire", exceptionnelle: "exceptionnelle",
   merveilleuse: "merveilleuse" };
-const TIER_TAG_KEYS = [["legendaire", "18"], ["exceptionnelle", "17"], ["merveilleuse", "16"]];
+const TIER_TAG_KEYS = [["merveilleuse", "19"], ["legendaire", "18"], ["exceptionnelle", "17"]];
 async function loadTierTags() {
   try { TIER_TAGS = { ...TIER_TAGS, ...(await api("/api/catalogue/tier-tags")) }; } catch {}
   const box = $("#tier-tags"); if (!box) return;
@@ -1324,21 +1324,21 @@ function stars(rating100) {
 
 // --- tiers: the O-count is a GRADE above 5★, not an event count --------------
 // Mirrors peaks/tiers.py (tier_of) — keep the two in sync.
-const TIER_ORDER = ["unreviewed", "anomaly", "merveilleuse", "exceptionnelle", "legendaire", "rejected"];
+const TIER_ORDER = ["unreviewed", "anomaly", "exceptionnelle", "legendaire", "merveilleuse", "rejected"];
 let TIER_NAMES = {
   unreviewed: "Unreviewed", rejected: "Rejected", anomaly: "Anomaly",
   merveilleuse: "Merveilleuse", exceptionnelle: "Exceptionnelle", legendaire: "Légendaire",
 };
-const GRADES = ["reject", "merveilleuse", "exceptionnelle", "legendaire"];   // keys 1–n, worst → best
+const GRADES = ["reject", "exceptionnelle", "legendaire", "merveilleuse"];   // keys 1–n, worst → best
 // retired tiers (peaks/tiers.py): gone from every list, their O-count reads as an anomaly.
 // A draining tier still shows, and its Catalogue view becomes "Drain <tier>".
 let RETIRED = new Set(), DRAINING = new Set();
 const liveTier = (t) => !RETIRED.has(t);
 // what each grade means — one line each, shown on the grade buttons and the drain view
 const GRADE_HELP = {
+  merveilleuse: "The very top shelf: the few that even your Légendaires don't match.",
   legendaire: "The vault: you'd go looking for it, and re-download it tonight if it were lost.",
   exceptionnelle: "The rotation: a solid keeper you're glad to see come up, but replaceable.",
-  merveilleuse: "Kept, middling (being retired).",
   reject: "Would you notice it gone in a year? If not, let it go.",
 };
 function tierOf(rating100, o, vr = false) {
@@ -1347,7 +1347,7 @@ function tierOf(rating100, o, vr = false) {
   if (r <= 20) return "rejected";
   if (vr) return r === 100 ? "legendaire" : r === 80 ? "exceptionnelle" : r <= 60 ? "unreviewed" : "anomaly";   // VR: stars only
   if (r < 100) return "unreviewed";
-  const t = ({ 16: "merveilleuse", 17: "exceptionnelle", 18: "legendaire" })[+o || 0] || "anomaly";
+  const t = ({ 17: "exceptionnelle", 18: "legendaire", 19: "merveilleuse" })[+o || 0] || "anomaly";
   return RETIRED.has(t) ? "anomaly" : t;
 }
 // VR quality check: the file's real detail and bitrate, and its studio's years, against
@@ -1405,11 +1405,6 @@ function applyTierState(st) {
     dv[1] = `Drain ${n}`;
     dv[2] = `Every ${n} scene left, with the tier it looks most like — the surest first, so agreeing ones can be bulk-graded. ${n} retires on its own when this is empty.`;
   }
-  // with no live middle tier, promotion means Exceptionnelle → Légendaire
-  const pv = CAT_VIEWS.find((v) => v[0] === "promote");
-  if (pv && (RETIRED.has("merveilleuse") || DRAINING.has("merveilleuse"))) pv[2] = "Exceptionnelle scenes the model rates Légendaire — most likely first";
-  const sl = CAT_VIEWS.find((v) => v[0] === "second");
-  if (sl && (!liveTier("merveilleuse") || DRAINING.has("merveilleuse"))) sl[2] = "Légendaire/Exceptionnelle scenes the model rates below their grade";
   const note = st.retired_note;
   if (note && note.at) {
     let seen = 0; try { seen = +localStorage.getItem("peaks_retired_seen") || 0; } catch { /* ok */ }
@@ -1435,7 +1430,7 @@ loadTierNames();   // fetches the saved names + fills the Settings panel
 
 // a performer's graded keepers, best tier first, e.g. "3 Légendaire · 5 Exceptionnelle"
 function tierTally(tiers, { compact = false } = {}) {
-  const parts = ["legendaire", "exceptionnelle", "merveilleuse"]
+  const parts = ["merveilleuse", "legendaire", "exceptionnelle"]
     .filter((t) => (tiers || {})[t])
     .map((t) => compact
       ? `<span class="tier tier-${t}" title="${esc(TIER_NAMES[t])}">${tiers[t]}</span>`
@@ -1501,7 +1496,7 @@ document.addEventListener("DOMContentLoaded", () => laneWatch(document));
 
 // --- grades never make you wait: the screen moves on at once, and grades go to
 // Stash behind it, one at a time, in the order you gave them ------------------------
-const GRADE_RO = { legendaire: [100, 18], exceptionnelle: [100, 17], merveilleuse: [100, 16] };
+const GRADE_RO = { legendaire: [100, 18], exceptionnelle: [100, 17], merveilleuse: [100, 19] };
 function gradeGuess(grade, vr = false) {     // what the row will say once Stash has it
   if (grade === "reject" || grade === NO_LEARN) return { rating100: 20, tier: "rejected", no_learn: grade === NO_LEARN };
   if (vr) return { rating100: grade === "legendaire" ? 100 : 80, tier: grade, organized: true, no_learn: false };
@@ -2878,7 +2873,7 @@ async function loadPerfConcepts(id) {
     ${same ? `<h3>Same mix <span class="dim small">strong in the same concepts</span></h3><div class="pd-similar">${same}</div>` : ""}`;
   box.querySelectorAll(".pd-sim").forEach((b) => b.onclick = () => openPerformerDetail(b.dataset.id));
 }
-const PF_TIERS = ["legendaire", "exceptionnelle", "merveilleuse", "anomaly", "unreviewed", "rejected"];   // best first
+const PF_TIERS = ["merveilleuse", "legendaire", "exceptionnelle", "anomaly", "unreviewed", "rejected"];   // best first
 function renderPerfDetail(d, prof = {}) {
   const box = $("#perf-detail");
   const items = d.items || [];
@@ -3713,7 +3708,7 @@ function renderStatistics(st, metrics, storage) {
 // disk space by tier, and the biggest files in tiers you might trim
 function storageCard(d) {
   if (!d) return "";
-  const order = ["legendaire", "exceptionnelle", "merveilleuse", "anomaly", "unreviewed", "rejected"].filter(liveTier);
+  const order = ["merveilleuse", "legendaire", "exceptionnelle", "anomaly", "unreviewed", "rejected"].filter(liveTier);
   const tot = d.total.bytes || 1;
   const bars = order.filter((t) => d.tiers[t]).map((t) => {
     const x = d.tiers[t];
@@ -4344,7 +4339,7 @@ async function openHealth() {
   try { h = await api("/api/library/health"); } catch (e) { box.innerHTML = `<p class="dim">${esc(e.message)}</p>`; return; }
   const n = (x) => (x ?? 0).toLocaleString();
   const pct = (a, b) => (b ? Math.round(100 * a / b) + "%" : "—");
-  const order = ["legendaire", "exceptionnelle", "merveilleuse", "anomaly", "unreviewed", "rejected"].filter(liveTier);
+  const order = ["merveilleuse", "legendaire", "exceptionnelle", "anomaly", "unreviewed", "rejected"].filter(liveTier);
   const rows = order.filter((t) => h.per_tier[t]).map((t) => {
     const x = h.per_tier[t];
     const w = x.scenes ? 100 * x.with_saves / x.scenes : 0;
@@ -4401,7 +4396,7 @@ function argueHTML(e, i) {
   const head = e.yours
     ? (e.agree === "agree"
       ? `Peaks agrees: <b>${nm(a)}</b> ${Math.round(e.conf * 100)}%`
-      : `You: <b>${nm(e.yours)}</b> · Peaks: <b>${nm(a)}</b> ${Math.round(e.conf * 100)}% — it rates this <b>${e.agree}</b> than you`)
+      : `You: <b>${esc(e.yours_name || nm(e.yours))}</b> · Peaks: <b>${nm(a)}</b> ${Math.round(e.conf * 100)}% — it rates this <b>${e.agree}</b> than you`)
     : `Peaks: <b>${nm(a)}</b> ${Math.round(e.conf * 100)}% over ${nm(b)}`;
   const honest = e.honest ? `<span class="faint small" title="Judged by a model trained without this scene's grade, so your grade can't sway it">· judged without your grade</span>` : "";
   const max = Math.max(0.5, ...e.groups.map((g) => Math.abs(g.push)));
@@ -4423,7 +4418,7 @@ function argueHTML(e, i) {
         ? `<b class="arg-cx" title="Your concept — learned from your marks">◇ ${esc(w.term)}</b>` : `<i>${esc(w.term)}</i>`).join(", ")} <span class="faint">(like your ${nm(c)})</span>` : "").filter(Boolean).join(" · ")}</div>` : "";
   const ruling = e.yours && e.agree !== "agree" && i != null ? `<div class="arg-rule">
       <button class="btn sm pri" data-arg-grade="${esc(a)}" data-i="${i}">Peaks is right → ${nm(a)}</button>
-      <button class="btn sm" data-arg-keep data-i="${i}">I'm right — keep ${nm(e.yours)}</button></div>
+      <button class="btn sm" data-arg-keep data-i="${i}">I'm right — keep ${esc(e.yours_name || nm(e.yours))}</button></div>
     <div class="arg-say"><input data-arg-say placeholder="Because… say it in your words (e.g. “flat lighting”)" maxlength="60" />
       <button class="btn sm ghost" data-arg-say-btn title="Turn your words into a concept Peaks learns from a few marks">Teach Peaks this</button></div>` : "";
   return `<div class="arg-head">${head} ${honest}</div>
@@ -4556,7 +4551,7 @@ async function loadSettleCard() {
   box.innerHTML = `<div class="panel stat-card settle-card"><h3>Settling your library</h3>
     <div class="settle-top"><div><span class="settle-n">${n(d.unsettled)}</span><span class="settle-l">question${d.unsettled === 1 ? "" : "s"} left</span></div>
       <div class="settle-parts"><span><b>${n(d.disagree)}</b> grades Peaks disagrees with <span class="faint">(${n(d.disagree_sure)} confidently)</span></span>
-        ${d.drain ? `<span><b>${n(d.drain)}</b> ${esc(gradeName("merveilleuse"))} to place</span>` : ""}
+        ${d.drain ? `<span><b>${n(d.drain)}</b> to place</span>` : ""}
         <span><b>${n(d.agree)}</b> grades it agrees with</span></div>
       <button class="btn pri" data-settle-start ${d.unsettled ? "" : "disabled"}>Start settling</button></div>
     ${d.projection ? `<p class="small">At the rate your answers have been settling others (about ${d.projection.per_answer} each), that's roughly <b>${n(d.projection.answers)} more answers</b>.</p>` : ""}
@@ -4696,7 +4691,7 @@ async function openArbiter(again = 0) {
   if (isUpdating(s) && again < 6) setTimeout(() => { if ($("#arbiter-body")?.offsetParent) openArbiter(again + 1); }, 4000);
   if (!s.ok) { box.innerHTML = `<p class="dim">${esc(s.reason)}</p>`; return; }
   const nm = (c) => esc(s.names[c] || c), pc = (x) => Math.round(100 * x) + "%";
-  const BEST_FIRST = ["legendaire", "exceptionnelle", "merveilleuse", "reject"];
+  const BEST_FIRST = ["legendaire", "exceptionnelle", "reject"];
   const cls = BEST_FIRST.filter((c) => s.classes.includes(c));
   const grid = `<table class="arb-grid"><thead><tr><th class="faint small">You ↓ · Peaks →</th>${cls.map((c) => `<th>${nm(c)}</th>`).join("")}</tr></thead><tbody>${cls.map((g) => {
     const tot = Object.values(s.grid[g]).reduce((a, b) => a + b, 0) || 1;
@@ -6507,7 +6502,7 @@ $("#btn-exp-refresh")?.addEventListener("click", () => openExperimental());
 
 // --- Catalogue: grade & filter the library with your tiers -------------------
 const CAT_PAGE = 60;
-const CAT_CHIPS = ["unreviewed", "anomaly", "merveilleuse", "exceptionnelle", "legendaire", "rejected"];
+const CAT_CHIPS = ["unreviewed", "anomaly", "exceptionnelle", "legendaire", "merveilleuse", "rejected"];
 const cat = { tier: "unreviewed", view: "", items: [], total: 0, counts: {}, views: {}, model: null,
               focus: 0, loaded: false, busy: false, sel: new Set(), anchor: null, bulkBusy: false,
               isNew: false, sortTouched: false, sortDir: "" };
@@ -6522,9 +6517,9 @@ const CAT_VIEWS = [
   ["anomaly", "Anomaly suggestions", "5★ scenes with an O-count outside your scheme, with a suggested tier"],
   ["conflict", "Tag conflicts", "Scenes carrying two tier tags, or a tier tag that disagrees with their grade — the renamer can't file these. Re-grade to fix."],
   ["saved", "Saved → Légendaire", "Scenes you've saved moments in that aren't Légendaire yet — most saves first. One click grades them all."],
-  ["trim", "No saved moments", "Scenes past their grace period with no saved moments, weakest best moment first — trim candidates. Légendaire and rejects are left out."],
+  ["trim", "No saved moments", "Scenes past their grace period with no saved moments, weakest best moment first — trim candidates. Légendaire, Merveilleuse and rejects are left out."],
   ["orphans", "Orphans", "Scenes with no performer (or only junk ones like “upscale”) — keepers first. Peaks suggests who it might be from the scenes you've credited; nothing is written until you click."],
-  ["passed", "Passed over", "Scenes the megaboard keeps showing you that you never save, 👍, explore, pin or enlarge — most-shown first. Légendaire, rejects and new scenes are left out."],
+  ["passed", "Passed over", "Scenes the megaboard keeps showing you that you never save, 👍, explore, pin or enlarge — most-shown first. Légendaire, Merveilleuse, rejects and new scenes are left out."],
 ];
 const MODEL_FREE_VIEWS = new Set(["quality", "anomaly", "conflict", "saved", "trim", "passed", "orphans"]);
 const className = (c) => TIER_NAMES[c === "reject" ? "rejected" : c] || c;
@@ -7988,7 +7983,7 @@ function renderCatChips() {
     `<button class="cat-chip ${!cat.view && cat.tier === t ? "on" : ""} ${t ? "tier-" + t : ""}" data-t="${t}">${esc(label)} <span class="n">${(n || 0).toLocaleString()}</span></button>`;
   $("#cat-chips").innerHTML = chip("", "All", all) + CAT_CHIPS.map((t) => chip(t, TIER_NAMES[t], cat.counts[t])).join("");
   // ▶ Board / ⬇ Reel act on one keeper tier (the selected chip)
-  const tierOk = !cat.view && ["legendaire", "exceptionnelle", "merveilleuse"].includes(cat.tier);
+  const tierOk = !cat.view && ["merveilleuse", "legendaire", "exceptionnelle"].includes(cat.tier);
   const del = $("#btn-cat-delete");
   if (del) {
     const n = cat.counts.rejected || 0;
@@ -8065,7 +8060,7 @@ function whoGainText(rep) {
 }
 function renderCatStorage(st) {
   const el = $("#cat-storage"); if (!el || !st) return;
-  const order = ["legendaire", "exceptionnelle", "merveilleuse", "anomaly", "unreviewed", "rejected"].filter(liveTier);
+  const order = ["merveilleuse", "legendaire", "exceptionnelle", "anomaly", "unreviewed", "rejected"].filter(liveTier);
   el.innerHTML = order.filter((t) => st[t] && st[t].bytes).map((t) =>
     `<span class="stor-chip"><span class="tier-dot tier-bg-${t}"></span>${esc(TIER_NAMES[t])} <b>${fmtBytes(st[t].bytes)}</b>${t === "rejected" ? " awaiting delete" : ""}</span>`).join("");
 }
@@ -8530,7 +8525,7 @@ function catCardHTML(r, i) {
       ${cat.view === "teach" && r.teach ? `<div class="teach-why">🎓 ${esc(r.teach.why)}</div>` : ""}
     </div>
     <div class="cat-moments">${moments || '<span class="faint small">moments appear once embedded</span>'}</div>
-    <div class="cat-grades">${grades}</div>
+    <div class="cat-grades"${r.vr ? ' style="--grades:3"' : ""}>${grades}</div>
   </div>`;
 }
 // the renamer files a scene by its ONE tier tag — surface anything it can't act on
@@ -9725,7 +9720,7 @@ const CMDS = [
   ["Check tier tags…", "run", () => { go("dashboard"); showSettingsSection("tiers"); $("#btn-tag-sync").click(); }],
   ["Back up grades now", "run", () => { go("activity"); $("#btn-backup-now").click(); }],
   ["Delete rejected scenes…", "run", () => openDeleteDialog(null)],
-  ...["legendaire", "exceptionnelle", "merveilleuse", "unreviewed", "anomaly", "rejected"].filter(liveTier).map((t) =>
+  ...["merveilleuse", "legendaire", "exceptionnelle", "unreviewed", "anomaly", "rejected"].filter(liveTier).map((t) =>
     [`Catalogue: ${t}`, "tier", () => { cat.tier = t; cat.view = ""; cat.isNew = false; go("catalogue"); openCatalogue(); }]),
 ];
 const cmdk = { items: [], idx: 0 };
@@ -9793,11 +9788,11 @@ document.addEventListener("keydown", (e) => {
 // --- Review queue: one scene at a time, big player, 1–4 to grade -------------------
 const rv = { items: [], i: 0, label: "", fromCatalogue: false, peaks: [], source: "",
   graded: new Set(), live: null, forceIngest: false };
-// same order as GRADES: key 1 = Reject … key 4 = Légendaire
+// same order as GRADES: key 1 = Reject … key 4 = Merveilleuse
 const RV_GRADES = [
   ["reject", "1★ · queued for deletion"],
-  ["merveilleuse", "5★ · O 16 · tag + organize"], ["exceptionnelle", "5★ · O 17 · tag + organize"],
-  ["legendaire", "5★ · O 18 · tag + organize"],
+  ["exceptionnelle", "5★ · O 17 · tag + organize"], ["legendaire", "5★ · O 18 · tag + organize"],
+  ["merveilleuse", "5★ · O 19 · tag + organize"],
 ];
 function catListLabel() {
   if (cat.isNew) return "New from ingest";
@@ -10046,12 +10041,13 @@ function renderReview() {
   const cur = r.tier === "rejected" ? "reject" : r.tier;
   const probs = (r.pred || {}).probs || {};
   const sug = r.suggest ? r.suggest.grade : (r.pred ? r.pred.tier : null);
+  if (r.vr) $("#rv-grades").style.setProperty("--grades", 3); else $("#rv-grades").style.removeProperty("--grades");
   $("#rv-grades").innerHTML = RV_GRADES.map(([g, d], k) => r.vr && !VR_GRADE_OK.has(g) ? "" :
     `<button class="g g-${g} ${g === cur ? "cur" : ""} ${g === sug ? "sug" : ""}" data-g="${g}" title="${esc(GRADE_HELP[g] || "")}"><span class="k">${k + 1}</span>
       <span class="n"><span class="nl">${esc(gradeName(g))}</span><span class="ns">${esc(shortGrade(g))}</span></span><span class="d">${r.vr ? (VR_GRADE_DESC[g] || d) : d}</span></button>`).join("")
     + `<button class="g g-reject g-nl ${r.no_learn ? "cur" : ""}" data-g="${NO_LEARN}" title="${esc(NO_LEARN_TIP)}"><span class="k">N</span>
       <span class="n"><span class="nl">Reject, don't learn</span><span class="ns">Rej ⊘</span></span><span class="d">1★ · Peaks learns nothing from it</span></button>`;
-  const order = ["legendaire", "exceptionnelle", "merveilleuse", "reject"].filter(liveTier);
+  const order = ["legendaire", "exceptionnelle", "reject"];      // Merveilleuse is yours alone: Peaks never guesses it
   $("#rv-probs").innerHTML = r.pred ? order.map((c) => {
     const p = Math.round(100 * (probs[c] || 0)), t = c === "reject" ? "rejected" : c;
     return `<div class="pb" title="${esc(className(c))} ${p}%"><span>${esc(className(c))}</span><div class="b"><i class="tier-bg-${t}" style="width:${p}%"></i></div><span class="muted num">${p}%</span></div>`;
@@ -10271,11 +10267,11 @@ function rvExit() {
 }
 // --- Highlights: your top-graded flat scenes in the big player, with pivots ---------------
 // Plays in the Review player (←/→ moments, J/K scenes, 1–4 grade, F, M, right-click 👍),
-// fed your Légendaire / Exceptionnelle scenes. Down both sides, pivots as pictures, in
+// fed your Merveilleuse / Légendaire / Exceptionnelle scenes. Down both sides, pivots as pictures, in
 // sections you can drag to either side and reorder; the rails resize by their inner edge
 // (the player takes the rest) and the cards by the size slider — all remembered here.
 // A pivot swaps the list (← Back returns); shift-click narrows the current list instead.
-const HL_NAMES = { legendaire: "Légendaire", exceptionnelle: "Exceptionnelle", both: "Both" };
+const HL_NAMES = { legendaire: "Légendaire", exceptionnelle: "Exceptionnelle", merveilleuse: "Merveilleuse", both: "All" };
 const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } };
 const hl = { tiers: (() => { try { return localStorage.getItem("peaks.hl.tiers") || "both"; } catch { return "both"; } })(),
@@ -10342,7 +10338,7 @@ async function hlThumb(label) {
   if (!label) hlAutoNext();
 }
 const HL_ORDER = { mixed: "mixed", best: "best first", random: "random" };
-const hlTierParam = () => hl.tiers === "both" ? "legendaire,exceptionnelle" : hl.tiers;
+const hlTierParam = () => hl.tiers === "both" ? "merveilleuse,legendaire,exceptionnelle" : hl.tiers;
 // Highlights shares the Review player: it may only touch it while Highlights is on screen
 // (an answer that lands after you've moved on is kept for when you come back)
 const hlShowing = () => !!$("#review")?.classList.contains("hl");
@@ -10437,7 +10433,7 @@ async function hlLoad() {
   if (!hlShowing()) { Object.assign(hl, { items: d.items, i: 0, label }); return; }   // you've moved on: kept for later
   Object.assign(rv, { items: d.items, i: 0, label, source: "highlights", note: "" });
   if (!d.items.length) {
-    $("#rv-empty").innerHTML = `<h2>No ${esc(HL_NAMES[hl.tiers])} flat scenes yet</h2><p class="muted">Grade some scenes ${esc(HL_NAMES.legendaire)} or ${esc(HL_NAMES.exceptionnelle)} and they show up here.</p>`;
+    $("#rv-empty").innerHTML = `<h2>No ${hl.tiers === "both" ? "graded" : esc(HL_NAMES[hl.tiers])} flat scenes yet</h2><p class="muted">Grade some scenes ${hl.tiers === "both" ? `${esc(HL_NAMES.legendaire)} or ${esc(HL_NAMES.exceptionnelle)}` : esc(HL_NAMES[hl.tiers])} and they show up here.</p>`;
   }
   hlRender(); renderReview();
 }
@@ -11167,7 +11163,7 @@ loadScanOptions();
 
 // --- Performer review: pick her, read her repertoire, then her scenes best first --------
 const pr = { active: null, brief: null, next: null };      // active: {pid, name, total, changes: {sid: {from, to, size}}}
-const PR_TIERS = ["legendaire", "exceptionnelle", "merveilleuse", "anomaly", "unreviewed"];
+const PR_TIERS = ["merveilleuse", "legendaire", "exceptionnelle", "anomaly", "unreviewed"];
 const PR_COLOR = { legendaire: "var(--leg)", exceptionnelle: "var(--exc)", merveilleuse: "var(--mer)",
   anomaly: "var(--ano)", unreviewed: "var(--unr)", rejected: "var(--rej)" };
 const prPhoto = (p) => p.photo ? `<img data-lsrc="/api/performer/${encodeURIComponent(p.id)}/photo?v=${p.photo}" alt="" />`

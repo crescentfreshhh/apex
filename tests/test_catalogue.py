@@ -19,8 +19,9 @@ from peaks.tiers import GRADES, quality_of, res_class, tier_names, tier_of  # no
     (20, 18, "rejected"), (20, 0, "rejected"),
     (60, 17, "unreviewed"), (80, 18, "unreviewed"),      # 2-4★ = not reviewed yet
     (100, 0, "anomaly"),                                 # was Upscale (retired): revalidate
-    (100, 1, "anomaly"), (100, 15, "anomaly"), (100, 19, "anomaly"),
-    (100, 16, "merveilleuse"), (100, 17, "exceptionnelle"), (100, 18, "legendaire"),
+    (100, 1, "anomaly"), (100, 15, "anomaly"), (100, 20, "anomaly"),
+    (100, 16, "anomaly"),                                # Merveilleuse as it once was: never top shelf by itself
+    (100, 19, "merveilleuse"), (100, 17, "exceptionnelle"), (100, 18, "legendaire"),
 ])
 def test_tier_of_boundaries(rating, o, want):
     assert tier_of(rating, o) == want
@@ -74,7 +75,7 @@ def stash():
     return FakeStash({
         "1": {"rating100": None, "o_counter": 0, "width": 3840, "height": 2160,
               "bit_rate": 40_000_000, "frame_rate": 60, "video_codec": "hevc", "date": "2024-01-01"},
-        "2": {"rating100": 100, "o_counter": 16, "width": 1920, "height": 1080,
+        "2": {"rating100": 100, "o_counter": 19, "width": 1920, "height": 1080,
               "bit_rate": 8_000_000, "frame_rate": 30, "video_codec": "h264", "date": "2023-01-01"},
         "3": {"rating100": 100, "o_counter": 7, "width": 1920, "height": 1080,
               "bit_rate": 5_000_000, "frame_rate": 30, "video_codec": "h264", "date": "2022-01-01"},
@@ -97,11 +98,12 @@ def svc(tmp_path, stash, monkeypatch):
 # --- exact O-count writes ----------------------------------------------------
 
 def test_set_o_count_moves_by_the_difference(svc, stash):
-    assert svc.set_o_count("2", 17) == 17
-    assert stash.calls == [("add_o", "2")]                      # 16 → 17: one add
+    stash.s["2"]["o_counter"] = 17
+    assert svc.set_o_count("2", 18) == 18
+    assert stash.calls == [("add_o", "2")]                      # 17 → 18: one add
     stash.calls.clear()
-    assert svc.set_o_count("2", 16) == 16
-    assert stash.calls == [("del_o", "2")]                      # 17 → 16: one delete
+    assert svc.set_o_count("2", 17) == 17
+    assert stash.calls == [("del_o", "2")]                      # 18 → 17: one delete
     stash.calls.clear()
     assert svc.set_o_count("3", 0) == 0
     assert stash.calls == [("reset_o", "3")]                    # → 0: reset
@@ -131,7 +133,7 @@ def test_reject_hides_and_leaves_o_alone(svc, stash):
     assert stash.s["3"] == {**stash.s["3"], "rating100": 20, "o_counter": 7}
     assert "3" in svc.hidden_scene_ids()
     svc.grade_scene("3", "merveilleuse")                        # re-grade unhides
-    assert "3" not in svc.hidden_scene_ids() and stash.s["3"]["o_counter"] == 16
+    assert "3" not in svc.hidden_scene_ids() and stash.s["3"]["o_counter"] == 19
 
 
 def test_unknown_grade_rejected(svc):
@@ -174,7 +176,7 @@ def test_catalogue_api_grade_and_restore(svc, monkeypatch):
     r = client.post("/api/catalogue/grade", json={"scene_id": "2", "grade": "exceptionnelle"})
     assert r.status_code == 200 and r.json()["scene"]["tier"] == "exceptionnelle"
     prev = r.json()["previous"]
-    assert prev == {"rating100": 100, "o_counter": 16, "tag_ids": [], "organized": False}
+    assert prev == {"rating100": 100, "o_counter": 19, "tag_ids": [], "organized": False}
     r = client.post("/api/catalogue/restore", json={"scene_id": "2", **prev})
     assert r.json()["scene"]["tier"] == "merveilleuse"
     assert client.post("/api/catalogue/grade", json={"scene_id": "2", "grade": "nope"}).status_code == 400
@@ -201,10 +203,9 @@ def test_js_tier_rules_match_python():
     mb = (root / "webapp/megaboard.js").read_text()
     tier_fn = re.search(r"function tierOf\(rating100, o, vr = false\) \{.*?\n\}", app, re.S).group(0)
     mb_fn = re.search(r"function tierKey\(rating100, o\) \{.*?\n\}", mb, re.S).group(0)
-    cases = [(r, o) for r in (None, 0, 20, 40, 60, 80, 100) for o in (0, 1, 7, 15, 16, 17, 18, 19)]
-    from peaks.tiers import set_retired
+    cases = [(r, o) for r in (None, 0, 20, 40, 60, 80, 100) for o in (0, 1, 7, 15, 16, 17, 18, 19, 20)]
 
-    for retired in ([], ["merveilleuse"]):          # and with a retired tier
+    for retired in ([],):
         script = (
             "const esc = (s) => s; let MB_TIER_NAMES = {};\n"
             f"const RETIRED = new Set({json.dumps(retired)}), MB_RETIRED = RETIRED;\n"
@@ -215,7 +216,6 @@ def test_js_tier_rules_match_python():
         )
         out = json.loads(subprocess.run([node, "-e", script], capture_output=True,
                                         text=True, check=True).stdout)
-        set_retired(retired)
         for (r, o), (js_app, js_mb, js_vr) in zip(cases, out):
             want = tier_of(r, o)
             assert js_app == want, (retired, r, o, js_app, want)
@@ -227,14 +227,14 @@ def test_js_tier_rules_match_python():
 
 def _triage_svc(tmp_path, monkeypatch, settings: dict | None = None):
     """36 graded scenes in three visually distinct tiers + unreviewed/anomaly ones.
-    Merveilleuse is a live, learned tier here unless `settings` say otherwise."""
+    Merveilleuse, the top grade, is learned from as Légendaire."""
     import json
     import os
 
     import numpy as np
 
     with open(os.environ["PEAKS_SETTINGS"], "w") as fh:
-        json.dump({"draining_tiers": [], **(settings or {})}, fh)
+        json.dump(settings or {}, fh)
 
     import peaks.web.service as svc_mod
     from peaks.cache import EmbeddingCache
@@ -245,7 +245,7 @@ def _triage_svc(tmp_path, monkeypatch, settings: dict | None = None):
     unit = lambda v: v / np.linalg.norm(v)  # noqa: E731
     look = {t: unit(rng.standard_normal(D)) for t in ("exceptionnelle", "merveilleuse", "legendaire")}
     scenes, embed = {}, {}
-    grade = {"exceptionnelle": (100, 17, 30e6), "merveilleuse": (100, 16, 12e6), "legendaire": (100, 18, 45e6)}
+    grade = {"exceptionnelle": (100, 17, 30e6), "merveilleuse": (100, 19, 12e6), "legendaire": (100, 18, 45e6)}
     n = 0
     for t, (r, o, br) in grade.items():
         for _ in range(12):
@@ -283,7 +283,7 @@ def test_triage_train_views_and_suggestions(tmp_path, monkeypatch):
     svc, stash = _triage_svc(tmp_path, monkeypatch)
     rep = svc.train_tier_model()
     assert rep["trained"] and rep["n"] == 36
-    assert set(rep["classes"]) == {"exceptionnelle", "merveilleuse", "legendaire"}
+    assert set(rep["classes"]) == {"exceptionnelle", "legendaire"}      # Merveilleuse counts as Légendaire
     assert rep["cv"]["exact"] >= 0.9
     assert rep["short"] == {} and rep["counts"]["reject"] == 0
 
@@ -356,7 +356,7 @@ def test_tier_api_validation(svc, monkeypatch):
     assert client.get("/api/board/tier", params={"tiers": "bogus"}).status_code == 400
     assert client.post("/api/catalogue/reel", params={"tiers": "rejected"}).status_code == 400
     src = client.get("/api/board/sources").json()
-    assert [t["key"] for t in src["tiers"]][0] == "legendaire"
+    assert [t["key"] for t in src["tiers"]][:2] == ["merveilleuse", "legendaire"]
 
 
 # --- sorting: performer, both directions, inside suggestion lists ---------------------

@@ -122,11 +122,11 @@ class ModelingConfig:
     # its nearest mode and spans your distinct interests. (Env: PEAKS_TASTE_MODES)
     taste_modes: int = 24
     # Learn from what you already told Stash: ⭐ markers, the best moments of
-    # scenes you graded Merveilleuse+, and random moments of rejects.
+    # scenes you graded Exceptionnelle+, and random moments of rejects.
     # (Env: PEAKS_TASTE_WEAK_LABELS=0 to disable)
     taste_weak_labels: bool = True
     # Drop "background" negatives that look like your positives (PU learning),
-    # and never sample background from scenes graded Merveilleuse+.
+    # and never sample background from scenes graded Exceptionnelle+.
     # (Env: PEAKS_TASTE_PU_FILTER=0 to disable)
     taste_pu_filter: bool = True
     # ±frames of temporal context the taste model sees: 0 = single frame, N, or

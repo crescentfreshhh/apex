@@ -399,11 +399,11 @@ def test_tier_board_is_ranked_by_the_trained_model(svc):
 def test_each_tier_channel_plays_only_its_own_tier(svc):
     st = svc.client()
     st.s["12"].update(rating100=100, o_counter=17)            # Exceptionnelle
-    st.s["15"].update(rating100=100, o_counter=16)            # Merveilleuse
+    st.s["15"].update(rating100=100, o_counter=19)            # Merveilleuse
     svc.invalidate_meta()
     svc._cat_cache = None
     keys = [t["key"] for t in svc.board_sources()["tiers"]]
-    assert keys == ["legendaire", "exceptionnelle", "merveilleuse", "unreviewed", "unsaved"]
+    assert keys == ["merveilleuse", "legendaire", "exceptionnelle", "unreviewed", "unsaved"]
     exc = svc.tier_board("exceptionnelle", per_scene=2)
     assert exc["scenes"] == 1 and {h.scene_id for h in exc["hits"]} == {"12"}
     mer = svc.tier_board("merveilleuse", per_scene=2)

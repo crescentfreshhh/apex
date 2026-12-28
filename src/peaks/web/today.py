@@ -23,6 +23,8 @@ import json
 import time
 from pathlib import Path
 
+from ..tiers import is_top
+
 JOBS = ("saved", "reject", "new", "drain", "promote", "second", "anomaly", "trim")
 JOB_LABEL = {
     "saved": "Saved → Légendaire", "reject": "Suggested to let go", "new": "Grade new scenes",
@@ -68,7 +70,7 @@ class TodayMixin:
         elif job == "reject":
             cand = []
             for r in rows:
-                if r["tier"] in ("legendaire", "rejected"):
+                if is_top(r["tier"]) or r["tier"] == "rejected":
                     continue
                 s = sig.get(r["scene_id"]) or {}
                 rec = self._recommend(r, preds.get(r["scene_id"]), s, names)
@@ -296,7 +298,7 @@ class TodayMixin:
             if a == "grade":
                 out["decisions"] += 1
                 after = (e.get("after") or {}).get("tier")
-                if after == "legendaire":
+                if is_top(after):
                     out["promoted"] += 1
                 if after == "rejected" or e.get("grade") == "reject":
                     out["let_go"] += 1

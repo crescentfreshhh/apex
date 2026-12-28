@@ -21,7 +21,7 @@ TAGS = {"7": "blonde", "11": "legendaire", "12": "exceptionnelle", "13": "mervei
 def stash():
     return FakeStash({
         "1": {"rating100": None, "o_counter": 0, "tag_ids": ["7"]},
-        "2": {"rating100": 100, "o_counter": 16, "tag_ids": ["7", "13"], "organized": True},
+        "2": {"rating100": 100, "o_counter": 19, "tag_ids": ["7", "13"], "organized": True},
         "3": {"rating100": 100, "o_counter": 17, "tag_ids": ["11", "12"]},          # two tier tags
         "4": {"rating100": 100, "o_counter": 18, "tag_ids": []},                   # graded in Stash, untagged
         "5": {"rating100": 60, "o_counter": 0, "tag_ids": ["13"], "organized": True},
@@ -70,6 +70,7 @@ def test_tag_state_rules():
 
 
 def test_grade_is_o_first_then_one_update_with_full_tag_list(svc, stash):
+    stash.s["2"]["o_counter"] = 16
     svc.grade_scene("2", "legendaire")          # 16 → 18, had merveilleuse + blonde
     assert stash.calls == [
         ("add_o", "2", 2),                                        # both O's in one call
@@ -102,7 +103,7 @@ def test_an_unreachable_stash_is_not_retried_the_long_way(svc, stash, monkeypatc
     import pytest as _pt
 
     with _pt.raises(RuntimeError, match="Could not reach"):
-        svc.set_o_count("2", 18)
+        svc.set_o_count("4", 20)
     assert svc.__dict__.get("_o_batch_ok", True)
 
 
@@ -125,13 +126,26 @@ def test_reject_touches_rating_only(svc, stash):
     assert stash.s["2"]["tag_ids"] == ["7", "13"] and stash.s["2"]["organized"] is True
 
 
+def test_the_top_grade_is_one_update_up_and_down(svc, stash):
+    """Légendaire → Merveilleuse and back: O 19 and its tag alone, one scene update each way."""
+    svc.grade_scene("1", "legendaire")
+    stash.calls.clear()
+    up = svc.grade_scene("1", "merveilleuse")
+    assert up["scene"]["tier"] == "merveilleuse" and up["scene"]["tag_state"]["conflict"] is None
+    assert stash.calls == [("add_o", "1"), ("update", "1", {"rating100": 100, "tag_ids": ["7", "13"], "organized": True})]
+    stash.calls.clear()
+    svc.grade_scene("1", "legendaire")
+    assert [c[0] for c in stash.calls if c[0] != "o_dates"] == ["del_o", "update"]
+    assert stash.s["1"]["o_counter"] == 18 and stash.s["1"]["tag_ids"] == ["7", "11"]
+
+
 def test_undo_restores_tags_and_organized_in_one_update(svc, stash):
-    out = svc.grade_scene("2", "exceptionnelle")
+    out = svc.grade_scene("2", "legendaire")
     stash.calls.clear()
     p = out["previous"]
     svc.restore_scene_grade("2", p["rating100"], p["o_counter"], tag_ids=p["tag_ids"],
                             organized=p["organized"])
-    assert stash.calls == [("del_o", "2"),
+    assert stash.calls == [("add_o", "2"),
                            ("update", "2", {"rating100": 100, "tag_ids": ["7", "13"],
                                             "organized": True})]
 
@@ -168,7 +182,7 @@ def test_bulk_grade_and_bulk_undo(svc, stash, monkeypatch):
                                   json={"scene_ids": ["1", "5", "1"], "grade": "merveilleuse"}).json())
     r = j["result"]
     assert r["graded"] == 2 and [p["scene_id"] for p in r["previous"]] == ["1", "5"]
-    assert stash.s["1"]["tag_ids"] == ["7", "13"] and stash.s["5"]["o_counter"] == 16
+    assert stash.s["1"]["tag_ids"] == ["7", "13"] and stash.s["5"]["o_counter"] == 19
     u = _wait(client, client.post("/api/catalogue/restore-bulk", json={"items": r["previous"]}).json())
     assert u["result"]["restored"] == 2
     assert stash.s["1"] == {**stash.s["1"], "rating100": None, "o_counter": 0, "tag_ids": ["7"], "organized": False}

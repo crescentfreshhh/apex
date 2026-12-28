@@ -189,7 +189,7 @@ class PictureMixin:
         fresh |= {r["scene_id"] for r in owed}
         if not self._pic_state().get("backfill"):
             return owed, []
-        order = {"unreviewed": 0, "legendaire": 1, "exceptionnelle": 2, "merveilleuse": 3, "anomaly": 4}
+        order = {"unreviewed": 0, "merveilleuse": 1, "legendaire": 2, "exceptionnelle": 3, "anomaly": 4}
         rest = sorted((r for r in rows if r["scene_id"] not in fresh and self._pic_needs(r)),
                       key=lambda r: order.get(r["tier"], 9))
         return owed, rest

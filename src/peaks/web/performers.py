@@ -53,7 +53,7 @@ def portrait_box(W: int, H: int, box) -> tuple[int, int, int, int]:
     return int(round(left)), int(round(top)), int(round(left + cw)), int(round(top + ch))
 
 
-TIER_RANK = {"legendaire": 6, "exceptionnelle": 5, "merveilleuse": 4, "anomaly": 3, "unreviewed": 2, "rejected": 0}
+TIER_RANK = {"merveilleuse": 7, "legendaire": 6, "exceptionnelle": 5, "anomaly": 3, "unreviewed": 2, "rejected": 0}
 
 
 class PerformersMixin:

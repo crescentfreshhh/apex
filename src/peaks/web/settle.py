@@ -7,7 +7,7 @@ What's left are the questions:
   - disagree: every grade Peaks' honest verdict (from a model that never saw
     that grade) disagrees with — confident or just leaning, surest first —
     until you rule on it ("Keep mine") or grade it again;
-  - drain: a scene in a tier being retired (Merveilleuse): which live tier?
+  - drain: a scene in a tier being retired (none now): which live tier?
     Asked most-to-learn first: uncertain and representative, spread out so a
     session isn't twenty look-alikes.
 
@@ -193,6 +193,8 @@ class SettleMixin:
             graded = train_class(r["tier"])
             if r.get("no_learn"):
                 continue                             # a reject for your own reasons: never questioned
+            if r["tier"] == "merveilleuse":
+                continue                             # the top grade is yours alone: Peaks never argues it down
             if graded:                               # every grade the honest verdict disagrees with
                 ru = rules.get(sid)
                 if p["tier"] != graded and not (ru and ru.get("grade") == r["tier"]):

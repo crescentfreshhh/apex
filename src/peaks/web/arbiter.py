@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..tier_model import train_class
+
 WORD_GATE = 0.3          # |effect size| a term needs between two tiers to be shown
 WORD_MIN_N = 5           # graded scenes per tier before words are tried at all
 CLUSTER_MIN_N = 5        # scenes sharing a trait before its disagreement rate counts
@@ -44,7 +46,7 @@ class ArbiterMixin:
         return m, False
 
     def tier_explain(self, scene_id: str) -> dict:
-        from ..tier_model import live_ordinal, picture_features, train_class, who_of
+        from ..tier_model import live_ordinal, picture_features, who_of
 
         sid = str(scene_id)
         st = self._tier_model_state()
@@ -91,7 +93,7 @@ class ArbiterMixin:
             agree = "agree" if a == mine else ("higher" if live.get(a, 0) > live.get(mine, 0) else "lower")
         return {
             "scene_id": sid, "ok": True, "honest": honest,
-            "yours": mine, "verdict": a, "against": b, "agree": agree,
+            "yours": mine, "yours_name": names.get(row["tier"], row["tier"]), "verdict": a, "against": b, "agree": agree,
             "conf": pred["conf"], "probs": probs,
             "names": {c: names.get(_tier(c), c) for c in m.classes_},
             **ex,
@@ -118,7 +120,7 @@ class ArbiterMixin:
 
     def _arb_facts(self, row, a, b, rows, pics, names) -> dict:
         def tier_rows(c):
-            return [r for r in rows if r["tier"] == _tier(c)]
+            return [r for r in rows if train_class(r["tier"]) == c]
         A, B = tier_rows(a), tier_rows(b)
         na, nb = names.get(_tier(a), a), names.get(_tier(b), b)
         out: dict[str, list[str]] = {"file": [], "who": [], "picture": []}
@@ -166,7 +168,7 @@ class ArbiterMixin:
         for c in tiers:
             cand = []
             for r in rows:
-                if r["tier"] != _tier(c) or r["scene_id"] == sid:
+                if train_class(r["tier"]) != c or r["scene_id"] == sid:
                     continue
                 v = means.get(r["scene_id"])
                 if v is not None:
@@ -224,8 +226,8 @@ class ArbiterMixin:
         """[(term, effect size d, col)] terms that separate tier a from tier b, |d| ≥ gate
         (`table`: your concepts)."""
         labels, pos, Z = t = table
-        ia = [pos[r["scene_id"]] for r in rows if r["tier"] == _tier(a) and r["scene_id"] in pos]
-        ib = [pos[r["scene_id"]] for r in rows if r["tier"] == _tier(b) and r["scene_id"] in pos]
+        ia = [pos[r["scene_id"]] for r in rows if train_class(r["tier"]) == a and r["scene_id"] in pos]
+        ib = [pos[r["scene_id"]] for r in rows if train_class(r["tier"]) == b and r["scene_id"] in pos]
         if len(ia) < WORD_MIN_N or len(ib) < WORD_MIN_N:
             return [], t
         A, B = Z[ia], Z[ib]
@@ -253,7 +255,7 @@ class ArbiterMixin:
     # --- the library-wide picture --------------------------------------------------------
 
     def arbiter_summary(self) -> dict:
-        from ..tier_model import live_ordinal, train_class
+        from ..tier_model import live_ordinal
 
         st = self._tier_model_state()
         m = st["model"]
@@ -338,7 +340,7 @@ class ArbiterMixin:
         a, b = "legendaire", "exceptionnelle"
         out: dict = {}
         if a in m.classes_ and b in m.classes_:
-            keep = [r for r in rows if r["tier"] in (a, b)]
+            keep = [r for r in rows if train_class(r["tier"]) in (a, b)]
             feats = self._scene_features(keep)
             pics = self._picture_entries()
             tot: dict[str, float] = {}
@@ -348,7 +350,7 @@ class ArbiterMixin:
                 if f is None:
                     continue
                 sen = self._sense_rows([r["scene_id"]]) if getattr(m, "use_senses", ()) else {}
-                ex = m.explain(a, b, f[0], f[1], who=who_of(r), own=r["tier"],
+                ex = m.explain(a, b, f[0], f[1], who=who_of(r), own=train_class(r["tier"]),
                                pic=picture_features(pics.get(r["scene_id"])),
                                senses={k: v[0] for k, v in sen.items()})
                 ex = self._cxg_explain(str(r["scene_id"]), a, b, ex, honest=False)
@@ -377,8 +379,6 @@ class ArbiterMixin:
 
     def arbiter_cell(self, pool: list[dict], preds: dict, cell: str) -> list[dict]:
         """Scenes you graded `g` that Peaks honestly calls `v` ("g>v")."""
-        from ..tier_model import train_class
-
         g, _, v = (cell or "").partition(">")
         out = [r for r in pool if train_class(r["tier"]) == g and (preds.get(r["scene_id"]) or {}).get("honest")
                and preds[r["scene_id"]]["tier"] == v]

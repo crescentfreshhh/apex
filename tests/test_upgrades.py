@@ -94,7 +94,7 @@ def stash():
     return FakeStash({
         "1": {**base, "o_counter": 18, "title": "Sunset Dreams", "studio": "Vixen", "width": 1920, "height": 1080},
         "2": {**base, "o_counter": 17, "title": "Night Swim", "studio": "Tushy", "width": 3840, "height": 2160},
-        "3": {**base, "o_counter": 16, "title": "Garden", "studio": "Blacked", "width": 1280, "height": 720},
+        "3": {**base, "o_counter": 19, "title": "Garden", "studio": "Blacked", "width": 1280, "height": 720},
         "4": {**base, "rating100": None, "title": "Unrated", "studio": "Vixen", "width": 1280, "height": 720},
         "5": {**base, "o_counter": 18, "title": "VR One", "studio": "Vixen", "width": 5760, "height": 2880,
               "tags": ["VR"]},
@@ -124,7 +124,7 @@ def test_wanted_keepers_below_4k_poor_or_upscaled(svc):
     assert set(w) == {"1", "2", "3"}                       # 4 isn't a keeper, 5 is VR
     assert w["1"] == ["1080p"] and w["3"] == ["720p"]
     assert w["2"] == ["picture Poor 30", "upscale — real detail of ~1080p"]
-    assert [x["row"]["scene_id"] for x in svc.upgrade_wanted()][0] == "1"     # Légendaire first
+    assert [x["row"]["scene_id"] for x in svc.upgrade_wanted()][:2] == ["3", "1"]     # Merveilleuse, then Légendaire
     svc.save_upgrade_settings({"excluded_studios": ["vixen"]})              # your excluded studios
     assert "1" not in {x["row"]["scene_id"] for x in svc.upgrade_wanted()}
 

@@ -85,7 +85,7 @@ def test_the_sample_is_stratified_and_keeps_your_saved_scenes(tmp_path, monkeypa
         per[train_class(r["tier"])] = per.get(train_class(r["tier"]), 0) + 1
     graded_extra = {c: n - sum(1 for s in saved if s in ids and train_class(next(
         x["tier"] for x in rows if x["scene_id"] == s)) == c) for c, n in per.items() if c}
-    assert all(n <= 5 for n in graded_extra.values()) and len([c for c in per if c]) >= 3
+    assert all(n <= 5 for n in graded_extra.values()) and {c for c in per if c} == {"exceptionnelle", "legendaire"}
     assert [r["scene_id"] for r in svc.lab_sample()] == [r["scene_id"] for r in rows]      # stable
 
 
@@ -203,7 +203,7 @@ def test_many_saved_scenes_in_one_tier_never_crowd_out_the_others(tmp_path, monk
         per[c] = per.get(c, 0) + 1
     share = min(10, len(top) // 3)
     assert len(sample) <= len(top)
-    assert len([c for c, n in per.items() if c]) == 3 and all(n >= share for c, n in per.items() if c), per
+    assert len([c for c, n in per.items() if c]) == 2 and all(n >= share for c, n in per.items() if c), per
     # the old order: saves first, then the cut — nothing but the saves' tier was left
 
 

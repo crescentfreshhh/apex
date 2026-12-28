@@ -218,7 +218,7 @@ def svc(tmp_path, lib, monkeypatch):
     stash = FakeStash({
         "1": {"path": lib["native"], "rating100": 100, "o_counter": 18, "width": 1280, "height": 720},
         "2": {"path": lib["up"], "rating100": None, "width": 1280, "height": 720},
-        "3": {"path": lib["noisy"], "rating100": 100, "o_counter": 16, "width": 1280, "height": 720},
+        "3": {"path": lib["noisy"], "rating100": 100, "o_counter": 19, "width": 1280, "height": 720},
         "4": {"path": str(tmp_path / "missing.mp4"), "rating100": None},
         "5": {"path": lib["native"] + ".rej", "rating100": 20},
     })

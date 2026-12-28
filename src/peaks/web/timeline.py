@@ -50,7 +50,7 @@ class TimelineMixin:
                 why.append(src.split(":", 1)[-1].strip())
             pk = e.get("peaks")
             if pk and pk.get("tier"):
-                agree = pk["tier"] == (af.get("tier") or "").replace("rejected", "reject")
+                agree = pk["tier"] == {"rejected": "reject", "merveilleuse": "legendaire"}.get(af.get("tier"), af.get("tier") or "")
                 why.append(f"Peaks thought {tier(pk['tier'])} ({round(100 * float(pk.get('conf') or 0))}% sure)"
                            + (" — you agreed" if agree else " — you overruled it"))
             return {"at": at, "who": "peaks" if auto else "you", "kind": "grade", "text": text, "why": "; ".join(why)}
@@ -158,6 +158,8 @@ class TimelineMixin:
                 ru = (self.rulings() or {}).get(sid)
                 if p["tier"] == graded:
                     out["settle"] = "agrees with your grade"
+                elif row["tier"] == "merveilleuse":
+                    out["settle"] = "your top grade: Peaks never questions it"
                 elif ru and ru.get("grade") == row["tier"]:
                     out["settle"] = "disagrees, but you ruled: your grade stands"
                 else:

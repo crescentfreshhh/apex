@@ -26,7 +26,7 @@ import time
 
 import numpy as np
 
-POOL_TIERS = ("legendaire", "exceptionnelle")
+POOL_TIERS = ("merveilleuse", "legendaire", "exceptionnelle")
 RANK_TOP = 40              # a "similar" pivot keeps its closest scenes, not the whole pool reordered
 FULL_FIRST = 200           # the whole list comes as ids; only these first come with their details —
 STRIP_FIRST = 60           # the page fetches the rest in batches as you get near them (no cap on the pool)

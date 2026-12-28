@@ -718,7 +718,7 @@ function tierKey(rating100, o) {
   const r = +rating100 || 0;
   if (r <= 0 || (r > 20 && r < 100)) return "unreviewed";
   if (r <= 20) return "rejected";
-  const t = ({ 16: "merveilleuse", 17: "exceptionnelle", 18: "legendaire" })[+o || 0] || "anomaly";
+  const t = ({ 17: "exceptionnelle", 18: "legendaire", 19: "merveilleuse" })[+o || 0] || "anomaly";
   return MB_RETIRED.has(t) ? "anomaly" : t;
 }
 function tierBadge(t) {
@@ -726,7 +726,7 @@ function tierBadge(t) {
 }
 
 // --- grade from the board: your tiers, same keys as the Review queue ------------
-const MB_GRADES = ["reject", "merveilleuse", "exceptionnelle", "legendaire"];   // keys 1–n
+const MB_GRADES = ["reject", "exceptionnelle", "legendaire", "merveilleuse"];   // keys 1–n
 // a retired tier (Peaks → tiers) leaves the grade row; its O-count reads as an anomaly
 let MB_RETIRED = new Set();
 fetch("/api/tiers/state").then((r) => (r.ok ? r.json() : null)).then((st) => {

@@ -15,7 +15,7 @@ Each graded scene becomes one example with two kinds of features:
   library average so one or two grades count for little (`WhoEncoder`).
 
 A multinomial logistic regression over the grades
-(reject < merveilleuse < exceptionnelle < legendaire) produces, for
+(reject < exceptionnelle < legendaire) produces, for
 any scene, a probability per tier, an expected tier (ordinal mean) and a keeper
 probability (1 − P(reject)). Everything here is suggestion only — nothing is
 graded without a click.
@@ -33,11 +33,14 @@ import numpy as np
 
 from .tiers import RES_CLASSES, learned_tiers
 
+# (the "merveilleuse" step is empty: it was the lowest keeper once. It stays so that every
+# score worked out on this scale keeps its meaning)
 CLASSES: tuple[str, ...] = ("reject", "merveilleuse", "exceptionnelle", "legendaire")
 ORDINAL: dict[str, int] = {c: i for i, c in enumerate(CLASSES)}
-# catalogue tier → training class (anomaly / unreviewed are not training data)
+# catalogue tier → training class (anomaly / unreviewed are not training data).
+# Merveilleuse, the top grade, is learned from as Légendaire: too few to learn on their own
 TIER_CLASS: dict[str, str] = {
-    "rejected": "reject", "merveilleuse": "merveilleuse",
+    "rejected": "reject", "merveilleuse": "legendaire",
     "exceptionnelle": "exceptionnelle", "legendaire": "legendaire",
 }
 MIN_PER_CLASS = 10

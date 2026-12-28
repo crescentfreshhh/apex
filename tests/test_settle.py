@@ -1,5 +1,5 @@
 """Settling the library — graded scenes only: the 9-in-10 threshold, what's left
-to ask (disagreements and scenes in a retiring tier), the order, rulings, history."""
+to ask (the disagreements), the order, rulings, history."""
 
 import os
 import sys
@@ -14,14 +14,14 @@ from test_catalogue import _triage_svc  # noqa: E402
 pytest.importorskip("sklearn")
 
 
-def _library(tmp_path, monkeypatch, n_cluster=8, n_wrong=1, mix=0.8, br=33e6, drain=True):
-    """The triage library (Merveilleuse draining unless `drain=False`), plus unreviewed
+def _library(tmp_path, monkeypatch, n_cluster=8, n_wrong=1, mix=0.8, br=33e6):
+    """The triage library plus unreviewed
     scenes Peaks can't call — `n_cluster` look-alikes between Exceptionnelle and
     Légendaire and one lone odd one — and `n_wrong` Exceptionnelle-looking scenes
     graded Légendaire."""
     from peaks.cache import EmbeddingCache
 
-    svc, stash = _triage_svc(tmp_path, monkeypatch, settings={"draining_tiers": ["merveilleuse"]} if drain else None)
+    svc, stash = _triage_svc(tmp_path, monkeypatch)
     cache = EmbeddingCache(svc.cfg.embedding.cache_dir)
     keys = {cache.peek_meta(k, "dinov2")["scene_id"]: k for k in cache.keys("dinov2")}
     look = lambda sid: cache.load(keys[sid], "dinov2")[1].mean(axis=0)  # noqa: E731
@@ -65,35 +65,35 @@ def test_spread_order_spreads_the_picks():
 
 
 def test_only_graded_scenes_are_questions(tmp_path, monkeypatch):
-    """Every honest disagreement and every scene left in a retiring tier — and no
-    unreviewed scene, however unsure Peaks is about it."""
+    """Every honest disagreement — but no unreviewed scene, however unsure Peaks is about
+    it, and never a Merveilleuse: that grade is yours alone."""
     from peaks.tier_model import train_class
 
     svc, stash, (wrong,), new = _library(tmp_path, monkeypatch)
     rows = svc._catalogue_all()
     preds = svc._tier_predictions(rows)
     merv = [r["scene_id"] for r in rows if r["tier"] == "merveilleuse"]
-    expect = {r["scene_id"] for r in rows if train_class(r["tier"]) and r["scene_id"] in preds
+    preds[merv[0]] = {**preds[merv[0]], "tier": "exceptionnelle"}               # Peaks thinks less of one: not asked
+    asked = [r for r in rows if train_class(r["tier"]) and r["tier"] != "merveilleuse"]
+    expect = {r["scene_id"] for r in asked if r["scene_id"] in preds
               and preds[r["scene_id"]]["tier"] != train_class(r["tier"])}
     st = svc.settle_state()
     assert st["ok"] and wrong in expect and st["disagree"] == len(expect)
-    assert st["drain"] == len(merv) > 0 and st["unsettled"] == st["disagree"] + st["drain"]
-    assert st["agree"] + st["disagree"] == sum(1 for r in rows if train_class(r["tier"]) and r["scene_id"] in preds)
+    assert merv and st["drain"] == 0 and st["unsettled"] == st["disagree"]
+    assert st["agree"] + st["disagree"] == sum(1 for r in asked if r["scene_id"] in preds)
     q = svc.settle_queue(rows, preds)
     ids = [r["scene_id"] for r in q]
-    assert set(ids) == expect | set(merv)
+    assert set(ids) == expect
     assert set(new).isdisjoint(ids) and {"u1", "u2", "u3"}.isdisjoint(ids)     # unreviewed: never
     assert ids.index(wrong) <= 1                                               # interleaved, not last
     info = svc.settle_info(wrong)
     assert info["kind"] == "disagree" and info["peaks"] == "exceptionnelle" and "You said" in info["why"]
-    d = svc.settle_info(merv[0])
-    assert d["kind"] == "drain" and "retiring" in d["why"] and d["peaks"] in ("exceptionnelle", "legendaire")
 
 
 def test_every_disagreement_counts_sure_or_leaning(tmp_path, monkeypatch):
     import peaks.web.settle as settle
 
-    svc, stash, (wrong,), _ = _library(tmp_path, monkeypatch, drain=False)
+    svc, stash, (wrong,), _ = _library(tmp_path, monkeypatch)
     rows = svc._catalogue_all()
     monkeypatch.setattr(settle, "calibrate", lambda oof: {"t": 0.999, "measured": True, "accuracy": 0.9, "above": 20, "n": 36})
     st = svc.settle_state()
@@ -141,7 +141,7 @@ def test_history_projection_and_the_api(tmp_path, monkeypatch):
     d = c.get("/api/settle").json()
     assert d["ok"] and d["unsettled"] >= 1 and d["threshold"]["t"] > 0
     cat = c.get("/api/catalogue", params={"view": "settle", "limit": 50}).json()
-    assert cat["views"]["settle"] == d["unsettled"] and {x["settle"]["kind"] for x in cat["items"]} == {"disagree", "drain"}
+    assert cat["views"]["settle"] == d["unsettled"] and {x["settle"]["kind"] for x in cat["items"]} == {"disagree"}
     assert c.post(f"/api/settle/rule/{wrong}").json()["ruled"]
     assert c.get("/api/settle").json()["disagree"] == d["disagree"] - 1
     assert c.delete(f"/api/settle/rule/{wrong}").json()["ruled"] is False
@@ -172,7 +172,7 @@ def test_answering_by_grading_is_a_ruling_and_undo_takes_it_back(tmp_path, monke
 
     import peaks.web.app as app_mod
 
-    svc, stash, (wrong,), _ = _library(tmp_path, monkeypatch, drain=False)
+    svc, stash, (wrong,), _ = _library(tmp_path, monkeypatch)
     c = TestClient(app_mod.create_app(svc.cfg))
     before = c.get("/api/settle").json()["disagree"]
     grade = lambda g, settle: c.post("/api/catalogue/grade", json={"scene_id": wrong, "grade": g, "settle": settle}).json()  # noqa: E731
@@ -184,7 +184,7 @@ def test_answering_by_grading_is_a_ruling_and_undo_takes_it_back(tmp_path, monke
     assert c.get("/api/settle").json()["disagree"] == before - 1
     c.delete(f"/api/settle/rule/{wrong}")                        # what undo does
     assert c.get("/api/settle").json()["disagree"] == before
-    r = grade("merveilleuse", True)                              # a third grade, neither yours nor Peaks'
+    r = grade("merveilleuse", True)                              # the top grade: never a question
     assert r["settled"] and c.get("/api/settle").json()["disagree"] == before - 1
     assert svc.rulings()[wrong]["grade"] == "merveilleuse"
     r = c.post("/api/catalogue/grade", json={"scene_id": wrong, "grade": "reject", "no_learn": True,
@@ -197,7 +197,7 @@ def test_keep_mine_and_keep_as_is_answer_both_places_and_undo_keeps_an_earlier_r
 
     import peaks.web.app as app_mod
 
-    svc, stash, (wrong,), _ = _library(tmp_path, monkeypatch, drain=False)
+    svc, stash, (wrong,), _ = _library(tmp_path, monkeypatch)
     svc.settle_rule(wrong)                                       # Keep mine…
     assert svc._vd()[wrong]["tier"] == svc.rulings()[wrong]["grade"]       # …also answers the suggestion lists
     svc.settle_unrule(wrong)

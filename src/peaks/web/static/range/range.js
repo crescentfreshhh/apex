@@ -106,9 +106,9 @@ function rgPlace(r, size) {
   const { W, u, base } = RG, x = Math.max(4, Math.min(W - 4, r.x * W)), top = RG.ridge[Math.round(x)], f = rgHash(r.sid, 2), k = rgHash(r.sid, 3);
   const deep = base - top, t = RG_TIER[r.tier] || "unreviewed";
   let y, rad, glow = 0, a = 0.5 + 0.5 * k;
-  if (t === "legendaire") { y = top + 5 * u + f * Math.min(deep * 0.17, 60 * u); rad = 1.9; glow = 5; a = 1; }
+  if (t === "merveilleuse") { y = top + 3 * u + f * Math.min(deep * 0.06, 20 * u); rad = 2.3; glow = 8; a = 1; }
+  else if (t === "legendaire") { y = top + 5 * u + f * Math.min(deep * 0.17, 60 * u); rad = 1.9; glow = 5; a = 1; }
   else if (t === "exceptionnelle") { y = top + deep * (0.13 + 0.84 * f); rad = k > 0.93 ? 1.9 : 1.35; glow = k > 0.93 ? 5 : 0; }
-  else if (t === "merveilleuse") { y = top + deep * (0.5 + 0.47 * f); rad = 1.35; }
   else if (t === "anomaly") { y = top + deep * (0.78 + 0.18 * f); rad = 1.6; glow = 3; }
   else if (t === "rejected") { y = base + (9 + 15 * f) * u; rad = 1.5; glow = 3; a = 0.5 + 0.4 * k; }
   else { y = base - 5 * u + 11 * f * u; rad = 1.35; a = 0.75; }

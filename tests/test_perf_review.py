@@ -21,7 +21,7 @@ def _p(*pairs):
 
 @pytest.fixture
 def stash():
-    leg, exc, mer, ups, rej = (100, 18), (100, 17), (100, 16), (100, 0), (20, 0)
+    leg, exc, mer, ups, rej = (100, 18), (100, 17), (100, 19), (100, 0), (20, 0)
 
     def sc(t, who, date, size=2e9, w=3840):
         r, o = t if t else (None, 0)
@@ -95,7 +95,7 @@ def test_brief_has_the_lead_in(svc):
     assert shape["legendaire"]["lib_pct"] == pytest.approx(100 * 2 / 8, abs=0.1)   # 2 of 8 non-rejected
     assert b["open"]["unreviewed"] == 1
     assert b["footprint"]["gb"] == 7.0 and b["footprint"]["low_gb"] == 1.0 and b["footprint"]["hi_res"] == 3
-    assert b["taste"]["best"]["scene_id"] == "1" and b["last_review"] is None
+    assert b["taste"]["best"]["scene_id"] == "3" and b["last_review"] is None
     svc.perf_review_done("p1", {"seen": 4, "regraded": 1, "rejected": 1, "freed_bytes": 2e9}, now=NOW - 3 * DAY)
     lr = svc.perf_review_brief("p1", now=NOW)["last_review"]
     assert lr["days"] == 3 and lr["regraded"] == 1 and lr["times"] == 1
@@ -106,7 +106,7 @@ def test_brief_has_the_lead_in(svc):
 def test_catalogue_by_performer_id_best_first(svc):
     r = svc.catalogue(performer_id="p1", tier="legendaire,exceptionnelle,merveilleuse,anomaly,unreviewed",
                       sort="tier", limit=50)
-    assert [x["scene_id"] for x in r["items"]] == ["1", "2", "3", "4"]          # best first, no reject
+    assert [x["scene_id"] for x in r["items"]] == ["3", "1", "2", "4"]          # best first, no reject
     assert [x["scene_id"] for x in svc.catalogue(performer_id="p3", limit=50)["items"]] == ["7"]   # the other Anna
     r = svc.catalogue(performer_id="p2", sort="tier", limit=50)
     assert [x["scene_id"] for x in r["items"]][:1] == ["8"]
@@ -127,7 +127,7 @@ def test_routes(svc, monkeypatch):
     assert api.get("/api/perf-review/zzz").status_code == 404
     assert api.post("/api/perf-review/p1/done", json={"seen": 4, "kept": 3}).json()["times"] == 1
     ids = [x["scene_id"] for x in api.get("/api/catalogue", params={"performer_id": "p1", "sort": "tier"}).json()["items"]]
-    assert ids[0] == "1"
+    assert ids[0] == "3"
 
 
 def test_a_click_doesnt_walk_every_performer(svc, monkeypatch):

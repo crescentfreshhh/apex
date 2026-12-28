@@ -139,7 +139,7 @@ class VerdictMixin:
 
     def _answered(self, question: str, row: dict, pred: dict | None, sig: dict | None) -> bool:
         """Has `question` been answered for this scene, with nothing new since?"""
-        from ..tier_model import ORDINAL
+        from ..tier_model import ORDINAL, train_class
 
         v = self._vd().get(str(row["scene_id"]))
         if not v:
@@ -158,7 +158,8 @@ class VerdictMixin:
         ev = v["ev"]
 
         def rank(t):
-            return ORDINAL.get(t, ORDINAL.get(row["tier"], 0)) if t else ORDINAL.get(row["tier"], 0)
+            mine = ORDINAL.get(train_class(row["tier"]), 0)
+            return ORDINAL.get(t, mine) if t else mine
 
         if question == "saved":
             return int(sig.get("saves") or 0) <= ev["saves"]

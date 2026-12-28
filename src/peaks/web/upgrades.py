@@ -1,6 +1,6 @@
 """Upgrades: keepers that deserve a better copy, found through Prowlarr.
 
-Wanted = Merveilleuse / Exceptionnelle / Légendaire scenes whose picture is
+Wanted = Exceptionnelle / Légendaire / Merveilleuse scenes whose picture is
 Poor or Watchable, that are upscales, or that are below 4K — minus VR and the
 studios you excluded (some studios' "4K" is barely bigger than their 1080p
 and looks worse). A daily pass searches a few of them (spaced out, so your
@@ -28,8 +28,8 @@ from pathlib import Path
 
 from .. import prowlarr as pw
 
-KEEPERS = ("merveilleuse", "exceptionnelle", "legendaire")
-TIER_FIRST = {"legendaire": 0, "exceptionnelle": 1, "merveilleuse": 2}
+KEEPERS = ("exceptionnelle", "legendaire", "merveilleuse")
+TIER_FIRST = {"merveilleuse": 0, "legendaire": 1, "exceptionnelle": 2}
 DEFAULTS = {"url": "", "api_key": "", "min_seeders": 5, "excluded_studios": [], "auto": False,
             "per_day": 40, "research_days": 14, "categories": [], "qbt_category": ""}
 STALL_DAYS = 14

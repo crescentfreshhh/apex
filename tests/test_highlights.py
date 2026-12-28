@@ -12,7 +12,7 @@ pytest.importorskip("fastapi")
 
 from fakestash import FakeStash  # noqa: E402
 
-LEG, EXC, MER = (100, 18), (100, 17), (100, 16)
+LEG, EXC, OLD = (100, 18), (100, 17), (100, 16)
 
 
 def _sc(grade, who, studio="Vixen", tags=(), path=None):
@@ -29,7 +29,7 @@ def stash():
         "1": _sc(LEG, [jane], tags=["Blowjob", "Outdoor"]),
         "2": _sc(EXC, [jane, ava], studio="Tushy", tags=["Outdoor"]),
         "3": _sc(EXC, [ava], tags=["Blowjob"]),
-        "4": _sc(MER, [jane]),                                   # retired tier: never in
+        "4": _sc(OLD, [jane]),                                   # an unusual O-count: never in
         "5": _sc(None, [jane]),                                  # unreviewed: never in
         "6": _sc(LEG, [jane], tags=["Virtual Reality"]),          # VR: never in
         "7": _sc(LEG, [mia], studio="Blacked"),
@@ -58,7 +58,11 @@ def test_the_pool_is_top_graded_flat_scenes_only(svc):
     assert sorted(_ids(svc.highlights())) == ["1", "2", "3", "7"]
     assert sorted(_ids(svc.highlights(tiers="legendaire"))) == ["1", "7"]
     assert sorted(_ids(svc.highlights(tiers="exceptionnelle"))) == ["2", "3"]
-    assert sorted(_ids(svc.highlights(tiers="merveilleuse"))) == ["1", "2", "3", "7"]   # not a choice: both
+    assert _ids(svc.highlights(tiers="merveilleuse")) == []
+    assert sorted(_ids(svc.highlights(tiers="rejected"))) == ["1", "2", "3", "7"]       # not a choice: all of them
+    svc.grade_scene("1", "merveilleuse")
+    assert _ids(svc.highlights(tiers="merveilleuse")) == ["1"] and _ids(svc.highlights(tiers="legendaire")) == ["7"]
+    assert sorted(_ids(svc.highlights())) == ["1", "2", "3", "7"]
     it = svc.highlights()["items"][0]
     assert it["stream"] and "moments" in it and it["hl_start"] is None
 

@@ -29,7 +29,7 @@ class _Canned(StashClient):
 def stash():
     return FakeStash({
         "1": {"rating100": None, "o_counter": 0, "date": "2024-01-01"},
-        "2": {"rating100": 100, "o_counter": 16, "date": "2023-01-01", "tag_ids": ["7"]},
+        "2": {"rating100": 100, "o_counter": 19, "date": "2023-01-01", "tag_ids": ["7"]},
         "3": {"rating100": 100, "o_counter": 18, "date": "2022-01-01"},
         "4": {"rating100": 20, "o_counter": 0, "date": "2021-01-01"},
     }, tags={"7": "blonde"})
@@ -123,7 +123,7 @@ def test_grades_and_undo_are_logged(svc, monkeypatch):
 def test_backup_keys_by_fingerprint_and_prunes(tmp_path):
     rows = [{"scene_id": "1", "fingerprint": "a", "rating100": 100, "o_counter": 18},
             {"scene_id": "2", "fingerprint": "b", "rating100": None, "o_counter": 0},   # ungraded
-            {"scene_id": "3", "fingerprint": None, "rating100": 100, "o_counter": 16}]  # no file id
+            {"scene_id": "3", "fingerprint": None, "rating100": 100, "o_counter": 19}]  # no file id
     p = write_backup(tmp_path, rows, stamp="20250101")
     data = json.loads(p.read_text())
     assert list(data["scenes"]) == ["a"] and data["scenes"]["a"]["tier"] == "legendaire"
@@ -135,7 +135,7 @@ def test_backup_keys_by_fingerprint_and_prunes(tmp_path):
 
 def test_backup_diff_matches_moved_files_by_fingerprint():
     backup = {"scenes": {"a": {"rating100": 100, "o_counter": 18},
-                         "b": {"rating100": 100, "o_counter": 16},
+                         "b": {"rating100": 100, "o_counter": 19},
                          "gone": {"rating100": 20, "o_counter": 0}}}
     rows = [{"scene_id": "91", "fingerprint": "a", "rating100": 100, "o_counter": 18,
              "tier": "legendaire", "path": "/new/place.mp4"},             # moved, same grade
@@ -170,7 +170,7 @@ def test_daily_backup_on_first_listing_then_restore_via_api(svc, stash, monkeypa
             break
         time.sleep(0.05)
     assert j["status"] == "done" and j["result"]["restored"] == 2, j
-    assert stash.s["2"]["o_counter"] == 16 and stash.s["3"]["rating100"] == 100
+    assert stash.s["2"]["o_counter"] == 19 and stash.s["3"]["rating100"] == 100
     sources = {e.get("source") for e in svc.history() if e["action"] == "grade"}
     assert sources == {f"backup {name}"}
 

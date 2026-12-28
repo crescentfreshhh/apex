@@ -1992,7 +1992,7 @@ html.hide-nums #stats-body .pd-stat b .num { display: none; }
   .seg { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: none; } .seg > * { flex: none; }
 }
 
-/* three grades (Merveilleuse retired): Reject gets a row, the two keepers share the next */
+/* three grades: Reject gets a row, the two keepers share the next */
 .g3 #hl-sec-grade .rv-grades .g-reject:not(.g-nl) { grid-column: 1 / -1; }
 
 /* Discover: a wall of look-alike frames, and what they are */
