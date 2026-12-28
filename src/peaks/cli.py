@@ -283,7 +283,9 @@ def cmd_train(args) -> int:
         print("✗ Need at least one positive AND one negative label. Run `peaks label`.")
         return 1
 
-    cache = EmbeddingCache(cfg.embedding.cache_dir)
+    from .cache import CacheWithKept
+
+    cache = CacheWithKept(cfg.embedding.cache_dir, Path(cfg.modeling.dir) / "taste_kept")
     model_name = canonical_name(cfg.embedding.model)
     try:
         clf, stats = train_profile(

@@ -66,6 +66,7 @@ from .recipes import RecipesMixin
 from .findings import FindingsMixin
 from .topshelf import TopShelfMixin
 from .vault import VaultMixin
+from .vaultclear import VaultClearMixin
 from .cxcheckup import CheckupMixin
 from .cxkeep import ConceptKeepMixin
 from .cxrule import RuleMixin
@@ -94,7 +95,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
               PictureMixin, UpgradesMixin, SeedJobsMixin, OrphansMixin,
               ArbiterMixin, MomentCheckMixin, TrendMixin, ConceptsMixin, ConceptGroupsMixin, ZoomMixin, LabMixin, SettleMixin,
               HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, PoseTrialMixin, EyeTestMixin, SecondLookMixin, CloserMixin, ConceptGradeMixin, RuleMixin, ConceptKeepMixin, ConceptCountMixin, BodyCheckMixin, DiscoverMixin, PerfGrabMixin, TimelineMixin, CriteriaMixin,
-              PickMarkersMixin, HeadsetMixin, HighlightsMixin, RecipesMixin, FindingsMixin, TopShelfMixin, VaultMixin, CheckupMixin, ConceptViewsMixin):
+              PickMarkersMixin, HeadsetMixin, HighlightsMixin, RecipesMixin, FindingsMixin, TopShelfMixin, VaultMixin, VaultClearMixin, CheckupMixin, ConceptViewsMixin):
     @property
     def gpu(self) -> GpuLease:
         """The GPU lease (peaks.gpu): who holds the card, batches, text-search borrows."""
@@ -2985,6 +2986,13 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                     near.setdefault(key, []).append(t)
         except Exception:  # noqa: BLE001 — Stash down: your labels only
             return weak, set()
+        gone = self._taste_gone(model) if profile == self.cfg.markers.tag_name else {}
+        for key, m in gone.items():                  # scenes you deleted: their markers went with them
+            for t in m.get("saved") or ():
+                saved_at.setdefault(key, []).append(t)
+                if not any(abs(t - x) < 2.0 for x in near.get(key, [])):
+                    weak.append(WeakLabel(key, t, 1, 1.0, "marker", evaluate=True))
+                    near.setdefault(key, []).append(t)
         self._saved_at = saved_at   # train_taste boosts the 👍s you also saved
 
         in_taste: set[str] = set()
@@ -3019,6 +3027,8 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
             elif r["tier"] == "rejected" and not r.get("no_learn"):
                 for i in rng.choice(end - start, size=min(3, end - start), replace=False):
                     rej_rows.append(WeakLabel(key, float(times[int(i)]), 0, 0.3, "reject"))
+
+        tier_rows += [WeakLabel(key, t, 1, self._TIER_WEAK[m["tier"]], "tier") for key, m in gone.items() if m.get("tier") in self._TIER_WEAK for t in m.get("best") or ()]
 
         def _cap(extra: list, budget: float) -> list:
             tot = sum(x.weight for x in extra)
@@ -3087,7 +3097,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 job.progress = {"stage": stage, "pct": round(float(frac), 3)}
 
         say("Gathering what you've rated and graded", 0.0)
-        cache = EmbeddingCache(self.cfg.embedding.cache_dir)
+        cache = self._taste_cache()
         self._saved_at = {}
         weak, in_taste = (self._weak_taste_rows(profile, model) if mc.taste_weak_labels
                           else ([], set()))
@@ -7008,9 +7018,19 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 who += mwho
                 pic += [picture_features(None)] * remembered     # deleted: no picture to measure
                 y += ["reject"] * remembered
+            # …and so do graded ones you turned down for the vault, as what they were
+            kept = self.graded_memory()
+            gfps, gv, gq = kept.rows(exclude=live)
+            its = [(i, w, c) for i, w in enumerate(kept.who(gfps)) if (c := train_class((w or {}).get("tier") or ""))]
+            vis += [gv[i] for i, _, _ in its]
+            qual += [gq[i] for i, _, _ in its]
+            who += [w for _, w, _ in its]
+            pic += [picture_features(w.get("picture")) for _, w, _ in its]
+            y += [c for _, _, c in its]
+            mfps = [*mfps, *(gfps[i] for i, _, _ in its)]             # (all that are gone, in this order)
             counts = {c: y.count(c) for c in CLASSES}
             ok, short = usable_classes(y)
-            base = {"counts": counts, "short": short, "remembered_rejects": remembered,
+            base = {"counts": counts, "short": short, "remembered_rejects": remembered, "remembered_graded": len(its),
                     "unembedded": len(rows) - len(train)}
             if len(ok) < 2:
                 return {"trained": False, **base,
@@ -7029,7 +7049,12 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                     fb_w.append(w)
                     fb_p.append(picture_features(None))
                     fb_y.append("reject")
-            ids = [r["scene_id"] for r in train] + [None] * remembered
+            for i, w, c in its:
+                fb_q.append(gq[i])
+                fb_w.append(w)
+                fb_p.append(picture_features(w.get("picture")))
+                fb_y.append(c)
+            ids = [r["scene_id"] for r in train] + [None] * len(mfps)
             try:
                 self.criteria_models()             # training: your criteria up to date (pages never wait on it)
             except Exception:  # noqa: BLE001 — criteria are extra

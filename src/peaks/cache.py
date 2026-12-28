@@ -208,3 +208,21 @@ class EmbeddingCache:
             f.unlink()
             return True
         return False
+
+
+class CacheWithKept(EmbeddingCache):
+    """The cache, with a few kept frames of scenes that were deleted: a scene that isn't there any
+    more is read from those. Lists (`keys`, `models`) are only of what's there."""
+
+    def __init__(self, root: Path | str, kept: Path | str):
+        super().__init__(root)
+        self.kept = EmbeddingCache(kept)
+
+    def here(self, key: str, model_name: str) -> bool:
+        return super().has(key, model_name)
+
+    def has(self, key: str, model_name: str, *, interval: float | None = None) -> bool:
+        return super().has(key, model_name, interval=interval) or (interval is None and self.kept.has(key, model_name))
+
+    def load(self, key: str, model_name: str) -> tuple[np.ndarray, np.ndarray, dict]:
+        return super().load(key, model_name) if self.here(key, model_name) else self.kept.load(key, model_name)

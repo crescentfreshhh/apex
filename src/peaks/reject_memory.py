@@ -24,9 +24,10 @@ import numpy as np
 
 
 class RejectMemory:
-    def __init__(self, folder: str | Path, model: str):
+    def __init__(self, folder: str | Path, model: str, kind: str = "reject_memory"):
+        """`kind`: "grade_memory" keeps graded scenes instead, each with its grade in `who`."""
         safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in model)
-        self.path = Path(folder) / f"reject_memory-{safe}.npz"
+        self.path = Path(folder) / f"{kind}-{safe}.npz"
         self._data: dict | None = None
         self._mtime: float | None = None
 
@@ -85,6 +86,15 @@ class RejectMemory:
         who = data["who"] + [n[3] for n in new]
         self._write(fps, vis, qual, ts, who)
         return len(new)
+
+    def drop(self, fps: list[str]) -> None:
+        from . import atomic
+
+        with atomic.edit_lock(self.path):
+            d, out = self._load(), set(fps)
+            keep = [i for i, fp in enumerate(d["fp"]) if fp not in out]
+            if len(keep) < len(d["fp"]):
+                self._write([d["fp"][i] for i in keep], d["vis"][keep], d["qual"][keep], [d["ts"][i] for i in keep], [d["who"][i] for i in keep])
 
     def _write(self, fps, vis, qual, ts, who) -> None:
         from . import atomic

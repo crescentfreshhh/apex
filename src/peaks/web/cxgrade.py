@@ -25,6 +25,7 @@ from .recipes import NEAR
 
 KEEP = 100                 # frames of a reject
 MOST = 1000                # rejects kept: the latest (about 0.4 MB each)
+MOST_GRADED = 3000         # and graded scenes you turned down for the vault
 GONE = "gone:"             # a deleted reject's row, by its file's fingerprint
 
 
@@ -168,30 +169,35 @@ class ConceptGradeMixin:
 
     # --- rejects that are gone ---------------------------------------------------------------
 
-    def _cxg_keep_dir(self):
+    def _cxg_keep_dir(self, graded: bool = False):
         from pathlib import Path
 
         safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in self._model_name())
-        return Path(self.cfg.modeling.dir) / "reject_frames" / safe
+        return Path(self.cfg.modeling.dir) / ("graded_frames" if graded else "reject_frames") / safe
 
     def _cxg_kept(self) -> dict:
-        """{fingerprint: file} of the rejects put aside that aren't in the library any more and
+        """{fingerprint: file} of the rejects (and graded scenes) put aside that aren't in the library any more and
         that Peaks may learn from; the latest."""
         live, no = {str(r.get("fingerprint")) for r in self._catalogue_all()}, self._no_learn_fps()
-        its = [p for p in self._cxg_keep_dir().glob("*.npz") if p.stem not in live and p.stem not in no] if self._cxg_keep_dir().is_dir() else []
-        return {p.stem: p for p in sorted(its, key=lambda p: (-p.stat().st_mtime_ns, p.stem))[:MOST]}
+        out = {}
+        for graded, most in ((False, MOST), (True, MOST_GRADED)):
+            d = self._cxg_keep_dir(graded)
+            its = [p for p in d.glob("*.npz") if p.stem not in live and p.stem not in no] if d.is_dir() else []
+            out.update({p.stem: p for p in sorted(its, key=lambda p: (-p.stat().st_mtime_ns, p.stem))[:most]})
+        return out
 
-    def _cxg_keep_rejects(self, rejects: list[dict]) -> int:
+    def _cxg_keep_rejects(self, rejects: list[dict], graded: bool = False) -> int:
         """About to be deleted: put aside what these rejects' frames look like to both picture
         models. Not done any earlier: while a scene is in the library its frames can be read."""
         from .. import atomic
+        from ..tier_model import train_class
 
-        idx, d, n = self._hl_loaded(self._model_name()), self._cxg_keep_dir(), 0
+        idx, d, n = self._hl_loaded(self._model_name()), self._cxg_keep_dir(graded), 0
         if idx is None:
             return 0
         have, clip = {p.stem for p in d.glob("*.npz")} if d.is_dir() else set(), self._cx_clip_name()
         for r in rejects:
-            if r.get("tier") != "rejected" or not r.get("fingerprint") or r.get("no_learn") or r.get("vr"):
+            if (r.get("tier") == "rejected") == graded or (graded and not train_class(r["tier"])) or not r.get("fingerprint") or r.get("no_learn") or r.get("vr"):
                 continue
             fp, key = str(r["fingerprint"]), idx.sid_key.get(str(r["scene_id"]))
             a, b = idx._key_rows.get(key, (0, 0))
@@ -207,7 +213,7 @@ class ConceptGradeMixin:
                 np.savez(fh, X=idx.take(at).astype(np.float16), Y=Y, t=t, key=np.array(key), clip=np.array(clip or ""))
             n += 1
         if n:
-            for p in sorted(d.glob("*.npz"), key=lambda p: -p.stat().st_mtime_ns)[MOST:]:
+            for p in sorted(d.glob("*.npz"), key=lambda p: -p.stat().st_mtime_ns)[MOST_GRADED if graded else MOST:]:
                 p.unlink(missing_ok=True)
         return n
 

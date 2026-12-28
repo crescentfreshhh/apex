@@ -30,8 +30,8 @@ if (INSTALLED) {
 // writes that change what the library-management counts show
 // writes that change nothing a page shows (exposure pings, watching, 👍/👎, the pause
 // button, picture answers, job controls): they don't throw away every cached page
-const TELEMETRY_WRITES = /^\/api\/(board\/exposure|taste\/engage|hold|watch|jobs\/|picture\/(answer|rate)|vault\/(no|later|more|place|balance)$|floor|seedjobs?|prefs\/|labels$|memory\/|moments\/(check|feedback)|pick\/)/;
-const LIBRARY_WRITES = /^\/api\/(vault\/answer$|catalogue\/(grade|restore|grade-bulk|restore-bulk|delete|tag-sync|train|keep)|verdicts\/|duplicates\/(resolve|ignore)|backups\/|ingest|scene\/)/;
+const TELEMETRY_WRITES = /^\/api\/(board\/exposure|taste\/engage|hold|watch|jobs\/|picture\/(answer|rate)|vault\/(no|later|more|place|balance|keep)$|floor|seedjobs?|prefs\/|labels$|memory\/|moments\/(check|feedback)|pick\/)/;
+const LIBRARY_WRITES = /^\/api\/(vault\/(answer|out\/delete)$|catalogue\/(grade|restore|grade-bulk|restore-bulk|delete|tag-sync|train|keep)|verdicts\/|duplicates\/(resolve|ignore)|backups\/|ingest|scene\/)/;
 // --- the page cache: never wait on a page you've seen ---------------------------
 // GETs remember their last answer (in memory, and in IndexedDB so a reopened app
 // draws at once). `swr(path, render)` draws from that copy immediately and again
@@ -11852,6 +11852,7 @@ const vtClock = (t) => { t = Math.max(0, Math.floor(t || 0)); const m = Math.flo
 function vtBadge(n) { const el = $("#nav-ct-vault"); if (el) { el.hidden = !n; el.textContent = n || ""; } }
 async function vtOpen() {
   if (vt.who) { const it = vtNow(); if (it) vtPlayer(it, $("#vt-v").currentTime); return; }          // back to where you were
+  if (vo.on) return voOpen();
   if (!vt.d) $("#vt-home").innerHTML = '<p class="dim">Loading…</p>';
   await vtHome();
 }
@@ -11873,6 +11874,7 @@ function vtHomeDraw() {
       <button class="vt-size" data-vt-size aria-expanded="${!!vt.chart}" title="How it grew"><small>${M}</small><b>${vtSizeWords(s)}</b><span>${s.n ? plural(s.hours < 10 ? s.hours : Math.round(s.hours), "hour") : "Nothing in it yet"}${vtGrew(s) ? " · " + vtGrew(s) : ""}</span></button></div>
     <div id="vt-chart" ${vt.chart ? "" : "hidden"}></div>
     ${d.new ? `<div class="vt-note"><span><b>${plural(d.new, "new scene")}</b> for performers you've started</span><button class="btn pri" data-vt-who="new">Judge new</button></div>` : ""}
+    ${d.out?.n ? `<div class="vt-note quiet"><span><b>${plural(d.out.n, "scene")} you turned down</b>, ${fmtBytes(d.out.bytes)}</span><button class="btn" data-vt-out>Look through them</button></div>` : ""}
     ${sg ? `<div class="vt-note"><span><b>Your answers fit another balance better.</b> It puts a scene you admitted above one you didn't ${Math.round(100 * sg.now)}% of the time, against ${Math.round(100 * sg.was)}% now.<small>${words(sg.balance)}</small></span><button class="btn pri" data-vt-use>Use this</button></div>` : ""}
     ${d.unnamed ? `<div class="vt-note quiet"><span><b>${plural(d.unnamed, "scene")}</b> can't be on anyone's list: no performer is named, or only a tag like “Upscale”</span><button class="btn" data-vt-name>Name them</button></div>` : ""}
     <div class="vt-f"><div class="seg">${[["all", "All"], ["going", "In progress"], ["fresh", "Not started"], ["done", "Done"], ["new", "New"]].map(([k, w]) => `<button class="cat-chip ${vt.show === k ? "on" : ""}" data-vt-show="${k}" aria-pressed="${vt.show === k}">${w}</button>`).join("")}</div>
@@ -11930,6 +11932,7 @@ $("#vt-home")?.addEventListener("click", (e) => {
   const q = (s) => e.target.closest(s);
   if (q("[data-vt-go]")) return vtWho(vt.d.next.pid, vt.d.next.scene_id, vt.d.next.t);
   if (q("[data-vt-who]")) return vtWho(q("[data-vt-who]").dataset.vtWho);
+  if (q("[data-vt-out]")) return voOpen(true);
   if (q("[data-vt-name]")) return void (location.hash = "#/catalogue?view=orphans");
   if (q("[data-vt-size]")) { vt.chart = !vt.chart; $("#vt-chart").hidden = !vt.chart; q("[data-vt-size]").setAttribute("aria-expanded", vt.chart); if (vt.chart) vtChart(); }
   if (q("[data-vt-use]")) return vtSetBalance(vt.d.suggest.balance);
@@ -11961,7 +11964,7 @@ async function vtWho(pid, sid, t) {
   vtShow(); vtGo(vt.i, at >= 0 ? t : null);
 }
 function vtShow() {
-  const on = !!vt.who; $("#vt-home").hidden = on; $("#vt-play").hidden = !on; $("#vault").classList.toggle("judging", on);
+  const on = !!vt.who; if (on) { vo.on = false; $("#vo").hidden = true; } $("#vt-home").hidden = on; $("#vt-play").hidden = !on; $("#vault").classList.toggle("judging", on);
   if (!on) { const v = $("#vt-v"); v.pause(); v.removeAttribute("src"); v.load(); delete v.dataset.sid; }
 }
 function vtGo(i, t = null) {
@@ -12116,6 +12119,138 @@ document.addEventListener("keydown", (e) => {
   if (!f || (e.repeat && !k.startsWith("arrow"))) return;
   e.preventDefault(); e.stopImmediatePropagation(); f();
 }, true);
+// the scenes you turned down: look through them, keep some, delete the rest. Still blind: the server doesn't
+// say what any of them is graded. Everything's ticked until you untick it; only what's listed here can go
+const vo = { on: false, d: null, items: [], off: new Set(), done: {}, sort: "size", seq: 0, job: null, busy: false };
+const voIds = () => (vo.d?.ids || []).filter(([s]) => !vo.done[s]), voOn = () => voIds().filter(([s]) => !vo.off.has(s)), voSum = (L) => L.reduce((a, x) => a + x[2], 0);
+const voItem = (sid) => vo.items.find((x) => x.scene_id === sid), voWhat = (it) => [it.res, fmtBytes(it.size), it.duration ? vtClock(it.duration) : "", it.files > 1 ? `${it.files} files` : ""].filter(Boolean).map(esc).join(" · ");
+async function voOpen(fresh = false) {
+  vo.on = true; $("#vt-home").hidden = true; $("#vo").hidden = false;
+  if (fresh && !vo.job) { vo.off.clear(); vo.d = null; }
+  if (!vo.d) $("#vo").innerHTML = '<p class="dim">Loading…</p>';
+  $("#content").scrollTo(0, 0);
+  if (!vo.job) await voLoad();
+}
+async function voLoad() {
+  const seq = ++vo.seq;
+  try {
+    await gradesSaved();
+    const d = await apiSoon(`/api/vault/out?sort=${vo.sort}`, 30000);
+    if (seq !== vo.seq) return;
+    vo.d = d; vo.items = d.items; vo.done = {}; voDraw();
+  } catch (e) { if (seq === vo.seq) { if (vo.d) toast(e.message, true); else $("#vo").innerHTML = `<p class="dim">${esc(e.message)}</p><button class="btn" data-vo-back>← Vault</button>`; } }
+}
+async function voMore() {
+  if (vo.busy || !vo.d || vo.items.length >= vo.d.ids.length) return;
+  vo.busy = true; const seq = vo.seq;
+  try {
+    const d = await apiSoon(`/api/vault/out?sort=${vo.sort}&offset=${vo.items.length - Object.values(vo.done).filter((x) => x).length}`, 30000);
+    if (seq !== vo.seq) return;
+    const known = new Set(vo.d.ids.map(([s]) => s)), have = new Set(vo.items.map((x) => x.scene_id)), more = d.items.filter((x) => known.has(x.scene_id) && !have.has(x.scene_id));
+    if (!more.length) return voLoad();                       // the list changed meanwhile
+    vo.items.push(...more); $("#vo-list").insertAdjacentHTML("beforeend", more.map(voCard).join("")); laneWatch($("#vo-list")); voBar();
+  } catch (e) { toast(e.message, true); } finally { vo.busy = false; }
+}
+function voCard(it) {
+  const s = it.scene_id, on = !vo.off.has(s), gone = vo.done[s], name = it.title || "Scene " + s;
+  return `<article class="vo-c ${gone ? "gone" : on ? "on" : ""}" data-vo="${esc(s)}"><button class="vo-im" data-vo-see aria-label="Play ${esc(name)}">${it.thumbs[0] ? `<img data-lsrc="${esc(it.thumbs[0])}" alt="" onerror="this.remove()">` : ""}<i>▶</i></button>
+    ${gone ? "" : `<label class="vo-ck"><input type="checkbox" ${on ? "checked" : ""} ${vo.job ? "disabled" : ""} aria-label="Delete ${esc(name)}"></label>`}
+    <div class="vo-t"><b title="${esc(name)}">${esc(name)}</b><span>${it.performers.map(esc).join(", ") || "Nobody named"}</span><span>${voWhat(it)}</span></div>
+    <div class="vo-b">${gone ? `<em>${gone === "keep" ? "Kept" : "In the vault"}</em><button class="btn sm" data-vo-undo>Undo</button>` : voActs(it)}</div></article>`;
+}
+const voActs = (it) => `<button class="btn sm" data-vo-keep ${vo.job ? "disabled" : ""}>Keep</button>${it.pid ? `<button class="btn sm" data-vo-in ${vo.job ? "disabled" : ""}>Put it in the vault</button>` : ""}`;
+function voDraw() {
+  const n = vo.d.ids.length;
+  $("#vo").innerHTML = `<div class="vt-h"><button class="btn" data-vo-back>← Vault</button><b>Turned down</b></div>
+    ${n ? `<p class="cap">Scenes you answered “Not this one” to. Untick any you want to leave for now. Keep takes a scene off this list for good.</p>
+    <div class="vo-bar" id="vo-bar"></div><div class="vo-list" id="vo-list">${vo.items.map(voCard).join("")}</div><div id="vo-end"></div>` : `<p class="dim">Nothing here. Scenes you answer “Not this one” to will show up on this list.</p>`}`;
+  voBar(); laneWatch($("#vo"));
+  if (n) new IntersectionObserver((e, o) => { if (!$("#vo-end")?.isConnected || vo.d === null) return o.disconnect(); if (e.some((x) => x.isIntersecting)) voMore(); }, { root: $("#content"), rootMargin: "1200px" }).observe($("#vo-end"));
+}
+function voBar() {
+  const box = $("#vo-bar"); if (!box) return;
+  const all = voIds(), on = voOn(), p = vo.job?.progress;
+  box.innerHTML = vo.job ? `<span><b>Deleting</b> ${p?.total ? `${p.done.toLocaleString()} of ${p.total.toLocaleString()}` : "…"}</span><span class="vt-meter"><i style="width:${p?.total ? 100 * p.done / p.total : 0}%"></i></span><button class="btn" data-vo-stop ${vo.job.stopping ? "disabled" : ""}>${vo.job.stopping ? "Stopping…" : "Stop"}</button>`
+    : `<span class="vo-n"><b>${on.length.toLocaleString()}</b> of ${all.length.toLocaleString()} ticked, ${fmtBytes(voSum(on))}</span><button class="btn" data-vo-all="${on.length ? 0 : 1}">${on.length ? "Untick all" : "Tick all"}</button>
+      <select id="vo-sort" aria-label="Order"><option value="size">Biggest first</option><option value="performer">By performer</option><option value="when">Latest answer first</option></select>
+      <button class="btn danger" data-vo-del ${on.length && vo.d.capable ? "" : "disabled"}>🗑 Delete ${plural(on.length, "scene")}</button>${vo.d.capable ? "" : "<small>This version of Stash can't delete scenes. Update Stash to use this.</small>"}`;
+  if ($("#vo-sort")) $("#vo-sort").value = vo.sort;
+}
+function voRedraw(s) { const el = document.querySelector(`[data-vo="${CSS.escape(s)}"]`), it = voItem(s); if (el && it) { el.outerHTML = voCard(it); laneWatch($("#vo-list")); } voBar(); }
+// keep it, or admit it after all: at once on the page, saved in order behind it
+function voSet(s, what) {
+  const it = voItem(s), was = vo.done[s]; if (!it || vo.job) return;
+  if (what) vo.done[s] = what; else delete vo.done[s];
+  const send = what === "keep" ? () => vtPost("keep", { scene_id: s }) : what === "in" ? () => vtPost("answer", { pid: it.pid, scene_id: s, say: "yes" })
+    : was === "keep" ? () => vtPost("keep", { scene_id: s, keep: false }) : async () => { await vtPost("answer", { pid: it.pid, scene_id: s, say: "undo" }); await vtPost("answer", { pid: it.pid, scene_id: s, say: "no" }); };
+  voRedraw(s);
+  vtSend(send).catch((e) => { if (was) vo.done[s] = was; else delete vo.done[s]; voRedraw(s); toast(e.message, true); });
+}
+function voSee(s) {
+  const it = voItem(s), dlg = $("#vo-play"); if (!it) return;
+  dlg.dataset.sid = s;
+  dlg.innerHTML = `<video controls playsinline autoplay preload="auto"></video><div class="vo-m">${it.moments.slice(0, it.thumbs.length).map((t, i) => `<button data-vo-at="${t}" aria-label="Go to ${vtClock(t)}"><img src="${esc(it.thumbs[i])}" alt="" onerror="this.remove()"><span>${vtClock(t)}</span></button>`).join("")}</div>
+    <h2 id="vo-pt">${esc(it.title || "Scene " + s)}</h2><p class="dim">${[it.performers.map(esc).join(", "), esc(it.studio), esc(it.date)].filter(Boolean).join(" · ")}<br>${voWhat(it)}</p>
+    <div class="row">${vo.done[s] || vo.job ? "" : `<label class="check"><input type="checkbox" data-vo-tick ${vo.off.has(s) ? "" : "checked"}> Delete</label>${voActs(it)}`}<span class="grow"></span><button class="btn pri" data-vo-close>Close</button></div>`;
+  const v = dlg.querySelector("video"); v.volume = rvAudio.vol; v.muted = rvAudio.muted || !rvAudio.vol;
+  v.src = sceneStreamUrl(it.stream); v.onloadedmetadata = () => { v.currentTime = Math.min(it.moments[0] ?? 0, Math.max(0, (v.duration || 1e9) - 1)); v.play().catch(() => { v.muted = true; v.play().catch(() => {}); }); };
+  dlg.showModal();
+}
+function voSure() {
+  const on = voOn(), seen = new Set(vo.items.map((x) => x.scene_id)), not = on.filter(([s]) => !seen.has(s)).length, dlg = $("#vo-sure"); if (!on.length) return;
+  dlg.innerHTML = `<h2 id="vo-st">Delete ${plural(on.length, "scene")}?</h2><p><b>${fmtBytes(voSum(on))}</b> of video files will be deleted from your disk. This is permanent: Peaks can't bring them back.</p>
+    <p>Some of them may be scenes you graded highly.${not ? ` <b>You haven't scrolled down to ${not.toLocaleString()} of them yet.</b>` : ""}</p>
+    <div class="row"><button class="btn danger" data-vo-yes>🗑 Delete ${plural(on.length, "scene")}</button><button class="btn" data-vo-no>Cancel</button></div>`;
+  dlg.querySelector("[data-vo-yes]").onclick = () => { dlg.close(); voDelete(on.map(([s, f]) => [s, f])); };
+  dlg.querySelector("[data-vo-no]").onclick = () => dlg.close();
+  dlg.showModal(); dlg.querySelector("[data-vo-no]").focus();
+}
+async function voDelete(items) {
+  if (vo.job) return;
+  vo.job = {}; vo.seq++; voDraw();
+  try {
+    await gradesSaved();
+    const job = await api("/api/vault/out/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ items, confirm: true }) });
+    vo.job.id = job.id;
+    const j = await waitJob(job.id, (x) => { vo.job.progress = x.progress; if (vo.on) voBar(); }), r = j.result;
+    if (!r) throw new Error(j.error || "It was stopped");
+    const left = r.stayed.reduce((a, [n]) => a + n, 0);
+    toast([`Deleted ${plural(r.deleted, "scene")}, ${fmtBytes(r.freed_bytes)} freed`, ...r.stayed.map(([n, w]) => `${n} stayed: ${w}`), r.unsaved ? `${r.unsaved} stayed: what Peaks learned from them couldn't be saved` : "",
+      r.failed > r.unsaved ? `${r.failed - r.unsaved} couldn't be deleted by Stash` : "", !left && !r.failed && r.deleted < r.asked ? "Stopped. The rest are still here" : ""].filter(Boolean).join(". "), !!r.failed);
+  } catch (e) { toast(e.message, true); }
+  vo.job = null;
+  if (vo.on) await voLoad(); else vo.d = null;
+}
+function voBack() { vo.on = false; vo.seq++; $("#vo").hidden = true; $("#vt-home").hidden = false; $("#content").scrollTo(0, 0); gradesSaved().then(vtHome); }
+$("#vo")?.addEventListener("click", (e) => {
+  const q = (s) => e.target.closest(s), s = q("[data-vo]")?.dataset.vo;
+  if (q("[data-vo-back]")) return voBack();
+  if (q("[data-vo-see]")) return voSee(s);
+  if (q("[data-vo-keep]")) return voSet(s, "keep");
+  if (q("[data-vo-in]")) return voSet(s, "in");
+  if (q("[data-vo-undo]")) return voSet(s, null);
+  if (q("[data-vo-del]")) return voSure();
+  if (q("[data-vo-stop]")) { if (vo.job?.id) { vo.job.stopping = true; voBar(); api(`/api/jobs/${vo.job.id}/cancel`, { method: "POST" }).catch((x) => toast(x.message, true)); } return; }
+  const all = q("[data-vo-all]");
+  if (all) { if (+all.dataset.voAll) vo.off.clear(); else voIds().forEach(([x]) => vo.off.add(x)); vo.items.forEach((x) => { const c = document.querySelector(`[data-vo="${CSS.escape(x.scene_id)}"]`), on = !vo.off.has(x.scene_id); if (c && !vo.done[x.scene_id]) { c.classList.toggle("on", on); c.querySelector(".vo-ck input").checked = on; } }); voBar(); }
+});
+function voTick(s, on) { if (on) vo.off.delete(s); else vo.off.add(s); const c = document.querySelector(`[data-vo="${CSS.escape(s)}"]`); if (c) { c.classList.toggle("on", on); const b = c.querySelector(".vo-ck input"); if (b) b.checked = on; } voBar(); }
+$("#vo")?.addEventListener("change", (e) => {
+  if (e.target.id === "vo-sort") { vo.sort = e.target.value; return void voLoad(); }
+  if (e.target.closest(".vo-ck")) voTick(e.target.closest("[data-vo]").dataset.vo, e.target.checked);
+});
+{
+  const dlg = $("#vo-play");
+  dlg?.addEventListener("click", (e) => {
+    const q = (s) => e.target.closest(s), s = dlg.dataset.sid;
+    if (e.target === dlg || q("[data-vo-close]")) return dlg.close();
+    if (q("[data-vo-at]")) { const v = dlg.querySelector("video"); v.currentTime = +q("[data-vo-at]").dataset.voAt; v.play().catch(() => {}); }
+    if (q("[data-vo-keep]")) { dlg.close(); voSet(s, "keep"); }
+    if (q("[data-vo-in]")) { dlg.close(); voSet(s, "in"); }
+  });
+  dlg?.addEventListener("change", (e) => { if (e.target.matches("[data-vo-tick]")) voTick(dlg.dataset.sid, e.target.checked); });
+  dlg?.addEventListener("close", () => { const v = dlg.querySelector("video"); if (v) { v.pause(); v.removeAttribute("src"); v.load(); } dlg.innerHTML = ""; });
+}
 document.addEventListener("click", (e) => { if (e.target.closest("#pd-vault")) { const id = $("#pd-cx")?.dataset.pid; if (id) vtWho(id); } });
 
 // (last, so every page's code is defined before the first route runs)

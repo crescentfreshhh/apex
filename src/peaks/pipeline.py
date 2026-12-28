@@ -1043,7 +1043,8 @@ def train_profile(
     # the jump-to-peak benchmark scores whole scenes — keep a bounded sample of
     # them (raw, half precision) and build features per fold, never all at once
     say = progress or (lambda stage, frac: None)
-    peak_keys = sorted(pos_times) if evaluate else []
+    here = getattr(cache, "here", cache.has)          # (a few kept frames of a deleted scene aren't a scene)
+    peak_keys = [k for k in sorted(pos_times) if here(k, model_name)] if evaluate else []
     if len(peak_keys) > MAX_PEAK_SCENES:
         pick = np.random.default_rng(seed).choice(len(peak_keys), MAX_PEAK_SCENES, replace=False)
         peak_keys = [peak_keys[i] for i in sorted(pick)]

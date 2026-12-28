@@ -942,16 +942,34 @@ def create_app(cfg=None):
         """The vault: how far you are, how big it is, and whose scenes there are to judge."""
         return await _side("hl", 4, service.vault)
 
+    @app.get("/api/vault/out")
+    async def vault_out(sort: str = "size", offset: int = 0, limit: int = 60):
+        """The scenes you turned down: what may be deleted, still blind."""
+        return await _side("hl", 4, service.vault_out, sort, offset, limit)
+
+    @app.post("/api/vault/out/delete")
+    def vault_out_delete(body: dict = Body(...)):
+        """Delete the ones you were shown ([[scene, which file], …]) and confirmed."""
+        if body.get("confirm") is not True:
+            raise HTTPException(409, "deleting removes the files from disk: confirm first")
+        items = body.get("items")
+        if not isinstance(items, list) or not items or not all(isinstance(x, list) and len(x) >= 2 for x in items):
+            raise HTTPException(400, "send the scenes you were shown")
+        caps = service.capabilities()
+        if not caps["ops"].get("scenesDestroy"):
+            raise HTTPException(501, caps["reason"] or "this Stash version can't delete scenes")
+        return _library_job(lambda j: service.vault_out_delete(j, items, confirm=True))
+
     @app.get("/api/vault/{pid}")
     async def vault_of(pid: str):
         return await _side("hl", 4, _rcp, service.vault_of, pid)
 
     @app.post("/api/vault/{what}")
     def vault_do(what: str, body: dict = Body(...)):
-        """answer (yes / no / undo) · no (a first one) · later · place · balance."""
+        """answer (yes / no / undo) · no (a first one) · later · place · balance · keep (a scene you turned down isn't to be deleted)."""
         pid, sid = str(body.get("pid") or ""), str(body.get("scene_id") or "")
         do = {"answer": lambda: service.vault_answer(pid, sid, str(body.get("say") or "")), "no": lambda: service.vault_no(pid, sid),
-              "later": lambda: service.vault_later(pid, sid),
+              "later": lambda: service.vault_later(pid, sid), "keep": lambda: service.vault_keep(sid, body.get("keep") is not False),
               "place": lambda: service.vault_place(pid, sid, body.get("t")), "balance": lambda: service.vault_set_balance(body.get("balance") or {})}.get(what)
         if do is None:
             raise HTTPException(404, "no such thing")
@@ -5048,7 +5066,7 @@ import re as _re
 # telemetry writes that still matter to the scheduler (the pause, the folder watch,
 # the seedbox jobs, stopping a job)
 _WAKES = ("/api/hold", "/api/watch", "/api/seedjob", "/api/jobs/")
-_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|topshelf/|vault/(no|later|more|place|balance)$|recipes|concepts/[^/]+/(strict|secs)$|concepts-times$|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
+_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|topshelf/|vault/(no|later|more|place|balance|keep)$|recipes|concepts/[^/]+/(strict|secs)$|concepts-times$|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
                          r"seedjobs?|prefs/|labels$|memory/|criteria$|scene/[^/]+/criteria|performer/[^/]+/criteria|"
                          r"moments/(check|feedback)|pick/|search/picks$)")
 

@@ -374,6 +374,7 @@
   <!-- THE VAULT: each performer's scenes for the top grade, best first, blind both ways -->
   <section id="vault" class="view">
     <div id="vt-home"></div>
+    <div id="vo" hidden></div>
     <div id="vt-play" hidden>
       <header class="vt-h">
         <button class="btn" id="vt-back" title="Back to everyone (Esc)">← <span>Vault</span></button>
@@ -1033,6 +1034,10 @@
       <span id="del-status" class="dim"></span>
     </div>
   </dialog>
+
+  <!-- a scene you turned down for the vault, and the last question before they go -->
+  <dialog id="vo-play" class="dlg vo-play" aria-labelledby="vo-pt"></dialog>
+  <dialog id="vo-sure" class="dlg" aria-labelledby="vo-st"></dialog>
 
   <!-- SCENE VIEWER (in-app player + heatmap + editable stats) -->
   <div id="viewer" class="viewer" hidden>

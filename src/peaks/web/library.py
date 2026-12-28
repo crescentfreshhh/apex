@@ -9,11 +9,14 @@ from ..atomic import settings_saver as _settings_saver
 
 from .. import atomic
 
+import contextlib
+import logging
 import re
 import threading
 import time
 from pathlib import Path
 
+_log = logging.getLogger("peaks.web")
 
 
 class VaultHeld(ValueError):
@@ -873,7 +876,7 @@ class LibraryMixin:
 
     def delete_scenes(self, job, scene_ids: list[str], confirm: bool = False,
                       reason: str = "reject", keep_ids: set[str] | None = None,
-                      delete_file: bool = True, vault_ok=()) -> dict:
+                      delete_file: bool = True, vault_ok=(), shown: dict | None = None) -> dict:
         """Delete scenes from Stash, a few at a time — with their files unless
         `delete_file` is False (then the files stay on disk).
 
@@ -881,11 +884,13 @@ class LibraryMixin:
         unless it is still rated 1★; its features go to the reject memory first.
         reason="duplicate": the caller has already chosen a keeper (never in
         `keep_ids`); the copies are not remembered as rejects.
+        reason="vault": you turned it down there, and were `shown` it ({scene: which file}); it's
+        refused when that isn't so any more, and stays when what Peaks learned from it can't be saved.
         A Merveilleuse is refused unless `vault_ok` names it.
         Every deleted file is logged."""
         if not confirm:
             raise PermissionError("deleting removes the files from disk — confirm first")
-        if reason not in ("reject", "duplicate"):
+        if reason not in ("reject", "duplicate", "vault"):
             raise ValueError(f"unknown delete reason: {reason}")
         self.require_op("scenesDestroy")
         from ..tiers import tier_of
@@ -906,6 +911,11 @@ class LibraryMixin:
                     refused.append({"scene_id": sid, "why": "no longer in Stash"})
                     continue
                 row = self._cat_row(sid, m)
+                why = self._vault_out_why(row, shown or {}) if reason == "vault" else None
+                if why:
+                    refused.append({"scene_id": sid, "title": row["title"], "why": why})
+                    self._cat_put_row(sid, m)
+                    continue
                 if row["tier"] == "merveilleuse" and sid not in {str(s) for s in vault_ok or ()}:
                     refused.append({"scene_id": sid, "title": row["title"], "why": "it's in the vault"})
                     continue
@@ -918,8 +928,19 @@ class LibraryMixin:
                 ok_rows.append(row)
             if not ok_rows:
                 continue
+            if reason == "vault":                       # nothing goes that Peaks couldn't keep the lesson of
+                try:
+                    self._vault_remember(ok_rows)
+                except Exception:  # noqa: BLE001
+                    _log.exception("keeping what was learned from scenes turned down for the vault")
+                    failed += [{"scene_id": r["scene_id"], "error": "what Peaks learned from it couldn't be saved", "unsaved": True} for r in ok_rows]
+                    if job is not None:
+                        job.log(f"{len(ok_rows)} not deleted: what Peaks learned from them couldn't be saved")
+                        job.progress = {"done": min(i + CHUNK, len(ids)), "total": len(ids)}
+                    continue
             try:                                        # frames you taught your concepts with: they still count
-                self.concept_frames_before_delete(ok_rows)
+                if reason != "vault":
+                    self.concept_frames_before_delete(ok_rows)
             except Exception as exc:  # noqa: BLE001 — never block a delete on this
                 if job is not None:
                     job.log(f"concept examples: {exc}")
@@ -939,17 +960,27 @@ class LibraryMixin:
                 except Exception as exc:  # noqa: BLE001
                     if job is not None:
                         job.log(f"VR reject memory: {exc}")
+            lock = self._vault_lock() if reason == "vault" else contextlib.nullcontext()
             try:
-                client.destroy_scenes([r["scene_id"] for r in ok_rows],
-                                      delete_file=bool(delete_file), delete_generated=True)
+                with lock:                              # (an answer of yours comes before this or after it, never during)
+                    if reason == "vault":
+                        late = {r["scene_id"]: w for r in ok_rows if (w := self._vault_out_why(r, shown or {}))}
+                        refused += [{"scene_id": s, "why": w} for s, w in late.items()]
+                        ok_rows = [r for r in ok_rows if r["scene_id"] not in late]
+                        if not ok_rows:
+                            continue
+                    client.destroy_scenes([r["scene_id"] for r in ok_rows],
+                                          delete_file=bool(delete_file), delete_generated=True)
             except Exception as exc:  # noqa: BLE001
                 gone = self._gone_after(exc, [r["scene_id"] for r in ok_rows])       # no answer isn't a no: look
                 failed += [{"scene_id": r["scene_id"], "error": str(exc)} for r in ok_rows if r["scene_id"] not in gone]
                 if job is not None:
-                    job.log(f"delete failed: {exc}" + (f" ({len(gone)} of {len(ok_rows)} are gone all the same)" if gone else ""))
+                    job.log(("delete failed" if reason == "vault" else f"delete failed: {exc}") + (f" ({len(gone)} of {len(ok_rows)} are gone all the same)" if gone else ""))
                 ok_rows = [r for r in ok_rows if r["scene_id"] in gone]
                 if not ok_rows:
                     continue
+            if reason == "vault":
+                self._vg_done([r["scene_id"] for r in ok_rows])
             for r in ok_rows:
                 if delete_file:
                     freed += self._all_bytes(r)
@@ -961,7 +992,8 @@ class LibraryMixin:
                                 detail=(f"file deleted ({reason})" if delete_file
                                         else f"removed from Stash, file kept ({reason})"))
                 if job is not None:
-                    job.log(("deleted " if delete_file else "removed from Stash (file kept) ") + ", ".join([str(r["path"]), *(f["path"] for f in r.get("more_files") or [])]))
+                    job.log("deleted " + str(r["title"] or "scene " + r["scene_id"]) if reason == "vault" else     # (blind: a folder can say what it was graded)
+                            ("deleted " if delete_file else "removed from Stash (file kept) ") + ", ".join([str(r["path"]), *(f["path"] for f in r.get("more_files") or [])]))
             self._drop_local(ok_rows)
             if job is not None:
                 job.progress = {"done": min(i + CHUNK, len(ids)), "total": len(ids)}

@@ -10,6 +10,7 @@ any balance; a page only reads them. What you did is in the store:
   vault_round  performer → {"ids": the order their scenes had when you started, "new", "later", "at"} ("more": kept by an older version)
   vault_set    "at": where you were · "balance"
   vault_days   day → [Merveilleuses, bytes]
+  vault_keep, vault_gone: see `vaultclear` (scenes you turned down and deleted go on counting)
 
 Names that are really tags (`_excluded_performers`) aren't performers here.
 A scene with GROUP or more performers is in nobody's list: they have one of their own, "group".
@@ -80,7 +81,7 @@ class VaultMixin:
         say = st.map_all("vault_say")
         return self._hl_hash(
             VERSION, "by performer", taste, sorted((r["scene_id"], r["tier"], tuple(p for p, _ in self._people(r)), r.get("duration")) for r in rows),
-            stamp(self._cxn_path()), stamp(self._cxg_path()), sorted(self._cx_off()), sorted((s, v.get("bucket")) for s, v in reg.items()),
+            sorted(self._vault_gone({r["scene_id"] for r in self._vault_rows()})), stamp(self._cxn_path()), stamp(self._cxg_path()), sorted(self._cx_off()), sorted((s, v.get("bucket")) for s, v in reg.items()),
             self._crit_store().version("criteria"), sorted((p, [e.get(a) for a in READS]) for p, e in self.performer_criteria().items()),
             len(pics) // 25, len(light) // 25, sorted((s, v.get("first")) for s, v in say.items()), sorted(st.map_all("top_stays")), sorted(self._vault_balance().items()))
 
@@ -99,8 +100,9 @@ class VaultMixin:
         idx = self._hl_loaded(self._model_name())
         if idx is None or not idx.size:
             return False
-        rows = [r for r in self._catalogue_all() if not r.get("vr")]
+        rows = [r for r in self._vault_rows() if not r.get("vr")]
         self._vault_note_size()
+        self._vg_back(rows)
         got = self._vault_taste(idx)
         if got is None:
             return False
@@ -143,10 +145,16 @@ class VaultMixin:
             out[s] = had
         return out
 
-    def _vault_moments(self, rows, idx, taste, tsig, was) -> tuple[dict, float]:
-        """scene → its moments. Those whose frames and scores haven't changed keep theirs."""
+    def _vault_moments(self, rows, idx, taste, tsig, was) -> tuple[dict, float, list]:
+        """(scene → its moments, how good stands out, [the taste that's from, frames there were]). Those whose frames and scores haven't changed keep theirs."""
         old, bar = (was.get("scenes") or {}, was.get("bar")) if was.get("taste") == tsig else ({}, None)
-        if bar is None:
+        of = self._model_sig(self.cfg.markers.tag_name, self._model_name())
+        of, n = self._hl_hash(of), idx.size
+        if bar is None and was.get("bar_of") and was["bar_of"][0] == of and n <= 1.1 * was["bar_of"][1]:
+            bar = was["bar"]                                          # (scenes went, your taste didn't change: nor does what stands out)
+        if bar is not None:
+            of, n = was.get("bar_of") or (of, n)
+        else:
             flat = np.concatenate([taste[a:b] for r in rows if (ab := idx._key_rows.get(idx.sid_key.get(r["scene_id"], ""))) for a, b in [ab]] or [taste])
             bar = float(np.quantile(flat, vt.STANDOUT))
         out = {}
@@ -160,22 +168,17 @@ class VaultMixin:
                 out[r["scene_id"]] = {k: had[k] for k in ("key", "frames", "n", "best", "spread", "third", "at")}
                 continue
             out[r["scene_id"]] = {"key": key, "frames": b - a, **vt.moments(np.asarray(idx.times[a:b], float), np.asarray(taste[a:b], float), bar)}
-        return out, bar
+        return out, bar, [of, n]
 
-    def _vault_score(self, rows, idx, taste, tsig, was) -> dict:
-        mom, bar = self._vault_moments(rows, idx, taste, tsig, was)
-        rows = [r for r in rows if r["scene_id"] in mom and self._people(r)]
-        sids = [r["scene_id"] for r in rows]
-        who = [[p for p, _ in self._people(r)] for r in rows]
-        tier = np.array([r["tier"] for r in rows], dtype=object)
-        live = tier != "rejected"
-        length = np.array([float(r.get("duration") or np.nan) for r in rows])
-        reg, men = self._cx_reg(), self._vault_men()
+    def _vault_slugs(self) -> list[str]:
+        t, reg, off = self._cxn_table(), self._cx_reg(), self._cx_off()
+        return [s for s in (t["slugs"] if t else []) if s in reg and s not in off and not self._cx_is_vr(s)
+                and self._cx_standing(reg[s], 0, 0)["reliability"] != "needs more examples"]
 
-        # your concepts
-        t, off = self._cxn_table(), self._cx_off()
-        slugs = [s for s in (t["slugs"] if t else []) if s in reg and s not in off and not self._cx_is_vr(s)
-                 and self._cx_standing(reg[s], 0, 0)["reliability"] != "needs more examples"]
+    def _vault_raw(self, rows: list[dict]) -> dict[str, dict]:
+        """What each scene is scored by, besides its moments: {scene: {"h", "a": concept → is it there, how much
+        of it; "pic", "light", "read"}}, None for what isn't known."""
+        t, slugs, sids = self._cxn_table(), self._vault_slugs(), [r["scene_id"] for r in rows]
         H = np.full((len(rows), len(slugs)), np.nan)
         for j, s in enumerate(slugs):
             col = t["H"][:, t["slugs"].index(s)]
@@ -184,25 +187,54 @@ class VaultMixin:
                 if k is not None and col[k] != 255:
                     H[i, j] = float(self._cxn_on(col[k:k + 1])[0])
         A = self._cxg_rows(slugs, sids).astype(float) if slugs else np.zeros((len(rows), 0))
+        scores, light, cm, out = self.picture_scores(), self._light_measures(), self.criteria_models(wait=False), {}
+        for i, (sid, r) in enumerate(zip(sids, rows)):
+            lit = light.get(self._pic_key(r)) or {}
+            v = [float(x) for a in READS if cm[a]["used"] and (x := cm[a]["scores"].get(sid)) is not None]
+            pic = (scores.get(sid) or {}).get("score")
+            out[sid] = {"h": {s: float(x) for s, x in zip(slugs, H[i]) if np.isfinite(x)}, "a": {s: round(float(x), 4) for s, x in zip(slugs, A[i]) if np.isfinite(x)},
+                        "pic": None if pic is None else float(pic), "light": [None if (x := lit.get(k)) is None else float(x) for k in LIGHT], "read": float(np.mean(v)) if v else None}
+        return out
+
+    def _vault_score(self, rows, idx, taste, tsig, was) -> dict:
+        """Scenes you turned down and deleted are scored along, by what was known of them: what's left
+        is judged as before, and the line stays where it was."""
+        mom, bar, of = self._vault_moments(rows, idx, taste, tsig, was)
+        rows = [r for r in rows if r["scene_id"] in mom and self._people(r)]
+        gone = {s: g for s, g in self._vault_gone({r["scene_id"] for r in self._vault_rows()}).items() if g["raw"] and self._people(g)}
+        raw = {**self._vault_raw(rows), **{s: g["raw"] for s, g in gone.items()}}
+        mom.update({s: g["raw"] for s, g in gone.items()})
+        rows = [*rows, *({**g, "scene_id": s} for s, g in gone.items())]
+        sids = [r["scene_id"] for r in rows]
+        who = [[p for p, _ in self._people(r)] for r in rows]
+        tier = np.array([r["tier"] for r in rows], dtype=object)
+        live = tier != "rejected"
+        length = np.array([float(r.get("duration") or np.nan) for r in rows])
+        reg, men = self._cx_reg(), self._vault_men() | {p for g in gone.values() for p in g["men"]}
+
+        def table(which, cols):
+            return np.array([[np.nan if (x := raw[s][which].get(c)) is None else x for c in cols] for s in sids], float).reshape(len(sids), len(cols))
+
+        # your concepts
+        slugs = self._vault_slugs()
+        H, A = table("h", slugs), table("a", slugs)
         best = np.isin(tier, ("legendaire", "merveilleuse"))
         worth = vt.Worth(H, best, np.isin(tier, ("exceptionnelle", "rejected")), who)
 
         keep = np.flatnonzero(live)                                       # (rejects only teach what a concept is worth)
-        sids, who, rows, best, length, H, A = [sids[i] for i in keep], [who[i] for i in keep], [rows[i] for i in keep], best[keep], length[keep], H[keep], A[keep]
-        c, c_known, by = vt.concepts(H, A, [reg[s].get("bucket") for s in slugs], worth, who, length) if slugs else (np.full(len(rows), vt.MID), np.zeros(len(rows)), H)
+        sids, who, best, length, H, A = [sids[i] for i in keep], [who[i] for i in keep], best[keep], length[keep], H[keep], A[keep]
+        c, c_known, by = vt.concepts(H, A, [reg[s].get("bucket") for s in slugs], worth, who, length) if slugs else (np.full(len(sids), vt.MID), np.zeros(len(sids)), H)
         n, top5, spread = (np.array([float(mom[s][k]) for s in sids]) for k in ("n", "best", "spread"))
         m, _ = vt.great_moments(n, top5, spread, length)
 
         # the picture, and its light
-        scores, light, crit = self.picture_scores(), self._light_measures(), self.performer_criteria()
-        pic = np.array([float(x) if (x := (scores.get(s) or {}).get("score")) is not None else np.nan for s in sids])
-        L = np.array([[np.nan if (x := (light.get(self._pic_key(r)) or {}).get(k)) is None else float(x) for k in LIGHT] for r in rows]).reshape(-1, len(LIGHT))
+        crit = self.performer_criteria()
+        pic, reads = (np.array([np.nan if raw[s][k] is None else raw[s][k] for s in sids], float) for k in ("pic", "read"))
+        L = np.array([[np.nan if x is None else x for x in raw[s]["light"]] for s in sids], float).reshape(-1, len(LIGHT))
         lit = vt.lit_like(L, best)
         q, q_known = vt.picture(pic, lit)
 
         # the performer: one row for each of them
-        cm = self.criteria_models(wait=False)
-        reads = np.array([np.mean(v) if (v := [x for a in READS if cm[a]["used"] and (x := cm[a]["scores"].get(s)) is not None]) else np.nan for s in sids])
         group = np.array([len(w) >= GROUP for w in who], bool)
         both = (c + m) / 2
         theirs: dict[str, list[int]] = {}
@@ -225,8 +257,11 @@ class VaultMixin:
                 F.append(np.nan if group[i] else 1.0 if not [x for x in w if x != p and x not in men] else 0.6)
         at = np.array([i for i, _ in pair], int)
         f, f_known = vt.performer(reads[at] if len(at) else np.zeros(0), np.array(R, float), np.array(B, float), np.array(F, float))
-        scenes = {}
+        scenes, out = {}, {}
         for i, s in enumerate(sids):
+            if s in gone:
+                scenes[s] = out[s] = {"c": round(float(c[i]), 4), "m": round(float(m[i]), 4), "q": round(float(q[i]), 4), "p": {}, "beats": {}}
+                continue
             has = np.flatnonzero(np.nan_to_num(H[i]) > 0) if slugs else []
             scenes[s] = {**mom[s], "c": round(float(c[i]), 4), "m": round(float(m[i]), 4), "q": round(float(q[i]), 4), "p": {}, "beats": {},
                          "has": [slugs[j] for j in sorted(has, key=lambda j: -by[i, j])],
@@ -236,7 +271,9 @@ class VaultMixin:
             scenes[sids[i]]["p"][p] = round(float(x), 4)
             if np.isfinite(b):
                 scenes[sids[i]]["beats"][p] = round(float(b), 3)
-        return {"scenes": scenes, "bar": bar, "men": sorted(men & set(theirs))}
+        for s in out:
+            scenes.pop(s).pop("beats")
+        return {"scenes": scenes, "gone": out, "bar": bar, "bar_of": of, "men": sorted(men & set(theirs))}
 
     def _vault_suggest(self) -> dict | None:
         say = sorted(((v["at"], s, v) for s, v in self.store().map_all("vault_say").items() if v.get("first") and v.get("parts")), key=lambda x: x[:2])
@@ -284,7 +321,7 @@ class VaultMixin:
 
     def _vault_totals(self, d: dict, sid: str) -> dict[str, float]:
         """{performer: the scene's score out of 100}, by your balance."""
-        x = d["scenes"].get(sid)
+        x = d["scenes"].get(sid) or (d.get("gone") or {}).get(sid)
         if x is None:
             return {}
         w = vt.share(self._vault_balance())
@@ -296,7 +333,7 @@ class VaultMixin:
         d, st = self._vault_read(), self.store()
         rows = self._catalogue_all()
         key = (id(d), id(rows), len(rows), self.__dict__.get("_cat_ver", 0), self.__dict__.get("_cat_edit_seq", 0),
-               *(st.version(k) for k in ("vault_say", "vault_round", "vault_set", "top_stays")))
+               *(st.version(k) for k in ("vault_say", "vault_round", "vault_set", "top_stays", "vault_gone")))
         hit = self.__dict__.get("_vault_lists_c")
         if hit is not None and hit[0] == key:
             return hit[1]
@@ -307,6 +344,7 @@ class VaultMixin:
     def _vault_lists_raw(self, d: dict, rows: list[dict]) -> dict:
         st = self.store()
         say, rounds, stays = st.map_all("vault_say"), st.map_all("vault_round"), st.map_all("top_stays")
+        rows = [r for r in rows if not (st.map_get("vault_gone", r["scene_id"]) or {}).get("gone")]
         by = {r["scene_id"]: r for r in rows}
         said = {s for s, v in say.items() if v.get("say")}
         ok, inn, leg, mer, mer_who, tot, every = set(), {}, [], [], set(), {}, []
@@ -334,29 +372,40 @@ class VaultMixin:
                 leg.append(top)
             if s not in stays or s in said:
                 ok.add(s)
+        old: dict[str, list[str]] = {}                                       # turned down and deleted: judged, and still theirs
+        gone = self._vault_gone(by)
+        for s, g in gone.items():
+            pids, t = [p for p, _ in self._people(g)], self._vault_totals(d, s)
+            men |= set(g["men"])
+            for p in ["group"] if len(pids) >= GROUP else pids:
+                old.setdefault(p, []).append(s)
+            if t:
+                every.append(max(t.values()))
+                if g["tier"] == "legendaire":
+                    leg.append(every[-1])
         line = vt.line(np.array(leg), np.array(mer), len(mer_who), np.array(every))
         theirs: dict[str, list[tuple[float, str]]] = {}
         for s in ok:
             for p, v in tot[s].items():
                 theirs.setdefault(p, []).append((v, s))
-        names = dict(x for r in rows for x in self._people(r))
+        names = dict(x for r in [*gone.values(), *rows] for x in self._people(r))
         who = {}
-        for p in {*theirs, *rounds, *inn}:                                   # (`inn`: all theirs may be in already)
+        for p in {*theirs, *rounds, *inn, *old}:                                   # (`inn`: all theirs may be in already)
             if p != "group" and p not in names:
                 continue
             mine = [s for _, s in sorted(theirs.get(p, ()), key=lambda x: (-x[0], x[1]))]
             r = rounds.get(p)
             new = (r or {}).get("new", [])
-            asked = list(dict.fromkeys([*((*r["ids"], *r.get("more", ()), *new) if r else ()), *mine]))      # all of theirs, whatever the number
+            asked = list(dict.fromkeys([*((*r["ids"], *r.get("more", ()), *new) if r else ()), *mine, *old.get(p, ())]))      # all of theirs, whatever the number
             here, newer, later = set(mine), set(new), {s: i for i, s in enumerate((r or {}).get("later", []))}
             asks = [s for s in asked if s in here or s in said]            # rejected, gone, or Merveilleuse some other way: settled
             part = {s: i // TEN for i, s in enumerate(asked)}
             left = sorted((s for s in asks if s not in said), key=lambda s: (s in later, later.get(s, 0), -1 if s in newer else part[s], zlib.crc32(f"{p}:{s}".encode())))
             open_ = set(left)
-            who[p] = {"ids": asked, "asks": asks, "open": left, "new": [s for s in new if s in open_], "started": r is not None,
+            who[p] = {"ids": asked, "asks": asks, "open": left, "new": [s for s in new if s in open_], "started": r is not None, "gone": len(old.get(p, ())),
                       "in": inn.get(p, 0) + sum(s in said and by[s]["tier"] == "merveilleuse" for s in mine),
                       "best": max((tot[s][p] for s in mine if s not in said), default=0.0), "scenes": len(mine) + inn.get(p, 0), "name": "Group scenes" if p == "group" else names[p]}
-        counted = sorted(p for p, x in who.items() if p != "group" and p not in men and x["scenes"])
+        counted = sorted(p for p, x in who.items() if p != "group" and p not in men and (x["scenes"] or x["gone"]))
         return {"who": who, "line": line, "counted": counted, "ok": ok, "tot": tot, "by": by, "said": said}
 
     # --- read ---------------------------------------------------------------------------------------------
@@ -379,7 +428,7 @@ class VaultMixin:
         base = days[max(before)] if before else [0, 0] if not days else days[min(days)]
         judged = len(every) - len(left)
         return {"pct": 100 if every and not left else int(1000 * judged / len(every)) / 10 if every else 0, "judged": judged, "total": len(every),
-                "done": done, "performers": len(L["counted"]), "new": len({s for x in L["who"].values() for s in x["new"]}),
+                "done": done, "performers": len(L["counted"]), "new": len({s for x in L["who"].values() for s in x["new"]}), "out": self._vault_out_size(),
                 "size": {"n": n, "bytes": size, "hours": round(hours, 1), "grew": size - base[1], "since": None if before or not days else min(days)}}
 
     def _vault_next(self, L: dict) -> dict | None:
@@ -428,13 +477,16 @@ class VaultMixin:
                 "unnamed": sum(not r.get("vr") and r["tier"] != "rejected" and not self._people(r) for r in L["by"].values()),
                 "group": one("group") if "group" in L["who"] and L["who"]["group"]["asks"] else None}
 
+    def _vault_file(self, r: dict, x: dict) -> dict:
+        """Only what's on the tin. `x`: what's in the vault's file on it."""
+        times = x.get("at") or []
+        return {"scene_id": r["scene_id"], "title": r["title"], "date": r.get("date") or "", "studio": r.get("studio") or "", "performers": [n for _, n in self._people(r)][:6], "duration": r.get("duration"),
+                "size": r.get("size"), "res": (r.get("quality") or {}).get("res"), "moments": times, "thumbs": [f"/api/frame?key={x['key']}&t={t:g}" for t in times[:4]], "stream": self.stream_url(r["scene_id"], start=0)}
+
     def _vault_card(self, sid: str, pid: str, L: dict, d: dict, row: dict | None = None) -> dict:
         """One scene as you may see it: before your answer, only what's on the tin."""
         r, x, v = L["by"].get(sid) or row, d["scenes"].get(sid) or {}, self.store().map_get("vault_say", sid) or {}
-        times = x.get("at") or []
-        out = {"scene_id": sid, "pid": pid, "title": r["title"], "date": r.get("date") or "", "studio": r.get("studio") or "", "performers": [n for _, n in self._people(r)][:6], "duration": r.get("duration"),
-               "size": r.get("size"), "res": (r.get("quality") or {}).get("res"), "moments": times, "thumbs": [f"/api/frame?key={x['key']}&t={t:g}" for t in times[:4]] if x else [], "stream": self.stream_url(sid, start=0),
-               "new": sid in L["who"].get(pid, {}).get("new", ()), "say": v.get("say")}
+        out = {**self._vault_file(r, x), "pid": pid, "new": sid in L["who"].get(pid, {}).get("new", ()), "say": v.get("say")}
         if v.get("say"):
             out["seen"] = self._vault_reveal(sid, pid, L, d)
         return out
@@ -528,6 +580,8 @@ class VaultMixin:
                 rec.update(first=now, parts=[x["c"], x["m"], x["p"][p], x["q"]], above=bool(L["tot"].get(sid, {}).get(p, 0) >= L["line"]))
             self._vault_start(pid, L)
             st.map_set("vault_say", sid, rec)
+            if sid in st.map_all("vault_keep"):                       # (kept when you'd said no before: asked again)
+                st.map_delete("vault_keep", sid)
             self._vault_note_size()
         return self._vault_after(pid, sid, L["by"].get(sid))
 
@@ -585,6 +639,8 @@ class VaultMixin:
             old = next((say[str(s)] for s in gone if (say.get(str(s)) or {}).get("say")), None)
             if old and not (say.get(str(keep)) or {}).get("say"):
                 st.map_set("vault_say", str(keep), {k: v for k, v in old.items() if k != "prev"})
+                if any(str(s) in st.map_all("vault_keep") for s in gone):
+                    st.map_set("vault_keep", str(keep), time.time())
                 swap = {str(s): str(keep) for s in gone}
                 for p, r in list(st.map_all("vault_round").items()):
                     n = {k: list(dict.fromkeys(swap.get(s, s) for s in r.get(k, []))) for k in ("ids", "more", "new", "later")}
