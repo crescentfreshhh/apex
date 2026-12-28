@@ -471,10 +471,17 @@ class VaultMixin:
 
         days = sorted(self.store().map_all("vault_days").items())
         sg = d.get("suggest")
+        shown, men, unnamed, waiting = [p for p in self._vault_order(L) if L["who"][p]["asks"] or L["who"][p]["in"]], self._vault_men(), 0, set()
+        for s, r in L["by"].items():
+            if r.get("vr") or r["tier"] == "rejected":
+                continue
+            who = [p for p, _ in self._people(r)]
+            unnamed += not who
+            if len(who) < GROUP and s not in d["scenes"]:                         # nothing to go by yet
+                waiting.update(who)
         return {"ready": True, **self._vault_progress(L), "next": self._vault_next(L), "balance": self._vault_balance(), "names": NAMES,
                 "suggest": sg if sg and sg["balance"] != self._vault_balance() else None, "days": [[k, *v] for k, v in days][-400:],
-                "list": [one(p) for p in self._vault_order(L) if L["who"][p]["asks"] or L["who"][p]["in"]],
-                "unnamed": sum(not r.get("vr") and r["tier"] != "rejected" and not self._people(r) for r in L["by"].values()),
+                "list": [one(p) for p in shown], "unnamed": unnamed, "waiting": len(waiting - men - set(shown)),
                 "group": one("group") if "group" in L["who"] and L["who"]["group"]["asks"] else None}
 
     def _vault_file(self, r: dict, x: dict) -> dict:

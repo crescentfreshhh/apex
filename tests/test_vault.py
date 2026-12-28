@@ -203,6 +203,22 @@ def test_everyone_with_a_scene_counts_and_so_does_who_comes_later(lib):
     assert s.vault()["performers"] == was["performers"]
 
 
+def test_who_is_still_to_come_is_counted_until_their_scene_is_scored(lib, monkeypatch):
+    s = lib.s
+    assert s.vault()["waiting"] == 0
+    monkeypatch.setattr(type(s), "_vault_men", lambda self: {"m1"})
+    for sid, tier, who, tags in (("w1", NONE, ["p80", "m1"], []), ("w2", LEG, ["p80", "p1"], []), ("w3", REJ, ["p81"], []),
+                                 ("w4", LEG, ["p82"], ["Virtual Reality"]), ("w5", LEG, ["p83", "p84", "p85"], [])):
+        lib.stash.s[sid] = {**_sc(tier, [(p, p.upper()) for p in who], tags=tags), "tag_ids": [], "duration": 1800}
+    s._catalogue_all(refresh=True)                                                            # there, but no frames yet
+    d = s.vault()
+    assert d["waiting"] == 1 and "p80" not in [x["id"] for x in d["list"]]                    # not a man, a reject's, VR's, a group's, or someone on the list
+    lib.good.update(dict.fromkeys(("w2", "w3", "w4", "w5"), 0.0))
+    lib.add("w1", lib.stash.s["w1"], 0.0)
+    d = s.vault()
+    assert d["waiting"] == 0 and next(x for x in d["list"] if x["id"] == "p80")["state"] == "fresh"
+
+
 def test_men_do_not_count(lib, monkeypatch):
     s = lib.s
     monkeypatch.setattr(type(s), "_vault_men", lambda self: {"p2"})
