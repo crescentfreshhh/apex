@@ -182,7 +182,36 @@ def test_ten_each_of_the_best(lib):
     every = {x for i in range(7) for x in _open(s, f"p{i}")}
     assert not every & {"bad", "vr", "trio"} and "duo" in _open(s, "p0") and "duo" in _open(s, "p1")
     assert _open(s, "group") == ["trio"] and d["group"]["n"] == 1
-    assert not next(x for x in d["list"] if x["id"] == "p5")["counts"]                       # nothing above the line: optional
+    assert all(x["counts"] for x in d["list"]) and d["performers"] == len(d["list"]) and d["total"] == len(every)      # everyone, whatever their best is
+
+
+def test_everyone_with_a_scene_counts_and_so_does_who_comes_later(lib):
+    s = lib.s
+    s.store().map_set("vault_set", "counted", ["p1"])                                        # (it used to be fixed at your first answer)
+    s.vault_answer("p1", _open(s, "p1")[0], "no")
+    was = s.vault()
+    assert was["performers"] == len(was["list"]) > 5 and 0 < was["pct"] < 100
+    lib.add("late", {**_sc(NONE, [("p77", "Name 77")]), "duration": 1800}, 0.0)               # nothing special, by someone new
+    d = s.vault()
+    assert (d["performers"], d["total"], d["judged"], d["done"]) == (was["performers"] + 1, was["total"] + 1, was["judged"], was["done"])
+    assert next(x for x in d["list"] if x["id"] == "p77")["state"] == "fresh" and d["new"] == was["new"]
+    s.grade_scene("late", "merveilleuse")                                                     # in by another way: nothing left to ask
+    d = s.vault()
+    assert (d["performers"], d["total"], d["done"]) == (was["performers"] + 1, was["total"], was["done"] + 1)
+    assert next(x for x in d["list"] if x["id"] == "p77")["state"] == "done"
+    s.grade_scene("late", "reject")
+    assert s.vault()["performers"] == was["performers"]
+
+
+def test_men_do_not_count(lib, monkeypatch):
+    s = lib.s
+    monkeypatch.setattr(type(s), "_vault_men", lambda self: {"p2"})
+    s.store().map_set("top_stays", "nothing", {"at": 0})
+    d = json.loads(s._vault_path().read_text())
+    s._vault_path().write_text(json.dumps({**d, "sig": "before"}))
+    s.vault_run()
+    d = s.vault()
+    assert [x["id"] for x in d["list"] if not x["counts"]] == ["p2"] and d["performers"] == len(d["list"]) - 1
 
 
 def test_a_card_says_what_the_file_is(lib):

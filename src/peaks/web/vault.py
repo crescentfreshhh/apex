@@ -8,7 +8,7 @@ The scores are worked out in the background (`highlights_warm`) and kept in stat
 any balance; a page only reads them. What you did is in the store:
   vault_say    scene → {"say": yes | no | None, "first", "at", "pid", "parts", "above", "prev"}
   vault_round  performer → {"ids": their fixed list, "more", "new", "later", "at"}
-  vault_set    "at": where you were · "balance" · "counted": whose lists make up the 100%
+  vault_set    "at": where you were · "balance"
   vault_days   day → [Merveilleuses, bytes]
 
 Names that are really tags (`_excluded_performers`) aren't performers here.
@@ -258,7 +258,7 @@ class VaultMixin:
             ids = [r["scene_id"] for r in g["scenes"]]
             if any((say.get(s) or {}).get("say") for s in ids):
                 twins.update(dict.fromkeys(ids))
-        counted, add = set(L["counted"]), {}
+        add = {}
         for s, since in d["seen"].items():
             if s not in L["ok"] or not isinstance(since, dict) or not any(since.values()) or s in say or s in twins:
                 continue
@@ -267,15 +267,10 @@ class VaultMixin:
                 if v < L["line"] or p == "group" or t <= 0:
                     continue
                 r = add.get(p) or rounds.get(p)
-                if r is None:
-                    if p not in d["men"]:
-                        counted.add(p)
-                elif t > r["at"] and s not in r["ids"] + r.get("more", []) + r.get("new", []):
+                if r is not None and t > r["at"] and s not in r["ids"] + r.get("more", []) + r.get("new", []):
                     add[p] = {**r, "new": [*r.get("new", []), s]}
         if add:
             st.map_set_many("vault_round", add)
-        if counted != set(L["counted"]):
-            st.map_set("vault_set", "counted", sorted(counted))
 
     def _vault_note_size(self) -> None:
         n, size, _ = self._vault_size()
@@ -297,7 +292,7 @@ class VaultMixin:
 
     def _vault_lists(self) -> dict:
         """Everything as it stands: {"who": performer → {"ids" their list, "open", "judged", "new", "extra", …},
-        "line", "counted", "ok": scenes that can be asked about}. Remembered until something changes."""
+        "line", "counted": everyone with a scene of their own, "ok": scenes that can be asked about}. Remembered until something changes."""
         d, st = self._vault_read(), self.store()
         rows = self._catalogue_all()
         key = (id(d), id(rows), len(rows), self.__dict__.get("_cat_ver", 0), self.__dict__.get("_cat_edit_seq", 0),
@@ -346,7 +341,7 @@ class VaultMixin:
                 theirs.setdefault(p, []).append((v, s))
         names = dict(x for r in rows for x in self._people(r))
         who = {}
-        for p in {*theirs, *rounds}:
+        for p in {*theirs, *rounds, *inn}:                                   # (`inn`: all theirs may be in already)
             if p != "group" and p not in names:
                 continue
             mine = [s for _, s in sorted(theirs.get(p, ()), key=lambda x: (-x[0], x[1]))]
@@ -365,8 +360,7 @@ class VaultMixin:
                       "started": r is not None, "extra": sum(s not in asked and s not in said for s in mine),
                       "in": inn.get(p, 0) + sum(s in said and by[s]["tier"] == "merveilleuse" for s in mine),
                       "best": max((tot[s][p] for s in mine if s not in said), default=0.0), "scenes": len(mine) + inn.get(p, 0), "name": "Group scenes" if p == "group" else names[p]}
-        kept = st.map_get("vault_set", "counted")
-        counted = [p for p in kept if p in who] if kept is not None else sorted(p for p, x in who.items() if p != "group" and p not in men and x["best"] >= line)
+        counted = sorted(p for p, x in who.items() if p != "group" and p not in men and x["scenes"])
         return {"who": who, "line": line, "counted": counted, "ok": ok, "tot": tot, "by": by, "said": said}
 
     # --- read ---------------------------------------------------------------------------------------------
@@ -389,7 +383,7 @@ class VaultMixin:
         before = [d for d in days if d <= week]
         base = days[max(before)] if before else [0, 0] if not days else days[min(days)]
         judged = len(every) - len(left)
-        return {"pct": 100 if every and not left else int(100 * judged / len(every)) if every else 0, "judged": judged, "total": len(every),
+        return {"pct": 100 if every and not left else int(1000 * judged / len(every)) / 10 if every else 0, "judged": judged, "total": len(every),
                 "done": done, "performers": len(L["counted"]), "new": len({s for x in L["who"].values() for s in x["new"]}),
                 "size": {"n": n, "bytes": size, "hours": round(hours, 1), "grew": size - base[1], "since": None if before or not days else min(days)}}
 
@@ -429,7 +423,7 @@ class VaultMixin:
             n, left = len(x["asks"]), len(x["open"])
             return {"id": p, "name": x["name"], "n": n, "judged": n - left, "in": x["in"], "new": len(x["new"]), "scenes": x["scenes"], "counts": p in counted,
                     "photo": 0 if p == "group" else self.performer_photo_version(p),
-                    "state": "done" if n and not left else "going" if x["started"] else "fresh"}
+                    "state": "done" if not left else "going" if x["started"] else "fresh"}
 
         days = sorted(self.store().map_all("vault_days").items())
         sg = d.get("suggest")
@@ -504,8 +498,6 @@ class VaultMixin:
         if r is None:
             x = L["who"][pid]
             r = {"ids": list(x["ids"]), "more": [], "new": [], "later": [], "at": time.time()}
-            if self.store().map_get("vault_set", "counted") is None:         # your first answer: what 100% is made of holds still too
-                self.store().map_set("vault_set", "counted", L["counted"])
             self.store().map_set("vault_round", pid, r)
         return r
 

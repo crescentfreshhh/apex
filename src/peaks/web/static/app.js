@@ -11892,7 +11892,7 @@ function vtPeople() {
   const main = shown.filter((p) => p.counts), opt = shown.filter((p) => !p.counts);
   const group = d.group && !q && (vt.show === "all" || vt.show === d.group.state) ? d.group : null;
   box.innerHTML = (main.length ? `<div class="vt-ps">${main.map(card).join("")}</div>` : "")
-    + (opt.length || group ? `<h3>Optional</h3><p class="cap">These don't count towards the ${"%"}: scenes with three or more performers, and anyone without a scene that stands out yet.</p><div class="vt-ps">${group ? card(group) : ""}${opt.map(card).join("")}</div>` : "")
+    + (opt.length || group ? `<h3>Optional</h3><p class="cap">These don't count towards the ${"%"}: scenes with three or more performers, and men.</p><div class="vt-ps">${group ? card(group) : ""}${opt.map(card).join("")}</div>` : "")
     + (!shown.length && !group ? `<p class="dim">Nobody here${q ? " by that name" : ""}.</p>` : "") + (L.length > vt.max ? `<button class="btn" data-vt-more>Show more (${(L.length - vt.max).toLocaleString()})</button>` : "");
   laneWatch(box);
 }
