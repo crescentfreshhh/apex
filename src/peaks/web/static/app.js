@@ -11999,7 +11999,7 @@ function vtShow() {
 }
 function vtGo(i, t = null) {
   const it = vt.who.items[i]; if (!it) return;
-  vt.i = i; vt.full = null; vtDraw(); vtPlayer(it, t); vtPlace();
+  vt.i = i; vt.full = null; vt.came = performance.now(); vtDraw(); vtPlayer(it, t); vtPlace();
   const nx = vt.who.items.find((x, k) => k > i && !x.say); (nx?.thumbs || []).slice(0, 1).forEach((u) => lanePrefetch(u));
 }
 function vtPlayer(it, t) {
@@ -12054,8 +12054,7 @@ function vtDraw() {
   $("#vt-who").textContent = w.name; $("#vt-n").textContent = left ? `${n - left} of ${n} judged` : "Done";
   $("#vt-all").innerHTML = `<b>${p.pct}%</b> overall<span> · ${vtSizeWords(p.size)}</span>`;
   const who = it.performers.join(", "), said = it.say ? (it.say === "yes" ? "In the vault" : "Not this one") : "";
-  const s = it.seen, sum = vt.sum && !left ? `<div class="vt-sum"><b>${esc(w.name)} is done.</b> ${plural(w.items.filter((x) => x.say === "yes").length, "scene")} admitted.${w.of ? ` Peaks agreed with ${w.agreed} of ${w.of}.` : ""}
-      <span class="row"><button class="btn pri" data-vt-next>Next performer</button></span></div>` : "";
+  const s = it.seen, sum = vt.sum && !left ? `<div class="vt-sum"><b>${esc(w.name)} is done.</b> ${plural(w.items.filter((x) => x.say === "yes").length, "scene")} admitted.${w.of ? ` Peaks agreed with ${w.agreed} of ${w.of}.` : ""}</div>` : "";
   const file = [it.res ? `<b>${esc(it.res)}</b>` : "", it.size ? esc(fmtBytes(it.size)) : ""].filter(Boolean).join(" · "), name = it.title || "Scene " + it.scene_id;
   $("#vt-file").innerHTML = file; $("#vt-file").hidden = !file;
   $("#vt-say").innerHTML = `<div class="vt-tl"><b class="${vt.full === it.scene_id ? "full" : ""}" title="${esc(name)}" data-vt-full>${esc(name)}</b><span>${[who, it.studio, it.date].filter(Boolean).map(esc).join(" · ")}</span></div>`
@@ -12063,9 +12062,10 @@ function vtDraw() {
         <div class="vt-bars">${Object.entries(w.names || vt.names).map(([a, x]) => `<div title="${esc(x)}: ${s.parts[a]} out of 100"><span>${esc(x)}</span><span class="vt-meter"><i style="width:${s.parts[a]}%"></i></span></div>`).join("")}</div>
         <p>${s.why.map(esc).join(". ")}.${s.unknown.length ? ` <em>Not measured yet: ${s.unknown.join(", ")}.</em>` : ""}</p>` : `<div class="vt-sc"><span>${said}<small>${it.busy ? "Saving…" : ""}</small></span></div>`}
         ${it.say === "yes" && !it.busy ? `<div class="ts-taps"><span>What tipped it?</span>${Object.entries(TIP).map(([g, x]) => `<button class="ts-tap" data-ts-tap="${g}" data-sid="${esc(it.scene_id)}" aria-pressed="false">${x}</button>`).join("")}</div>` : ""}</div>` : "") + sum;
-  const mom = it.moments.length > 1 ? `<button class="btn vt-mo" data-vt-moment>Next moment <small>${(vt.m || 0) + 1} of ${it.moments.length}</small>${k("N")}</button>` : "";
-  $("#vt-acts").innerHTML = mom + (it.say ? `<button class="btn" data-vt-undo ${it.busy ? "disabled" : ""}>Undo${k("Z")}</button>${sum ? "" : `<button class="btn pri vt-wide" data-vt-on>${left ? "Next scene" : "Finish"}${k("↵")}</button>`}`
-    : `<button class="btn" data-vt-say="no">Not this one${k("X")}</button><button class="btn" data-vt-say="later">Later${k("L")}</button><button class="btn pri" data-vt-say="yes">Admit${k("A")}</button>`);
+  // Undo only ever comes up where "Next moment" was: never under the mouse after an answer, "Next scene" or "Finish"
+  const more = it.moments.length > 1, mom = `<button class="btn vt-mo" data-vt-moment ${more ? "" : "disabled"}>Next moment ${more ? `<small>${(vt.m || 0) + 1} of ${it.moments.length}</small>` : ""}${k("N")}</button>`;
+  $("#vt-acts").innerHTML = it.say ? `<button class="btn vt-un" data-vt-undo ${it.busy ? "disabled" : ""}>Undo${k("Z")}</button>${mom}<button class="btn pri vt-wide" ${sum ? "data-vt-next" : "data-vt-on"}>${sum ? "Next performer" : left ? "Next scene" : "Finish"}${k("↵")}</button>`
+    : `${mom}<button class="btn" data-vt-say="no">Not this one${k("X")}</button><button class="btn" data-vt-say="later">Later${k("L")}</button><button class="btn pri" data-vt-say="yes">Admit${k("A")}</button>`;
   $("#vt-play").classList.toggle("said", !!it.say);
   let line = false;
   if (document.body.classList.contains("phone")) return void ($("#vt-list").innerHTML = "");        // not shown there, and it can be long
@@ -12135,7 +12135,7 @@ addEventListener("pagehide", () => { if (vtOn()) vtPlace(true); });
 $("#vt-play")?.addEventListener("click", (e) => {
   const q = (s) => e.target.closest(s), v = $("#vt-v");
   if (q("#vt-back")) return vtBack();
-  if (q("[data-vt-say]")) return vtSay(q("[data-vt-say]").dataset.vtSay);
+  if (q("[data-vt-say]")) return performance.now() - (vt.came || 0) < 400 ? undefined : vtSay(q("[data-vt-say]").dataset.vtSay);
   if (q("[data-vt-undo]")) return vtUndo();
   if (q("[data-vt-on]")) return vtNext();
   if (q("[data-vt-next]")) return vtNextWho();
