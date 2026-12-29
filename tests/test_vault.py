@@ -380,6 +380,18 @@ def test_carry_on_where_you_were(lib):
     assert n["pid"] == "p3" and n["scene_id"] in _open(s, "p3") and n["t"] is None and ids[4] not in _open(s, "p3")
 
 
+def test_a_place_to_go_back_to_or_only_who_is_next(lib):
+    s = lib.s
+    n = s.vault()["next"]
+    assert not n["here"] and n["after"] is None
+    s.vault_place("p3", _open(s, "p3")[1], 5.0)
+    assert s.vault()["next"]["here"]
+    for x in _open(s, "p3"):
+        s.vault_answer("p3", x, "no")
+    n = s.vault()["next"]
+    assert not n["here"] and n["after"] == "p3" and n["pid"] != "p3"
+
+
 def test_later_goes_to_the_end(lib):
     s = lib.s
     ids = _open(s, "p4")

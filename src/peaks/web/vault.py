@@ -432,14 +432,15 @@ class VaultMixin:
                 "size": {"n": n, "bytes": size, "hours": round(hours, 1), "grew": size - base[1], "since": None if before or not days else min(days)}}
 
     def _vault_next(self, L: dict) -> dict | None:
-        """Where to carry on: the scene you were on, or what comes after it."""
+        """Where to carry on: the scene you were on (`here`), or what comes after it. The page goes by its
+        own order for who's next, from who you were on last (`after`)."""
         at, who = self.store().map_get("vault_set", "at") or {}, L["who"]
         p = str(at.get("pid") or "")
         if p in who and who[p]["open"]:
             s, same = str(at.get("scene_id")), str(at.get("scene_id")) in who[p]["open"]
-            return {"pid": p, "name": who[p]["name"], "scene_id": s if same else who[p]["open"][0], "t": at.get("t") if same else None, "again": True}
+            return {"pid": p, "name": who[p]["name"], "scene_id": s if same else who[p]["open"][0], "t": at.get("t") if same else None, "again": True, "here": True, "after": None}
         p = next((x for x in self._vault_order(L) if who[x]["open"] and x in set(L["counted"])), None)
-        return None if p is None else {"pid": p, "name": who[p]["name"], "scene_id": who[p]["open"][0], "t": None, "again": bool(at)}
+        return None if p is None else {"pid": p, "name": who[p]["name"], "scene_id": who[p]["open"][0], "t": None, "again": bool(at), "here": False, "after": str(at["pid"]) if at.get("pid") else None}
 
     def _vault_order(self, L: dict) -> list[str]:
         counted = set(L["counted"])
