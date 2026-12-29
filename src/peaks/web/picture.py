@@ -240,7 +240,7 @@ class PictureMixin:
         owed += sorted((r for r in rows if r.get("vr") and r["scene_id"] not in fresh and self._pic_needs(r)),
                        key=lambda r: vr_rank.get(r["tier"], 3))
         fresh |= {r["scene_id"] for r in owed}
-        vault = {s: i for i, s in enumerate(self.vault_measure_ids())}      # what you'll be asked about for the vault
+        vault = {s: i for i, s in enumerate(self.vault_picture_ids())}      # what you'll be asked about for the vault
         near = sorted((r for r in rows if r["scene_id"] in vault and r["scene_id"] not in fresh and not r.get("vr") and r["tier"] != "rejected" and self._pic_needs(r)),
                       key=lambda r: vault[r["scene_id"]])
         owed += near

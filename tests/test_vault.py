@@ -240,6 +240,31 @@ def test_a_card_says_what_the_file_is(lib):
     assert got[a] == "1080p" and got[b] is None
 
 
+def test_every_file_says_how_good_its_picture_is(lib, monkeypatch):
+    s = lib.s
+    monkeypatch.setattr(type(s), "picture_scores", lambda self: {"s1x0": {"score": 81.6}, "s1x1": {"score": None}})
+    d = {x["scene_id"]: x for x in s.vault_of("p1")["items"]}
+    assert d["s1x0"]["pic"] == 82 and d["s1x1"]["pic"] is None and d["s1x2"]["pic"] is None and "seen" not in d["s1x0"]
+    r = s.vault_answer("p1", "s1x0", "no")["item"]
+    assert r["pic"] == 82 and "Picture" not in " ".join(r["seen"]["why"])
+    assert [x["pic"] for x in s.vault_out()["items"]] == [82]
+
+
+def test_all_there_is_to_judge_gets_its_picture_measured(lib, monkeypatch):
+    s = lib.s
+    s.vault_answer("p5", _open(s, "p5")[0], "no")                                              # the weakest, but you've started
+    ids, left = s.vault_picture_ids(), {x for p in s._vault_lists()["who"].values() for x in p["open"]}
+    n = len(_open(s, "p5"))
+    assert set(ids[:n]) == set(_open(s, "p5")) and set(ids[:len(left)]) == left and not {"bad", "vr"} & set(ids)
+    top = s._vault_lists()["tot"]
+    rest = [max(top[x].values()) for x in ids[n:len(left)]]
+    assert rest == sorted(rest, reverse=True) and ids[len(left):] == [x for x in s.vault_measure_ids() if x not in left]
+    monkeypatch.setattr(type(s), "_pic_needs", lambda self, r: r["scene_id"] != ids[0])
+    owed, rest = s._pic_todo_raw(s._catalogue_all())
+    got = [r["scene_id"] for r in owed if not r.get("vr")]
+    assert got == ids[1:] and rest == [] and "bad" not in got
+
+
 def test_a_grade_does_not_move_a_score(lib):
     s = lib.s
     was = s._vault_read()["scenes"]["s1x0"]
@@ -452,7 +477,7 @@ def test_reading_writes_nothing(lib):
     s.vault_answer("p1", _open(s, "p1")[0], "no")
     s.vault_run()
     before = {n: json.dumps(s.store().map_all(n)) for n in ("vault_say", "vault_round", "vault_set", "vault_days")}, s._vault_path().stat().st_mtime_ns
-    s.vault(), s.vault_of("p2"), s.vault_of("group"), s.vault_of("new"), s.vault_measure_ids()
+    s.vault(), s.vault_of("p2"), s.vault_of("group"), s.vault_of("new"), s.vault_measure_ids(), s.vault_picture_ids()
     assert not s.vault_run()
     assert before == ({n: json.dumps(s.store().map_all(n)) for n in before[0]}, s._vault_path().stat().st_mtime_ns)
 

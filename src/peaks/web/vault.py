@@ -488,8 +488,10 @@ class VaultMixin:
     def _vault_file(self, r: dict, x: dict) -> dict:
         """Only what's on the tin. `x`: what's in the vault's file on it."""
         times = x.get("at") or []
+        pic = (self.picture_scores().get(r["scene_id"]) or {}).get("score")
+        pic = x.get("pic") if pic is None else pic
         return {"scene_id": r["scene_id"], "title": r["title"], "date": r.get("date") or "", "studio": r.get("studio") or "", "performers": [n for _, n in self._people(r)][:6], "duration": r.get("duration"),
-                "size": r.get("size"), "res": (r.get("quality") or {}).get("res"), "moments": times, "thumbs": [f"/api/frame?key={x['key']}&t={t:g}" for t in times[:4]], "stream": self.stream_url(r["scene_id"], start=0)}
+                "size": r.get("size"), "res": (r.get("quality") or {}).get("res"), "pic": None if pic is None else round(pic), "moments": times, "thumbs": [f"/api/frame?key={x['key']}&t={t:g}" for t in times[:4]], "stream": self.stream_url(r["scene_id"], start=0)}
 
     def _vault_card(self, sid: str, pid: str, L: dict, d: dict, row: dict | None = None) -> dict:
         """One scene as you may see it: before your answer, only what's on the tin."""
@@ -513,8 +515,6 @@ class VaultMixin:
         b = x["beats"].get(p)
         if b is not None and abs(b) >= 0.08:
             why.append("Better than their usual scene" if b > 0 else "Weaker than their usual scene")
-        if x["pic"] is not None:
-            why.append(f"Picture {x['pic']} out of 100")
         if x["lit"] is not None and (x["lit"] >= 0.75 or x["lit"] <= 0.25):
             why.append("Lit like your best scenes" if x["lit"] >= 0.75 else "Lit unlike your best scenes")
         unknown = [n for n, k in (("concepts", x["ck"]), ("picture", x["pic"] is not None), ("lighting", x["lit"] is not None)) if not k]
@@ -637,6 +637,20 @@ class VaultMixin:
         if hit is None or hit[0] is not L:
             top = {s: max(L["tot"][s].values()) for x in L["who"].values() for s in x["ids"] if s in L["tot"]}
             hit = self._vault_near = (L, sorted((s for s, v in top.items() if v >= L["line"] - NEAR), key=lambda s: (-top[s], s)))
+        return hit[1]
+
+    def vault_picture_ids(self) -> list[str]:
+        """Whose picture is measured before the rest, for the score on every file: all you still have to judge,
+        the performers you've started first, best first; then what else is near the line."""
+        L = self._vault_lists()
+        hit = self.__dict__.get("_vault_pics")
+        if hit is None or hit[0] is not L:
+            first: dict[str, bool] = {}
+            for x in L["who"].values():
+                for s in x["open"]:
+                    first[s] = first.get(s, False) or x["started"]
+            order = sorted(first, key=lambda s: (not first[s], -max(L["tot"][s].values()), s))
+            hit = self._vault_pics = (L, list(dict.fromkeys([*order, *self.vault_measure_ids()])))
         return hit[1]
 
     def vault_carry(self, gone: list[str], keep: str) -> None:

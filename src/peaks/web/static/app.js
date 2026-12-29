@@ -12049,13 +12049,15 @@ function vtMoment() {                                      // best first, then t
   vtSeek(it.moments[vt.m]); $("#vt-v").play().catch(() => {}); vtMomentLabel();
 }
 function vtMomentLabel() { const b = $("[data-vt-moment] small"), it = vtNow(); if (b && it) b.textContent = `${(vt.m || 0) + 1} of ${it.moments.length}`; }
+// how good the picture is, out of 100: not what Peaks makes of the scene
+const vtPic = (it) => `<b>Picture ${it.pic ?? "–"}</b>`;
 function vtDraw() {
   const w = vt.who, it = vtNow(), left = w.items.filter((x) => !x.say).length, n = w.items.length, p = w.progress, k = (x) => `<kbd>${x}</kbd>`;
   $("#vt-who").textContent = w.name; $("#vt-n").textContent = left ? `${n - left} of ${n} judged` : "Done";
   $("#vt-all").innerHTML = `<b>${p.pct}%</b> overall<span> · ${vtSizeWords(p.size)}</span>`;
   const who = it.performers.join(", "), said = it.say ? (it.say === "yes" ? "In the vault" : "Not this one") : "";
   const s = it.seen, sum = vt.sum && !left ? `<div class="vt-sum"><b>${esc(w.name)} is done.</b> ${plural(w.items.filter((x) => x.say === "yes").length, "scene")} admitted.${w.of ? ` Peaks agreed with ${w.agreed} of ${w.of}.` : ""}</div>` : "";
-  const file = [it.res ? `<b>${esc(it.res)}</b>` : "", it.size ? esc(fmtBytes(it.size)) : ""].filter(Boolean).join(" · "), name = it.title || "Scene " + it.scene_id;
+  const file = [it.res ? `<b>${esc(it.res)}</b>` : "", it.size ? esc(fmtBytes(it.size)) : "", vtPic(it)].filter(Boolean).join(" · "), name = it.title || "Scene " + it.scene_id;
   $("#vt-file").innerHTML = file; $("#vt-file").hidden = !file;
   $("#vt-say").innerHTML = `<div class="vt-tl"><b class="${vt.full === it.scene_id ? "full" : ""}" title="${esc(name)}" data-vt-full>${esc(name)}</b><span>${[who, it.studio, it.date].filter(Boolean).map(esc).join(" · ")}</span></div>`
     + (it.say ? `<div class="vt-seen">${s ? `<div class="vt-sc"><b>${s.score}</b><span>${said}<small>${s.above ? "Peaks would have admitted it" : "Peaks wouldn't have admitted it"}</small></span></div>
@@ -12174,7 +12176,7 @@ document.addEventListener("keydown", (e) => {
 // say what any of them is graded. Everything's ticked until you untick it; only what's listed here can go
 const vo = { on: false, d: null, items: [], off: new Set(), done: {}, sort: "size", seq: 0, job: null, busy: false };
 const voIds = () => (vo.d?.ids || []).filter(([s]) => !vo.done[s]), voOn = () => voIds().filter(([s]) => !vo.off.has(s)), voSum = (L) => L.reduce((a, x) => a + x[2], 0);
-const voItem = (sid) => vo.items.find((x) => x.scene_id === sid), voWhat = (it) => [it.res, fmtBytes(it.size), it.duration ? vtClock(it.duration) : "", it.files > 1 ? `${it.files} files` : ""].filter(Boolean).map(esc).join(" · ");
+const voItem = (sid) => vo.items.find((x) => x.scene_id === sid), voWhat = (it) => [it.res, fmtBytes(it.size), it.duration ? vtClock(it.duration) : "", it.files > 1 ? `${it.files} files` : ""].filter(Boolean).map(esc).concat(vtPic(it)).join(" · ");
 async function voOpen(fresh = false) {
   vo.on = true; $("#vt-home").hidden = true; $("#vo").hidden = false;
   if (fresh && !vo.job) { vo.off.clear(); vo.d = null; }
