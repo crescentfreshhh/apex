@@ -11845,7 +11845,7 @@ async function idleWarm() {
 setInterval(idleWarm, 5000);
 // --- the vault: each performer's scenes for Merveilleuse, best first, blind both ways -----------------------
 // The server never says what a nominee is graded now, and what Peaks made of it only once you've answered.
-const vt = { d: null, who: null, i: 0, seq: 0, undo: [], show: lsGet("peaks.vtShow") || "todo", sort: ["name", "scenes"].includes(lsGet("peaks.vtSort")) ? lsGet("peaks.vtSort") : "best", q: "", max: 120, omax: 120, scoring: false };
+const vt = { d: null, who: null, i: 0, seq: 0, undo: [], show: lsGet("peaks.vtShow") || "todo", sort: ["name", "scenes"].includes(lsGet("peaks.vtSort")) ? lsGet("peaks.vtSort") : "best", flip: lsGet("peaks.vtFlip") || {}, q: "", max: 120, omax: 120, scoring: false };
 const vtPost = (what, body, opts = {}) => api(`/api/vault/${what}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), ...opts });
 const vtOn = () => curView === "vault" && !!vt.who, vtNow = () => (vt.who ? vt.who.items[vt.i] : null);
 const vtClock = (t) => { t = Math.max(0, Math.floor(t || 0)); const m = Math.floor(t / 60) % 60, h = Math.floor(t / 3600); return `${h ? h + ":" + String(m).padStart(2, "0") : m}:${String(t % 60).padStart(2, "0")}`; };
@@ -11866,11 +11866,21 @@ async function vtHome() {
 const vtSizeWords = (s) => plural(s.n, "scene") + (s.bytes ? `, ${fmtBytes(s.bytes)}` : "");
 const vtGrew = (s) => (s.grew ? `${s.grew > 0 ? "+" : "−"}${fmtBytes(Math.abs(s.grew))} ${s.since ? "since you started" : "this week"}` : "");
 const vtByName = (a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-const VT_ORDER = { name: vtByName, scenes: (a, b) => b.scenes - a.scenes || vtByName(a, b) };       // strongest first comes that way from the server
-const vtSorted = (L) => (VT_ORDER[vt.sort] ? [...L].sort(VT_ORDER[vt.sort]) : L);
+// what each order is called, and the other way round. Strongest first comes that way from the server, those you've started
+// ahead of the rest: they stay ahead when it's turned round, as names stay A to Z among as many scenes
+const VT_ORDER = { best: ["Strength", "↓ Strongest first", "↑ Weakest first"], name: ["Name", "↓ A to Z", "↑ Z to A"], scenes: ["Scenes", "↓ Most first", "↑ Fewest first"] };
+const vtFlipped = () => !!vt.flip[vt.sort];
+function vtBy() {
+  const k = vtFlipped() ? -1 : 1;
+  return vt.sort === "name" ? (a, b) => k * vtByName(a, b) : vt.sort === "scenes" ? (a, b) => k * (b.scenes - a.scenes) || vtByName(a, b) : null;
+}
+function vtSorted(L) {
+  const by = vtBy(); if (by) return [...L].sort(by);
+  return vtFlipped() ? ["going", "fresh", "done"].flatMap((k) => L.filter((p) => p.state === k).reverse()) : L;
+}
 // who comes after them in the order and tab you chose, from the top again at the end. When the tab runs out: anyone left
 function vtFollowing(id) {
-  const by = VT_ORDER[vt.sort], left = vt.d.list.filter((p) => p.counts && p.state !== "done" && p.id !== id), tab = left.filter((p) => (vt.show === "new" ? p.new : p.state === vt.show));
+  const by = vtBy(), left = vt.d.list.filter((p) => p.counts && p.state !== "done" && p.id !== id), tab = left.filter((p) => (vt.show === "new" ? p.new : p.state === vt.show));
   const L = vtSorted(tab.length ? tab : left), was = by && id && (vt.d.list.find((p) => p.id === id) || (vt.who?.id === id && vt.who.name ? { id, name: vt.who.name, scenes: vt.who.items.length } : null));
   return (was && L.find((p) => by(p, was) > 0)) || L[0] || null;
 }
@@ -11896,7 +11906,7 @@ function vtHomeDraw() {
     ${d.unnamed ? `<div class="vt-note quiet"><span><b>${plural(d.unnamed, "scene")}</b> can't be on anyone's list: no performer is named, or only a tag like “Upscale”</span><button class="btn" data-vt-name>Name them</button></div>` : ""}
     <div class="vt-f"><div class="seg">${[["todo", `To judge <small>${todo.toLocaleString()}</small>`], ["going", "In progress"], ["fresh", "Not started"], ["new", "New"], ["done", "Done"]].map(([k, w]) => `<button class="cat-chip ${vt.show === k ? "on" : ""}" data-vt-show="${k}" aria-pressed="${vt.show === k}">${w}</button>`).join("")}</div>
       <input class="search" id="vt-q" type="search" placeholder="Find a performer" aria-label="Find a performer" value="${esc(vt.q)}">
-      <select id="vt-sort" aria-label="Order"><option value="best">Strongest first</option><option value="name">By name</option><option value="scenes">Most scenes</option></select>
+      <span class="vt-ord"><select id="vt-sort" aria-label="Sort by">${Object.entries(VT_ORDER).map(([k, [w]]) => `<option value="${k}">${w}</option>`).join("")}</select><button class="btn" data-vt-flip title="Turn the order round">${VT_ORDER[vt.sort][vtFlipped() ? 2 : 1]}</button></span>
       <button class="btn" data-vt-scoring aria-expanded="${vt.scoring}">Scoring</button></div>
     <div id="vt-scoring" ${vt.scoring ? "" : "hidden"}></div><div id="vt-people"></div>`;
   $("#vt-sort").value = vt.sort;
@@ -11924,7 +11934,7 @@ function vtScoring() {
   box.innerHTML = `<p class="cap">What counts most when Peaks puts everyone's scenes in order. The order of a list you've started doesn't change.</p>${Object.entries(d.names).map(([k, w]) =>
     `<label><span>${esc(w)}</span><input type="range" min="0" max="100" step="5" value="${d.balance[k]}" data-vt-bal="${k}"><output>${Math.round(100 * d.balance[k] / sum)}%</output></label>`).join("")}<button class="btn" data-vt-even>All equal</button>`;
 }
-function vtReorder() { const b = $("#vt-home .vt-go"); if (b) b.outerHTML = vtGoHTML(vtNextUp()); vtPeople(); }
+function vtReorder() { const b = $("#vt-home .vt-go"); if (b) b.outerHTML = vtGoHTML(vtNextUp()); const f = $("[data-vt-flip]"); if (f) f.textContent = VT_ORDER[vt.sort][vtFlipped() ? 2 : 1]; vtPeople(); }
 const vtBalance = () => Object.fromEntries([...document.querySelectorAll("[data-vt-bal]")].map((x) => [x.dataset.vtBal, +x.value]));
 async function vtSetBalance(balance) {
   try { vt.d = await vtPost("balance", { balance }); vtHomeDraw(); } catch (e) { toast(e.message, true); vtScoring(); }
@@ -11956,6 +11966,7 @@ $("#vt-home")?.addEventListener("click", (e) => {
   if (q("[data-vt-size]")) { vt.chart = !vt.chart; $("#vt-chart").hidden = !vt.chart; q("[data-vt-size]").setAttribute("aria-expanded", vt.chart); if (vt.chart) vtChart(); }
   if (q("[data-vt-use]")) return vtSetBalance(vt.d.suggest.balance);
   if (q("[data-vt-even]")) return vtSetBalance(Object.fromEntries(Object.keys(vt.d.names).map((k) => [k, 25])));
+  if (q("[data-vt-flip]")) { vt.flip = { ...vt.flip, [vt.sort]: !vtFlipped() }; lsSet("peaks.vtFlip", vt.flip); return vtReorder(); }
   if (q("[data-vt-more]")) { vt[q("[data-vt-more]").dataset.vtMore] += 240; vtPeople(); }
   if (q("[data-vt-scoring]")) { vt.scoring = !vt.scoring; $("#vt-scoring").hidden = !vt.scoring; q("[data-vt-scoring]").setAttribute("aria-expanded", vt.scoring); }
   const s = q("[data-vt-show]");
