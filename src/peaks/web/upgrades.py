@@ -33,6 +33,7 @@ TIER_FIRST = {"merveilleuse": 0, "legendaire": 1, "exceptionnelle": 2}
 DEFAULTS = {"url": "", "api_key": "", "min_seeders": 5, "excluded_studios": [], "auto": False,
             "per_day": 40, "research_days": 14, "categories": [], "qbt_category": ""}
 STALL_DAYS = 14
+NOT_ON_DESKTOP = "didn't look good on desktop"
 SEARCH_GAP = 3.0              # seconds between searches in the daily pass
 
 
@@ -142,7 +143,7 @@ class UpgradesMixin:
         return out
 
     def upgrade_wanted(self) -> list[dict]:
-        """Keepers that deserve a better copy, Légendaire first, then the ones
+        """Keepers that deserve a better copy: the ones you asked for in the Vault's desktop check, then Merveilleuse and Légendaire first, then the ones
         you like most, then the worst pictures."""
         s = self.upgrade_settings(reveal=True)
         excluded = {x.lower() for x in s["excluded_studios"]}
@@ -154,17 +155,18 @@ class UpgradesMixin:
             sig = self._scene_signals(self._catalogue_all())
         except Exception:  # noqa: BLE001
             sig = {}
-        out = []
+        out, asked = [], self.vault_better()                 # (you want a better one, whatever Peaks makes of the file)
         for r in self._catalogue_all():
-            if r["tier"] not in KEEPERS or (r.get("studio") or "").lower() in excluded or self._is_vr(r):
+            mine = r["scene_id"] in asked
+            if r["tier"] not in KEEPERS or (not mine and (r.get("studio") or "").lower() in excluded) or self._is_vr(r):
                 continue
             pic = pics.get(r["scene_id"])
-            reasons = self._upg_reasons(r, pic)
+            reasons = [NOT_ON_DESKTOP] * mine + self._upg_reasons(r, pic)
             if not reasons:
                 continue
             best = (sig.get(r["scene_id"]) or {}).get("best")
             out.append({"row": r, "reasons": reasons, "pic": pic, "best": best})
-        out.sort(key=lambda w: (TIER_FIRST[w["row"]["tier"]], -(w["best"] or 0),
+        out.sort(key=lambda w: (w["row"]["scene_id"] not in asked, TIER_FIRST[w["row"]["tier"]], -(w["best"] or 0),
                                 (w["pic"] or {}).get("score") or 100))
         return out
 
@@ -186,7 +188,7 @@ class UpgradesMixin:
             pic = self.picture_scores().get(sid)
         except Exception:  # noqa: BLE001
             pic = None
-        poor = self._upg_poor(pic)
+        poor = self._upg_poor(pic) or sid in self.vault_better()
         q = row.get("quality") or {}
         found, seen = [], set()
         for query in pw.queries_for(row):

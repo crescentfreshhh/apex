@@ -66,6 +66,7 @@ from .recipes import RecipesMixin
 from .findings import FindingsMixin
 from .topshelf import TopShelfMixin
 from .vault import VaultMixin
+from .vaultcheck import VaultCheckMixin
 from .vaultclear import VaultClearMixin
 from .cxcheckup import CheckupMixin
 from .cxkeep import ConceptKeepMixin
@@ -95,7 +96,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
               PictureMixin, UpgradesMixin, SeedJobsMixin, OrphansMixin,
               ArbiterMixin, MomentCheckMixin, TrendMixin, ConceptsMixin, ConceptGroupsMixin, ZoomMixin, LabMixin, SettleMixin,
               HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, PoseTrialMixin, EyeTestMixin, SecondLookMixin, CloserMixin, ConceptGradeMixin, RuleMixin, ConceptKeepMixin, ConceptCountMixin, BodyCheckMixin, DiscoverMixin, PerfGrabMixin, TimelineMixin, CriteriaMixin,
-              PickMarkersMixin, HeadsetMixin, HighlightsMixin, RecipesMixin, FindingsMixin, TopShelfMixin, VaultMixin, VaultClearMixin, CheckupMixin, ConceptViewsMixin):
+              PickMarkersMixin, HeadsetMixin, HighlightsMixin, RecipesMixin, FindingsMixin, TopShelfMixin, VaultMixin, VaultCheckMixin, VaultClearMixin, CheckupMixin, ConceptViewsMixin):
     @property
     def gpu(self) -> GpuLease:
         """The GPU lease (peaks.gpu): who holds the card, batches, text-search borrows."""

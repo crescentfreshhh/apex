@@ -960,16 +960,24 @@ def create_app(cfg=None):
             raise HTTPException(501, caps["reason"] or "this Stash version can't delete scenes")
         return _library_job(lambda j: service.vault_out_delete(j, items, confirm=True))
 
+    @app.get("/api/vault/check")
+    async def vault_check(n: int = 10):
+        """The desktop check: a random few of what you admitted on your phone."""
+        return await _side("hl", 4, _rcp, service.vault_check, n)
+
     @app.get("/api/vault/{pid}")
     async def vault_of(pid: str):
         return await _side("hl", 4, _rcp, service.vault_of, pid)
 
     @app.post("/api/vault/{what}")
     def vault_do(what: str, body: dict = Body(...)):
-        """answer (yes / no / undo) · no (a first one) · later · place · balance · keep (a scene you turned down isn't to be deleted)."""
+        """answer (yes / no / undo) · no (a first one) · later · place · balance · keep (a scene you turned down isn't to be deleted)
+        · good (the desktop check: looks good) · check (better / out / undo)."""
         pid, sid = str(body.get("pid") or ""), str(body.get("scene_id") or "")
-        do = {"answer": lambda: service.vault_answer(pid, sid, str(body.get("say") or "")), "no": lambda: service.vault_no(pid, sid),
+        do = {"answer": lambda: service.vault_answer(pid, sid, str(body.get("say") or ""), body.get("by")), "no": lambda: service.vault_no(pid, sid),
               "later": lambda: service.vault_later(pid, sid), "keep": lambda: service.vault_keep(sid, body.get("keep") is not False),
+              "good": lambda: service.vault_check_good(pid, sid, body.get("good") is not False),
+              "check": lambda: service.vault_check_say(pid, sid, None if body.get("say") == "undo" else str(body.get("say") or "")),
               "place": lambda: service.vault_place(pid, sid, body.get("t")), "balance": lambda: service.vault_set_balance(body.get("balance") or {})}.get(what)
         if do is None:
             raise HTTPException(404, "no such thing")
@@ -5066,7 +5074,7 @@ import re as _re
 # telemetry writes that still matter to the scheduler (the pause, the folder watch,
 # the seedbox jobs, stopping a job)
 _WAKES = ("/api/hold", "/api/watch", "/api/seedjob", "/api/jobs/")
-_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|topshelf/|vault/(no|later|more|place|balance|keep)$|recipes|concepts/[^/]+/(strict|secs)$|concepts-times$|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
+_TELEMETRY = _re.compile(r"^/api/(watching$|highlights/warm|topshelf/|vault/(no|later|more|place|balance|keep|good)$|recipes|concepts/[^/]+/(strict|secs)$|concepts-times$|board/exposure|taste/engage|hold|watch|jobs/|picture/(answer|rate)|floor|"
                          r"seedjobs?|prefs/|labels$|memory/|criteria$|scene/[^/]+/criteria|performer/[^/]+/criteria|"
                          r"moments/(check|feedback)|pick/|search/picks$)")
 

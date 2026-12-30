@@ -30,8 +30,8 @@ if (INSTALLED) {
 // writes that change what the library-management counts show
 // writes that change nothing a page shows (exposure pings, watching, 👍/👎, the pause
 // button, picture answers, job controls): they don't throw away every cached page
-const TELEMETRY_WRITES = /^\/api\/(board\/exposure|taste\/engage|hold|watch|jobs\/|picture\/(answer|rate)|vault\/(no|later|more|place|balance|keep)$|floor|seedjobs?|prefs\/|labels$|memory\/|moments\/(check|feedback)|pick\/)/;
-const LIBRARY_WRITES = /^\/api\/(vault\/(answer|out\/delete)$|catalogue\/(grade|restore|grade-bulk|restore-bulk|delete|tag-sync|train|keep)|verdicts\/|duplicates\/(resolve|ignore)|backups\/|ingest|scene\/)/;
+const TELEMETRY_WRITES = /^\/api\/(board\/exposure|taste\/engage|hold|watch|jobs\/|picture\/(answer|rate)|vault\/(no|later|more|place|balance|keep|good)$|floor|seedjobs?|prefs\/|labels$|memory\/|moments\/(check|feedback)|pick\/)/;
+const LIBRARY_WRITES = /^\/api\/(vault\/(answer|check|out\/delete)$|catalogue\/(grade|restore|grade-bulk|restore-bulk|delete|tag-sync|train|keep)|verdicts\/|duplicates\/(resolve|ignore)|backups\/|ingest|scene\/)/;
 // --- the page cache: never wait on a page you've seen ---------------------------
 // GETs remember their last answer (in memory, and in IndexedDB so a reopened app
 // draws at once). `swr(path, render)` draws from that copy immediately and again
@@ -11883,6 +11883,7 @@ function vtNextUp() {                                        // the big button: 
   const n = vt.d.next; if (!n || n.here) return n;
   const p = vtFollowing(n.after); return p ? { pid: p.id, name: p.name, again: n.again } : null;
 }
+const vtTally = (c) => `${c.n.toLocaleString()} checked, ${c.good.toLocaleString()} looked good`;
 const vtGoHTML = (n) => (n ? `<button class="btn pri vt-go" data-vt-go><b>${n.again ? "Continue" : "Start"}</b><span>${esc(n.name)}${n.t ? " · " + vtClock(n.t) : ""}</span></button>` : `<div class="vt-go done"><b>All done</b><span>New scenes will show up here</span></div>`);
 function vtHomeDraw() {
   const d = vt.d, M = esc(gradeName("merveilleuse")), box = $("#vt-home");
@@ -11896,6 +11897,7 @@ function vtHomeDraw() {
       <button class="vt-size" data-vt-size aria-expanded="${!!vt.chart}" title="How it grew"><small>${M}</small><b>${vtSizeWords(s)}</b><span>${s.n ? plural(s.hours < 10 ? s.hours : Math.round(s.hours), "hour") : "Nothing in it yet"}${vtGrew(s) ? " · " + vtGrew(s) : ""}</span></button></div>
     <div id="vt-chart" ${vt.chart ? "" : "hidden"}></div>
     ${d.new ? `<div class="vt-note"><span><b>${plural(d.new, "new scene")}</b> for performers you've started</span><button class="btn pri" data-vt-who="new">Judge new</button></div>` : ""}
+    ${d.check && (d.check.left || d.check.n) && !isPhone() ? `<div class="vt-note quiet"><span><b>Desktop check</b> · ${d.check.left ? `${d.check.left.toLocaleString()} to sample from` : "nothing left to sample"}<small>${d.check.n ? vtTally(d.check) : "Do the ones you admitted on your phone look good on a big screen?"}</small></span>${d.check.left ? `<button class="btn" data-vt-check>Check ${Math.min(10, d.check.left)}</button>` : ""}</div>` : ""}
     ${d.out?.n ? `<div class="vt-note quiet"><span><b>${plural(d.out.n, "scene")} you turned down</b>, ${fmtBytes(d.out.bytes)}</span><button class="btn" data-vt-out>Look through them</button></div>` : ""}
     ${sg ? `<div class="vt-note"><span><b>Your answers fit another balance better.</b> It puts a scene you admitted above one you didn't ${Math.round(100 * sg.now)}% of the time, against ${Math.round(100 * sg.was)}% now.<small>${words(sg.balance)}</small></span><button class="btn pri" data-vt-use>Use this</button></div>` : ""}
     ${d.unnamed ? `<div class="vt-note quiet"><span><b>${plural(d.unnamed, "scene")}</b> can't be on anyone's list: no performer is named, or only a tag like “Upscale”</span><button class="btn" data-vt-name>Name them</button></div>` : ""}
@@ -11956,6 +11958,7 @@ $("#vt-home")?.addEventListener("click", (e) => {
   const q = (s) => e.target.closest(s);
   if (q("[data-vt-go]")) { const n = vtNextUp(); return n && vtWho(n.pid, n.scene_id, n.t); }
   if (q("[data-vt-who]")) return vtWho(q("[data-vt-who]").dataset.vtWho);
+  if (q("[data-vt-check]")) return vtCheck();
   if (q("[data-vt-out]")) return voOpen(true);
   if (q("[data-vt-name]")) return void (location.hash = "#/catalogue?view=orphans");
   if (q("[data-vt-size]")) { vt.chart = !vt.chart; $("#vt-chart").hidden = !vt.chart; q("[data-vt-size]").setAttribute("aria-expanded", vt.chart); if (vt.chart) vtChart(); }
@@ -11987,6 +11990,29 @@ async function vtWho(pid, sid, t) {
   const open = w.items.findIndex((x) => !x.say), at = sid ? w.items.findIndex((x) => x.scene_id === String(sid)) : -1;
   vt.i = at >= 0 ? at : Math.max(0, open);
   vtShow(); vtGo(vt.i, at >= 0 ? t : null);
+}
+// the desktop check: a random ten of what you admitted on your phone, in the same player
+const VT_CK = { good: ["Looks good", "It won't come up again"], better: ["Finding a better copy", "It stays in the vault, and leads your Upgrades"], out: ["Taken out of the vault", "Its old grade is back, and it's with the ones you turned down"], skip: ["Skipped", "It can come up another time"] };
+const vtCk = () => vt.who?.id === "check";
+async function vtCheck() {
+  const seq = ++vt.seq; let w;
+  try { await gradesSaved(); w = await apiSoon("/api/vault/check?n=10", 30000); } catch (e) { return toast(e.message, true); }
+  if (seq !== vt.seq) return;
+  if (!w.items.length) { toast("Nothing left to check"); return vt.who ? vtBack() : vtHome(); }
+  vt.who = { ...w, undo: [] }; vt.sum = false; vtShow(); vtGo(0);
+}
+function vtCheckSay(say) {
+  const w = vt.who, it = vtNow(), was = it?.say; if (!it || it.busy || (say !== "undo") === !!was) return;
+  const now = say === "undo" ? null : say, local = say === "skip" || was === "skip", light = say === "good" || (say === "undo" && was === "good"), id = { pid: it.pid, scene_id: it.scene_id };
+  it.say = now; it.busy = !local; if (now) w.undo.push(it.scene_id); else w.undo = w.undo.filter((x) => x !== it.scene_id);
+  vtDraw(); if (local) return;
+  vtSend(() => (light ? vtPost("good", { ...id, good: !!now }) : vtPost("check", { ...id, say }))).then((r) => { w.check = r.check; w.progress = r.progress; })
+    .catch((e) => { it.say = was; w.undo = w.undo.filter((x) => x !== it.scene_id); if (was) w.undo.push(it.scene_id); toast(e.message, true); })
+    .finally(() => { it.busy = false; if (vt.who === w) vtDraw(); });
+}
+function vtCheckSum(w) {
+  const n = (k) => w.items.filter((x) => x.say === k).length, L = [["good", "looked good"], ["better", "to find a better copy of"], ["out", "taken out"], ["skip", "skipped"]];
+  return `<div class="vt-sum"><b>That's all ${w.items.length}.</b> ${L.filter(([k]) => n(k)).map(([k, x]) => `${n(k)} ${x}`).join(", ")}. <span class="dim">Altogether: ${vtTally(w.check)}.</span></div>`;
 }
 function vtShow() {
   const on = !!vt.who; if (on) { vo.on = false; $("#vo").hidden = true; } $("#vt-home").hidden = on; $("#vt-play").hidden = !on; $("#vault").classList.toggle("judging", on);
@@ -12048,33 +12074,38 @@ function vtMomentLabel() { const b = $("[data-vt-moment] small"), it = vtNow(); 
 const vtPic = (it) => `<b>Picture ${it.pic ?? "–"}</b>`;
 function vtDraw() {
   const w = vt.who, it = vtNow(), left = w.items.filter((x) => !x.say).length, n = w.items.length, p = w.progress, k = (x) => `<kbd>${x}</kbd>`;
-  $("#vt-who").textContent = w.name; $("#vt-n").textContent = left ? `${n - left} of ${n} judged` : "Done";
-  $("#vt-all").innerHTML = `<b>${p.pct}%</b> overall<span> · ${vtSizeWords(p.size)}</span>`;
+  const ck = vtCk(), CK = ck && it.say ? VT_CK[it.say] : null;
+  $("#vt-who").textContent = w.name; $("#vt-n").textContent = left ? `${n - left} of ${n} ${ck ? "checked" : "judged"}` : "Done";
+  $("#vt-all").innerHTML = ck ? `<b>${w.check.left.toLocaleString()}</b> left to sample` : `<b>${p.pct}%</b> overall<span> · ${vtSizeWords(p.size)}</span>`;
   const who = it.performers.join(", "), said = it.say ? (it.say === "yes" ? "In the vault" : "Not this one") : "";
-  const s = it.seen, sum = vt.sum && !left ? `<div class="vt-sum"><b>${esc(w.name)} is done.</b> ${plural(w.items.filter((x) => x.say === "yes").length, "scene")} admitted.${w.of ? ` Peaks agreed with ${w.agreed} of ${w.of}.` : ""}</div>` : "";
+  const s = it.seen, sum = ck ? (left || w.items.some((x) => x.busy) ? "" : vtCheckSum(w)) : vt.sum && !left ? `<div class="vt-sum"><b>${esc(w.name)} is done.</b> ${plural(w.items.filter((x) => x.say === "yes").length, "scene")} admitted.${w.of ? ` Peaks agreed with ${w.agreed} of ${w.of}.` : ""}</div>` : "";
   const file = [it.res ? `<b>${esc(it.res)}</b>` : "", it.size ? esc(fmtBytes(it.size)) : "", vtPic(it)].filter(Boolean).join(" · "), name = it.title || "Scene " + it.scene_id;
   $("#vt-file").innerHTML = file; $("#vt-file").hidden = !file;
-  $("#vt-say").innerHTML = `<div class="vt-tl"><b class="${vt.full === it.scene_id ? "full" : ""}" title="${esc(name)}" data-vt-full>${esc(name)}</b><span>${[who, it.studio, it.date].filter(Boolean).map(esc).join(" · ")}</span></div>`
-    + (it.say ? `<div class="vt-seen">${s ? `<div class="vt-sc"><b>${s.score}</b><span>${said}<small>${s.above ? "Peaks would have admitted it" : "Peaks wouldn't have admitted it"}</small></span></div>
+  $("#vt-say").innerHTML = `<div class="vt-tl"><b class="${vt.full === it.scene_id ? "full" : ""}" title="${esc(name)}" data-vt-full>${esc(name)}</b><span>${[ck && (it.phone ? "Admitted on your phone" : "Device unknown"), who, it.studio, it.date].filter(Boolean).map(esc).join(" · ")}</span></div>`
+    + (CK ? `<div class="vt-seen"><div class="vt-sc"><span>${CK[0]}<small>${it.busy ? "Saving…" : CK[1]}</small></span></div></div>` : it.say ? `<div class="vt-seen">${s ? `<div class="vt-sc"><b>${s.score}</b><span>${said}<small>${s.above ? "Peaks would have admitted it" : "Peaks wouldn't have admitted it"}</small></span></div>
         <div class="vt-bars">${Object.entries(w.names || vt.names).map(([a, x]) => `<div title="${esc(x)}: ${s.parts[a]} out of 100"><span>${esc(x)}</span><span class="vt-meter"><i style="width:${s.parts[a]}%"></i></span></div>`).join("")}</div>
         <p>${s.why.map(esc).join(". ")}.${s.unknown.length ? ` <em>Not measured yet: ${s.unknown.join(", ")}.</em>` : ""}</p>` : `<div class="vt-sc"><span>${said}<small>${it.busy ? "Saving…" : ""}</small></span></div>`}
         ${it.say === "yes" && !it.busy ? `<div class="ts-taps"><span>What tipped it?</span>${Object.entries(TIP).map(([g, x]) => `<button class="ts-tap" data-ts-tap="${g}" data-sid="${esc(it.scene_id)}" aria-pressed="false">${x}</button>`).join("")}</div>` : ""}</div>` : "") + sum;
   // Undo only ever comes up where "Next moment" was: never under the mouse after an answer, "Next scene" or "Finish"
   const more = it.moments.length > 1, mom = `<button class="btn vt-mo" data-vt-moment ${more ? "" : "disabled"}>Next moment ${more ? `<small>${(vt.m || 0) + 1} of ${it.moments.length}</small>` : ""}${k("N")}</button>`;
-  $("#vt-acts").innerHTML = it.say ? `<button class="btn vt-un" data-vt-undo ${it.busy ? "disabled" : ""}>Undo${k("Z")}</button>${mom}<button class="btn pri vt-wide" ${sum ? "data-vt-next" : "data-vt-on"}>${sum ? "Next performer" : left ? "Next scene" : "Finish"}${k("↵")}</button>`
+  $("#vt-acts").classList.toggle("ck", ck);
+  if (ck) $("#vt-acts").innerHTML = it.say ? `<button class="btn vt-un" data-vt-undo ${it.busy ? "disabled" : ""}>Undo${k("Z")}</button>${mom}<button class="btn pri vt-wide" data-vt-on>${left ? "Next scene" : w.check.left ? `Another ${Math.min(10, w.check.left)}` : "Finish"}${k("↵")}</button>`
+    : `${mom}<button class="btn" data-vt-say="skip">Skip${k("S")}</button><button class="btn" data-vt-say="out">Take it out${k("X")}</button><button class="btn" data-vt-say="better">Find a better copy${k("B")}</button><button class="btn pri" data-vt-say="good">Looks good${k("A")}</button>`;
+  else $("#vt-acts").innerHTML = it.say ? `<button class="btn vt-un" data-vt-undo ${it.busy ? "disabled" : ""}>Undo${k("Z")}</button>${mom}<button class="btn pri vt-wide" ${sum ? "data-vt-next" : "data-vt-on"}>${sum ? "Next performer" : left ? "Next scene" : "Finish"}${k("↵")}</button>`
     : `${mom}<button class="btn" data-vt-say="no">Not this one${k("X")}</button><button class="btn" data-vt-say="later">Later${k("L")}</button><button class="btn pri" data-vt-say="yes">Admit${k("A")}</button>`;
   $("#vt-play").classList.toggle("said", !!it.say);
   let line = false;
   if (document.body.classList.contains("phone")) return void ($("#vt-list").innerHTML = "");        // not shown there, and it can be long
   $("#vt-list").innerHTML = w.items.map((x, i) => {
     const cut = w.line && !line && x.seen && x.seen.score < w.line ? (line = true, `<div class="vt-cut">Peaks would have stopped here</div>`) : "";
-    return `${cut}<button class="vt-c ${i === vt.i ? "on" : ""} ${x.say || ""}" data-vt-i="${i}" ${i === vt.i ? 'aria-current="true"' : ""}><span class="vt-im">${x.thumbs[0] ? `<img data-lsrc="${esc(x.thumbs[0])}" alt="" onerror="this.remove()">` : ""}${x.say ? `<em>${x.say === "yes" ? "✓ Admitted" : "Not this one"}</em>` : x.new ? "<em>New</em>" : ""}${x.seen ? `<strong>${x.seen.score}</strong>` : ""}</span><span class="vt-ct">${esc(x.title || "Scene " + x.scene_id)}</span></button>`;
+    return `${cut}<button class="vt-c ${i === vt.i ? "on" : ""} ${ck ? (x.say === "good" ? "yes" : x.say ? "no" : "") : x.say || ""}" data-vt-i="${i}" ${i === vt.i ? 'aria-current="true"' : ""}><span class="vt-im">${x.thumbs[0] ? `<img data-lsrc="${esc(x.thumbs[0])}" alt="" onerror="this.remove()">` : ""}${x.say ? `<em>${ck ? (x.say === "good" ? "✓ " : "") + VT_CK[x.say][0] : x.say === "yes" ? "✓ Admitted" : "Not this one"}</em>` : x.new ? "<em>New</em>" : ""}${x.seen ? `<strong>${x.seen.score}</strong>` : ""}</span><span class="vt-ct">${esc(x.title || "Scene " + x.scene_id)}</span></button>`;
   }).join("");
   laneWatch($("#vt-list"));
   $("#vt-list .on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 // answering doesn't wait for Stash: they're saved in order, and the score shows when it's back
 function vtSay(say) {
+  if (vtCk()) return vtCheckSay(say);
   const w = vt.who, it = vtNow(); if (!it || it.busy || (say !== "undo" && it.say)) return;
   if (say === "later") {
     const i = vt.i, last = w.items.findLastIndex((x) => !x.say);
@@ -12088,7 +12119,7 @@ function vtSay(say) {
   Object.assign(it, { say: say === "undo" ? null : say, seen: null, busy: true }); vt.sum = false;
   if (say !== "undo") vt.undo.push({ pid: w.id, sid: it.scene_id, say });
   vtDraw();
-  vtSend(() => vtPost(light ? "no" : "answer", { pid: it.pid, scene_id: it.scene_id, say })).then((r) => {
+  vtSend(() => vtPost(light ? "no" : "answer", { pid: it.pid, scene_id: it.scene_id, say, ...(say === "yes" ? { by: isPhone() ? "phone" : "desk" } : {}) })).then((r) => {
     Object.assign(it, { seen: null }, r.item, { busy: false }); w.progress = r.progress; vtBadge(r.progress.new);
   }).catch((e) => { Object.assign(it, was); if (say !== "undo") vt.undo.pop(); toast(e.message, true); })
     .finally(() => { if (vt.who === w) vtDraw(); });
@@ -12101,6 +12132,11 @@ function vtSend(fn) {
 }
 async function vtUndo() {                                      // this one if it's answered, or else the last one you answered
   let it = vtNow();
+  if (vtCk()) {
+    if (it && !it.say) { const i = vt.who.items.findIndex((x) => x.scene_id === vt.who.undo.at(-1)); if (i < 0) return toast("Nothing to undo"); vtGo(i); it = vtNow(); }
+    if (it?.busy) await gradeQ.chain;
+    return vtNow() === it ? vtCheckSay("undo") : undefined;
+  }
   if (it && !it.say) {
     const u = vt.undo.at(-1); if (!u) return toast("Nothing to undo");
     if (u.pid !== vt.who.id || !vt.who.items.some((x) => x.scene_id === u.sid)) await vtWho(u.pid, u.sid);
@@ -12114,6 +12150,7 @@ async function vtUndo() {                                      // this one if it
 function vtNext() {
   const w = vt.who, open = w.items.map((x, i) => [x, i]).filter(([x]) => !x.say).map(([, i]) => i);
   if (open.length) return vtGo(open.find((i) => i > vt.i) ?? open[0]);
+  if (vtCk()) return w.items.some((x) => x.busy) ? undefined : w.check.left ? vtCheck() : vtBack();
   if (w.id === "new") return vtBack();
   return vtWho(w.id);                                          // done: its list again, best first
 }
@@ -12121,7 +12158,7 @@ async function vtNextWho() { const id = vt.who?.id; await gradesSaved(); try { v
 async function vtBack() { vtPlace(true); vt.seq++; vt.who = null; vt.max = vt.omax = VT_FRONT; vtShow(); $("#content").scrollTo(0, 0); await gradesSaved(); vtHome(); }
 // where you are, for any device: kept when you move on, pause or leave
 function vtPlace(keep = false) {
-  const it = vtNow(), v = $("#vt-v"); if (!it || it.say) return;
+  const it = vtNow(), v = $("#vt-v"); if (!it || it.say || vtCk()) return;
   const t = v.dataset.sid === it.scene_id && v.readyState >= 1 ? v.currentTime : null, key = `${it.scene_id}@${t === null ? "" : Math.round(t)}`;
   if (vt.placed === key) return;
   vt.placed = key; vtPost("place", { pid: it.pid, scene_id: it.scene_id, t }, { keepalive: keep }).catch(() => {});
@@ -12161,7 +12198,7 @@ function vtFull() {
 document.addEventListener("keydown", (e) => {
   if (!vtOn() || !$("#viewer").hidden || !$("#cmdk").hidden || document.querySelector("dialog[open]") || e.metaKey || e.ctrlKey || e.altKey || e.target.closest("input:not([type=range]), select, textarea")) return;
   const k = e.key.toLowerCase(), it = vtNow(), v = $("#vt-v"), on = e.target.closest("#vt-play button");
-  const f = { a: () => vtSay("yes"), x: () => vtSay("no"), l: () => vtSay("later"), n: vtMoment, z: vtUndo, m: () => $("#vt-mute").click(), escape: () => (document.fullscreenElement ? 0 : vtBack()),
+  const ck = vtCk(), f = { a: () => vtSay(ck ? "good" : "yes"), x: () => vtSay(ck ? "out" : "no"), ...(ck ? { b: () => vtSay("better"), s: () => vtSay("skip") } : { l: () => vtSay("later") }), n: vtMoment, z: vtUndo, m: () => $("#vt-mute").click(), escape: () => (document.fullscreenElement ? 0 : vtBack()),
     enter: on ? null : () => { if (it?.say) (vt.sum ? vtNextWho : vtNext)(); }, " ": on ? null : () => (v.paused ? v.play().catch(() => {}) : v.pause()), f: vtFull,
     arrowright: () => vtSeek(v.currentTime + 10), arrowleft: () => vtSeek(v.currentTime - 10), ...($("#vt-vol").hidden ? {} : { arrowup: () => { vtVolume((v.muted ? 0 : rvAudio.vol) + 0.05); delete vt.vol; }, arrowdown: () => { vtVolume((v.muted ? 0 : rvAudio.vol) - 0.05); delete vt.vol; } }), j: () => vtGo(vt.i + 1), k: () => vtGo(vt.i - 1) }[k];
   if (!f || (e.repeat && !k.startsWith("arrow"))) return;

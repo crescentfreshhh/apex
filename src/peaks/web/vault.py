@@ -480,7 +480,7 @@ class VaultMixin:
             unnamed += not who
             if len(who) < GROUP and s not in d["scenes"]:                         # nothing to go by yet
                 waiting.update(who)
-        return {"ready": True, **self._vault_progress(L), "next": self._vault_next(L), "balance": self._vault_balance(), "names": NAMES,
+        return {"ready": True, **self._vault_progress(L), "next": self._vault_next(L), "balance": self._vault_balance(), "names": NAMES, "check": self.vault_check_counts(L),
                 "suggest": sg if sg and sg["balance"] != self._vault_balance() else None, "days": [[k, *v] for k, v in days][-400:],
                 "list": [one(p) for p in shown], "unnamed": unnamed, "waiting": len(waiting - men - set(shown)),
                 "group": one("group") if "group" in L["who"] and L["who"]["group"]["asks"] else None}
@@ -564,8 +564,9 @@ class VaultMixin:
             raise LookupError("that scene isn't on this list any more")
         return L
 
-    def vault_answer(self, pid: str, scene_id: str, say: str) -> dict:
-        """`say`: yes (it becomes a Merveilleuse), no (it stays what it is, and isn't asked again), or undo."""
+    def vault_answer(self, pid: str, scene_id: str, say: str, by: str | None = None) -> dict:
+        """`say`: yes (it becomes a Merveilleuse), no (it stays what it is, and isn't asked again), or undo.
+        `by`: where you said it, "phone" or "desk"."""
         if say not in ("yes", "no", "undo"):
             raise ValueError("say yes, no or undo")
         pid, sid, st = str(pid), str(scene_id), self.store()
@@ -575,7 +576,7 @@ class VaultMixin:
             now = {"yes": "yes", "no": "no", "undo": None}[say]
             if was.get("say") == now:
                 return self._vault_after(pid, sid, L["by"].get(sid))
-            rec = {**was, "say": now, "pid": was.get("pid") or pid, "at": time.time()}
+            rec = {**was, "say": now, "pid": was.get("pid") or pid, "at": time.time(), **({"by": by} if now == "yes" and by in ("phone", "desk") else {})}
             tier = L["by"][sid]["tier"]
             if now == "yes" and tier != "merveilleuse":
                 rec["prev"] = self.grade_scene(sid, "merveilleuse", source="vault")["previous"]
@@ -660,7 +661,8 @@ class VaultMixin:
             say = st.map_all("vault_say")
             old = next((say[str(s)] for s in gone if (say.get(str(s)) or {}).get("say")), None)
             if old and not (say.get(str(keep)) or {}).get("say"):
-                st.map_set("vault_say", str(keep), {k: v for k, v in old.items() if k != "prev"})
+                was = {k: old["prev"].get(k) for k in ("rating100", "o_counter", "organized")} if old.get("prev") else old.get("was")
+                st.map_set("vault_say", str(keep), {**{k: v for k, v in old.items() if k != "prev"}, **({"was": was} if was else {})})
                 if any(str(s) in st.map_all("vault_keep") for s in gone):
                     st.map_set("vault_keep", str(keep), time.time())
                 swap = {str(s): str(keep) for s in gone}
