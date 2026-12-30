@@ -18,6 +18,8 @@ CUTS = {"p50": 0.2, "p75": 0.4, "p90": 0.6, "p95": 0.7, "p99": 0.9}
 def _py():
     return {
         "taste": [list(words.taste_band(x, CUTS)) for x in GRID],
+        "scene": [list(words.scene_band(i, words.PLACES)) for i in range(101)],
+        "hints": words.SCENE_HINT,
         "confidence": [words.confidence(x) for x in GRID],
         "runner": [words.close_runner_up(x, x * 0.7) for x in GRID],
         "keeper": [words.keeper_word(x) for x in GRID],
@@ -43,6 +45,7 @@ const C = {p50: 0.2, p75: 0.4, p90: 0.6, p95: 0.7, p99: 0.9};
 const v = [];
 for (const n of [0, 2, 5]) for (let d = -10; d <= 10; d += 2) for (const k of [0.3, 0.9]) v.push(W.verdict(n, 2 + d / 10, k, 2.0));
 console.log(JSON.stringify({
+  scene: [...Array(101).keys()].map((i) => W.sceneBand(i, {p95: 95, p75: 75, p50: 50, p25: 25})), hints: W.SCENE_HINT,
   taste: G.map((x) => W.tasteBand(x, C)), confidence: G.map(W.confidence),
   runner: G.map((x) => W.closeRunnerUp(x, x * 0.7)), keeper: G.map(W.keeperWord), share: G.map(W.share),
   verdict: v, accuracy: G.map(W.accuracy), within: G.map(W.withinOne), gain: G.map((x) => W.gain(x / 5 - 0.05)),
@@ -73,6 +76,15 @@ def test_the_card_in_the_screenshot_reads_well():
     assert words.share(0.66) == "about two-thirds"
     assert words.taste_band(1.0, CUTS) == ("standout", "Standout")
     assert words.age(0) == "added today"
+
+
+def test_a_scenes_place_and_its_word():
+    say = lambda p: words.scene_band(p, words.PLACES)[1]  # noqa: E731
+    assert [say(p) for p in (99, 95, 94, 75, 74, 50, 49, 25, 24, 1)] == [
+        "Standout", "Standout", "Strong", "Strong", "Good", "Good", "Ordinary", "Ordinary", "Weak", "Weak"]
+    assert words.scene_band(None, words.PLACES) is None and words.scene_band(50, None) is None
+    assert words.scene_place(0, 1, 1) == 50 and words.scene_place(0, 1, 1000) == 1 and words.scene_place(999, 1, 1000) == 99
+    assert words.scene_place(40, 40, 100) == 60                # as many tied: all in the middle of them
 
 
 def test_edges():

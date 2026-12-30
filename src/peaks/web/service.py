@@ -6241,7 +6241,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         scenes a saves → Légendaire pass would promote."""
         from ..tier_model import quality_floor
         from ..tiers import TIERS
-        from ..words import share, taste_band
+        from ..words import PLACES, scene_band, share
 
         rows = self._catalogue_all()
         sig = self._scene_signals(rows)
@@ -6254,11 +6254,14 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
                 continue
             bests = [sig[r["scene_id"]]["best"] for r in rs if sig[r["scene_id"]]["best"] is not None]
             med = float(np.median(bests)) if bests else None
-            band = taste_band(med, getattr(self, "_scene_best_cuts", None))
+            places = [sig[r["scene_id"]]["best_rank"] for r in rs if sig[r["scene_id"]].get("best_rank") is not None]
+            place = round(float(np.median(places))) if places else None
+            band = scene_band(place, PLACES)
             with_saves = sum(1 for r in rs if sig[r["scene_id"]]["saves"])
             per_tier[t] = {"scenes": len(rs), "with_saves": with_saves,
                            "with_saves_words": share(with_saves / len(rs)),
                            "median_best": round(med, 4) if med is not None else None,
+                           "median_rank": place,
                            "median_band": band[0] if band else None,
                            "median_word": band[1] if band else None}
         buckets = {"0": 0, "1": 0, "2-3": 0, "4-9": 0, "10+": 0}
@@ -7584,18 +7587,27 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         vals = [v["best"] for v in out.values() if v["best"] is not None]
         self._best_q25 = float(np.percentile(vals, 25)) if vals else None
         self._best_q50 = float(np.percentile(vals, 50)) if vals else None
-        # the best moment in plain words, against every scene's best (peaks.words)
-        from ..words import taste_band
+        # the best moment in plain words, by its place among every scene's best (peaks.words): the word and
+        # the figure shown beside it both come from the place, so they can't disagree
+        from ..words import PLACES, scene_band
 
-        cuts = ({f"p{q}": float(v) for q, v in zip((50, 75, 90, 95, 99),
-                                                   np.percentile(vals, (50, 75, 90, 95, 99)))}
-                if vals else None)
-        self._scene_best_cuts = cuts
-        for v in out.values():
-            b = taste_band(v["best"], cuts)
+        self._scene_bests = np.sort(np.array([best[s] for s in out if s in best], dtype=float))
+        for sid, v in out.items():
+            v["best_rank"] = self._best_place(best.get(sid))
+            b = scene_band(v["best_rank"], PLACES)
             v["band"] = b[0] if b else None
             v["band_word"] = b[1] if b else None
         return out
+
+    def _best_place(self, best: float | None) -> int | None:
+        """How many in a hundred of your scenes have a weaker best moment than this."""
+        from ..words import scene_place
+
+        a = getattr(self, "_scene_bests", None)
+        if best is None or a is None or not len(a):
+            return None
+        lo, hi = int(np.searchsorted(a, best, "left")), int(np.searchsorted(a, best, "right"))
+        return scene_place(lo, hi - lo, len(a))
 
     def _recommend(self, row: dict, pred: dict | None, sig: dict | None,
                    names: dict | None = None) -> dict | None:

@@ -12,6 +12,14 @@
     for (const [key, word, q] of TASTE_BANDS) if (cuts[q] != null && score >= cuts[q]) return [key, word];
     return ["weak", "Weak"];
   }
+  // a scene's best moment, against every other scene's best
+  const SCENE_BANDS = [["standout", "Standout", "p95"], ["strong", "Strong", "p75"], ["good", "Good", "p50"], ["ordinary", "Ordinary", "p25"]];
+  const SCENE_HINT = { standout: "top 5% of your scenes", strong: "top quarter", good: "top half", ordinary: "bottom half", weak: "bottom quarter" };
+  function sceneBand(best, cuts) {
+    if (best == null || !cuts) return null;
+    for (const [key, word, q] of SCENE_BANDS) if (cuts[q] != null && best >= cuts[q]) return [key, word];
+    return ["weak", "Weak"];
+  }
   function confidence(conf) {
     if (conf >= 0.75) return "Almost certainly";
     if (conf >= 0.5) return "Probably";
@@ -99,6 +107,13 @@
     if (!b) return `<span class="${cls}">${pct(score)}</span>`;
     return `<span class="${cls} tw-${b[0]}" title="Taste ${pct(score)} — ${TASTE_HINT[b[0]]}">${b[1]}${num(pct(score))}</span>`;
   }
+  // a scene's best moment as HTML: "Ordinary beats 38% of your scenes". The score itself is on hover: it's 99% for most scenes,
+  // so beside the word it only confuses. Without its place, what the word stands for
+  function sceneHTML(score, band, place) {
+    if (!band) return score == null ? "" : `<span class="tw">${pct(score)}</span>`;
+    const hint = place === null ? "" : SCENE_HINT[band[0]], says = place != null ? `beats ${place}% of your scenes` : hint;      // null: a page saved before places were
+    return `<b class="tw tw-${band[0]}" title="Best moment here: taste ${score == null ? "?" : pct(score)}${hint ? ` — ${hint}` : ""}">${esc(band[1])}</b>${num(says)}`;
+  }
   // how the floor slider reads: "Strong and up"
   function floorWord(v, cuts) {
     if (!v) return "off";
@@ -107,7 +122,7 @@
     return b[0] === "standout" ? "Standouts only" : b[0] === "weak" ? "Nearly everything" : `${b[1]} and up`;
   }
   applyNumbers();
-  window.Words = { TASTE_HINT, tasteBand, confidence, closeRunnerUp, keeperWord, share, verdict, accuracy,
+  window.Words = { TASTE_HINT, tasteBand, SCENE_HINT, sceneBand, sceneHTML, confidence, closeRunnerUp, keeperWord, share, verdict, accuracy,
     withinOne, gain, auc, lift, howOften, trend, age, rank, clipLength, num, pct, numbersShown,
     setNumbersShown, applyNumbers, tasteScale, tasteHTML, floorWord };
 })();

@@ -531,7 +531,7 @@ input[type=checkbox] { accent-color: var(--accent); }
 html.hide-nums .num { display: none; }
 .tw { font-weight: 600; }
 .tw-standout { color: var(--exc); } .tw-strong { color: var(--ok); } .tw-good { color: #8fd6ae; }
-.tw-decent { color: var(--fg); } .tw-soso { color: var(--dim); } .tw-weak { color: var(--rej); }
+.tw-decent { color: var(--fg); } .tw-soso, .tw-ordinary { color: var(--dim); } .tw-weak { color: var(--rej); }
 .rv-verdict { font-size: 14px; }
 .tq-v.tq-words { font-size: 22px; line-height: 1.25; }
 .rk-top { color: var(--exc); } .rk-strong { color: var(--ok); } .rk-mixed { color: var(--fg); } .rk-low { color: var(--dim); }

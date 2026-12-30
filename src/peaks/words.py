@@ -47,6 +47,36 @@ def taste_band(score: float | None, cuts: dict | None) -> tuple[str, str] | None
     return TASTE_WEAK
 
 
+# A scene's best moment is held against every other scene's best, not against every moment: nearly
+# every scene has one the model is sure of, so the score alone says little and its place says it all.
+SCENE_BANDS: tuple[tuple[str, str, str], ...] = (
+    ("standout", "Standout", "p95"),
+    ("strong", "Strong", "p75"),
+    ("good", "Good", "p50"),
+    ("ordinary", "Ordinary", "p25"),
+)
+SCENE_HINT = {"standout": "top 5% of your scenes", "strong": "top quarter", "good": "top half",
+              "ordinary": "bottom half", "weak": "bottom quarter"}
+PLACES = {"p95": 95, "p75": 75, "p50": 50, "p25": 25}
+
+
+def scene_band(best: float | None, cuts: dict | None) -> tuple[str, str] | None:
+    """(key, word) for a scene's best moment: its score against the scenes' cutoffs
+    ({p25, p50, p75, p95}), or its place (scene_place) against PLACES."""
+    if best is None or not cuts:
+        return None
+    for key, word, q in SCENE_BANDS:
+        c = cuts.get(q)
+        if c is not None and best >= c:
+            return key, word
+    return TASTE_WEAK
+
+
+def scene_place(below: int, same: int, n: int) -> int:
+    """The share of your scenes it beats, 1–99: those `below` it, and half of the `same` ones."""
+    return min(99, max(1, _jsround(100 * (below + same / 2) / n)))
+
+
 # --- how sure the tier model is ----------------------------------------------------
 
 def confidence(conf: float) -> str:

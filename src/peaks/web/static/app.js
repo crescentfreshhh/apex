@@ -4437,7 +4437,7 @@ async function openHealth() {
     const w = x.scenes ? 100 * x.with_saves / x.scenes : 0;
     return `<tr><td>${tierChip(t)}</td><td>${n(x.scenes)}</td>
       <td><div class="hb"><i style="width:${w.toFixed(1)}%"></i></div><span>${esc(x.with_saves_words || "")}${fig(pct(x.with_saves, x.scenes))}</span></td>
-      <td>${x.median_best != null ? (x.median_word ? `<span class="tw tw-${x.median_band}">${esc(x.median_word)}</span>${fig(Math.round(x.median_best * 100) + "%")}` : Math.round(x.median_best * 100) + "%") : "—"}</td></tr>`;
+      <td>${x.median_best != null ? W.sceneHTML(x.median_best, x.median_word && [x.median_band, x.median_word], x.median_rank ?? null) : "—"}</td></tr>`;
   }).join("");
   const bk = h.save_buckets, bmax = Math.max(1, ...Object.values(bk));
   const bars = Object.entries(bk).map(([k, v]) =>
@@ -6554,7 +6554,7 @@ function renderExperimental() {
   const dmax = Math.max(1, ...dist.map((b) => b.n));
   const histBars = dist.map((b) => {
     const hh = Math.round((b.n / dmax) * 100);
-    const bw = W.tasteBand(b.lo, SCALE && SCALE.scene);
+    const bw = W.sceneBand(b.lo, SCALE && SCALE.scene);
     return `<div class="exp-bar ${b.lo >= floor ? "" : "below"}" style="height:${hh}%" title="${bw ? bw[1] + " · " : ""}${Math.round(b.lo * 100)}%+ · ${b.n} scene(s)"></div>`;
   }).join("");
   const histogram = `<div class="panel"><h3 class="exp-h">Per-scene best-score distribution</h3>
@@ -6577,7 +6577,7 @@ function renderExperimental() {
   const w = expData.wall || [];
   const tiles = w.map((it) => `<div class="exp-tile" data-stream="${esc(it.stream || "")}" data-key="${esc(it.key)}" data-t="${it.t}" data-sid="${esc(String(it.scene_id))}">
       <img data-lsrc="${it.thumb}" onerror="this.style.display='none'" />
-      <span class="exp-score">${W.tasteHTML(it.score, SCALE && SCALE.scene)}</span></div>`).join("");
+      <span class="exp-score">${W.sceneHTML(it.score, W.sceneBand(it.score, SCALE && SCALE.scene))}</span></div>`).join("");
   const wall = w.length ? `<div class="panel"><h3 class="exp-h">Least on-taste scenes <span class="dim">(their own best moment)</span></h3>
     <p class="dim">The ${w.length} scenes your taste scores lowest. Do they genuinely look "not you"? If good scenes are here, your taste needs more examples — not a bug. Click a still to play it.</p>
     <div class="exp-wall">${tiles}</div></div>` : "";
@@ -8509,13 +8509,8 @@ function sigLine(r) {
   return `<div class="cat-sig">${bits.join(" · ")}</div>`;
 }
 // --- plain words for the model's opinions (static/words.js) ---------------------
-// the scene's best moment against every other scene's best: "Standout 97%"
-function bestHTML(s) {
-  if (s.best == null) return "";
-  const hint = W.TASTE_HINT[s.band] ? ` — ${W.TASTE_HINT[s.band].replace(" of your library", "")} of your scenes` : "";
-  return s.band_word ? `<b class="tw tw-${s.band}" title="The taste model's best moment here: ${W.pct(s.best)}${hint}">${s.band_word}</b>${fig(W.pct(s.best))}`
-    : W.pct(s.best);
-}
+// the scene's best moment against every other scene's best: "Good beats 62% of your scenes"
+const bestHTML = (s) => W.sceneHTML(s.best, s.band_word && [s.band, s.band_word], s.best_rank ?? null);
 // shown a lot on the megaboard, never responded to
 function passedHTML(s) {
   return `<span class="sg-passed" title="The megaboard keeps showing it and you never save, 👍, explore, pin or enlarge it">often passed over on the megaboard</span>${fig(`shown ${Math.round(s.showings)}× on ${s.shown_days} days`)}`;

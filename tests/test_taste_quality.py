@@ -905,11 +905,33 @@ def test_taste_scale_and_best_moment_words(svc):
     rows = svc._catalogue_all()
     sig = svc._scene_signals(rows)
     words = {v["band_word"] for v in sig.values() if v["best"] is not None}
-    assert words and words <= {"Standout", "Strong", "Good", "Decent", "So-so", "Weak"}
+    assert words and words <= {"Standout", "Strong", "Good", "Ordinary", "Weak"}
     top = max((v for v in sig.values() if v["best"] is not None), key=lambda v: v["best"])
-    assert top["band"] == "standout"
+    assert top["best_rank"] == max(v["best_rank"] for v in sig.values() if v["best"] is not None)
     health = svc.library_health()
     assert all("with_saves_words" in t for t in health["per_tier"].values())
+
+
+def test_a_best_moment_says_its_place_when_nearly_all_score_99(svc, monkeypatch):
+    _trained(svc)
+    _settle(svc)
+    rows, model = svc._catalogue_all(), svc._model_name()
+    idx = svc.index(model)
+    spans = sorted(idx._key_rows.values())
+    scores = np.zeros(idx.size, np.float32)
+    bests = [1.0 if i % 3 == 0 else 0.99 + 0.0099 * i / len(spans) for i in range(len(spans))]      # a third tied at the very top
+    for (a, _), v in zip(spans, bests):
+        scores[a] = v
+    monkeypatch.setattr(type(svc), "_taste_scores", lambda self, m, profile=None, wait=True: (scores, "classifier"))
+    sig = svc._scene_signals_raw(rows)
+    got = sorted((v["best"], v["best_rank"], v["band"]) for v in sig.values() if v["best"] is not None)
+    assert len(got) > 8 and all(b >= 0.99 for b, _, _ in got)
+    from peaks.words import PLACES, scene_band
+    assert all(scene_band(r, PLACES)[0] == w for _, r, w in got)                    # the word goes with the figure beside it
+    assert len({(r, w) for b, r, w in got if b == 1.0}) == 1                        # tied: the same for all of them
+    weak = [r for _, r, w in got if w == "weak"]
+    assert weak and max(weak) < 25 and len(weak) <= len(got) / 4 + 1
+    assert [r for _, r, _ in got] == sorted(r for _, r, _ in got)
 
 
 # --- megaboard: often passed over ---------------------------------------------------
