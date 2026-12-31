@@ -66,6 +66,7 @@ from .recipes import RecipesMixin
 from .findings import FindingsMixin
 from .topshelf import TopShelfMixin
 from .vault import VaultMixin
+from .dupefind import DupeFindMixin
 from .vaultcheck import VaultCheckMixin
 from .vaultclear import VaultClearMixin
 from .cxcheckup import CheckupMixin
@@ -96,7 +97,7 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
               PictureMixin, UpgradesMixin, SeedJobsMixin, OrphansMixin,
               ArbiterMixin, MomentCheckMixin, TrendMixin, ConceptsMixin, ConceptGroupsMixin, ZoomMixin, LabMixin, SettleMixin,
               HearMixin, MotionMixin, SenseExploreMixin, FacesMixin, PoseTrialMixin, EyeTestMixin, SecondLookMixin, CloserMixin, ConceptGradeMixin, RuleMixin, ConceptKeepMixin, ConceptCountMixin, BodyCheckMixin, DiscoverMixin, PerfGrabMixin, TimelineMixin, CriteriaMixin,
-              PickMarkersMixin, HeadsetMixin, HighlightsMixin, RecipesMixin, FindingsMixin, TopShelfMixin, VaultMixin, VaultCheckMixin, VaultClearMixin, CheckupMixin, ConceptViewsMixin):
+              PickMarkersMixin, HeadsetMixin, HighlightsMixin, RecipesMixin, FindingsMixin, TopShelfMixin, VaultMixin, VaultCheckMixin, DupeFindMixin, VaultClearMixin, CheckupMixin, ConceptViewsMixin):
     @property
     def gpu(self) -> GpuLease:
         """The GPU lease (peaks.gpu): who holds the card, batches, text-search borrows."""
@@ -6225,14 +6226,13 @@ class Service(LibraryMixin, PerformersMixin, TodayMixin, BackupMixin, WatchMixin
         views = dict(self._derived(rows, preds)["views"])      # shared with the catalogue: computed once
         fresh = set(self.last_ingest().get("new") or [])
         new = sum(1 for r in rows if r["scene_id"] in fresh and r["tier"] == "unreviewed")
-        dupes = self.cached_duplicates()
         try:
             upgrades = self.upgrade_counts()["found"]
         except Exception:  # noqa: BLE001 — extra, never in the way
             upgrades = 0
         return {"total": len(rows), "counts": counts, "views": views, "new": new,
                 "tier_state": self.tier_state(),
-                "dupes": len(dupes["groups"]) if dupes else None, "upgrades": upgrades, "vault_new": self.vault_new(),
+                "dupes": self.duplicate_count(), "upgrades": upgrades, "vault_new": self.vault_new(),
                 "model": self.tier_model_status()}
 
     def library_health(self) -> dict:

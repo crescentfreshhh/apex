@@ -2415,3 +2415,8 @@ body.kiosk #load-pop { display: none; }
 @media (min-width: 3000px) { .vo-list { grid-template-columns: repeat(auto-fill, minmax(460px, 1fr)); gap: 22px; } .vo-t { font-size: 18px; } .vo-t > b { font-size: 21px; } .vo-b .btn, .vo-bar .btn, .vo-bar select { font-size: 18px; min-height: 52px; } .vo-play { width: 1900px; font-size: 20px; } .vo-play h2 { font-size: 26px; } }
 @media (pointer: coarse) { .vt-h .btn { min-height: 44px; } }
 @media (max-height: 500px) and (orientation: landscape) { .phone .content:has(#vault.active.judging) > .warm-banner { display: none; } }
+
+/* Duplicates: two lists, and why each group is here */
+.dupe-h { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; margin: 10px 0 -4px; } .dupe-h h2 { margin: 0; font-size: 20px; }
+.dupe-how { margin: -6px 0 12px; font-size: 14px; color: var(--text); opacity: .85; } .dupe-how.unsure { opacity: 1; }
+.dupe-shared { padding: 0 16px; font-size: 13px; }

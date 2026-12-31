@@ -1,9 +1,10 @@
-"""Duplicates: Stash's phash groups laid out by file quality, a recommended
-keeper, 'keep this' carries the best grade to the kept copy BEFORE deleting the
+"""Duplicates: groups told from the footage (tests/test_same_footage.py), laid out by file
+quality, a recommended keeper, 'keep this' carries the best grade to the kept copy BEFORE deleting the
 others (never recorded as rejects), and 'not duplicates' is remembered."""
 
 import time
 
+import numpy as np
 import pytest
 
 pytest.importorskip("fastapi")
@@ -41,7 +42,24 @@ def svc(tmp_path, stash, monkeypatch):
     cfg.modeling.dir = str(tmp_path / "models")
     monkeypatch.setattr(svc_mod.Service, "client", lambda self: stash)
     monkeypatch.setattr(svc_mod.Service, "_meta_client", lambda self: stash)
-    return svc_mod.Service(cfg)
+    s = svc_mod.Service(cfg)
+    for sid, film in dict(zip("1234567", "aaabbcc")).items():      # scanned: every group is one film
+        scan(s, sid, film)
+    return s
+
+
+def scan(svc, sid, film, a=0, b=600):
+    """Store frames of `film` (from a to b) for a scene, as a scan would: its own times, a little noise."""
+    from peaks.cache import EmbeddingCache
+
+    seed = int(sid) if str(sid).isdigit() else 99
+    r, f = np.random.default_rng(seed), np.random.default_rng(sum(map(ord, film)))
+    knots = f.standard_normal((61, 64)) + 2 * f.standard_normal(64)          # something new every 10 seconds
+    t = np.sort(r.uniform(a, b, int((b - a) / 2)))
+    v = np.stack([np.interp(t, np.arange(61) * 10.0, knots[:, i]) for i in range(64)], axis=1) + 0.1 * r.standard_normal((len(t), 64))
+    v /= np.linalg.norm(v, axis=1, keepdims=True)
+    EmbeddingCache(svc.cfg.embedding.cache_dir).save(f"fp{sid}", svc._model_name(), (t - a).astype(np.float32), v.astype(np.float32),
+                                                         meta={"scene_id": str(sid)})
 
 
 def _api(svc, monkeypatch):
@@ -62,14 +80,14 @@ def _wait(client, job):
 
 def test_groups_with_keeper_and_reclaimable_space(svc, stash, monkeypatch):
     client = _api(svc, monkeypatch)
-    assert client.post("/api/duplicates/scan", params={"accuracy": "nope"}).status_code == 400
-    j = _wait(client, client.post("/api/duplicates/scan", params={"accuracy": "high"}).json())
-    assert ("dupes", 4, -1.0) in stash.calls
+    j = _wait(client, client.post("/api/duplicates/scan").json())
+    assert [c for c in stash.calls if c[0] == "dupes"] == [("dupes", 0, -1.0), ("dupes", 10, -1.0)]      # sure, then loose
     d = client.get("/api/duplicates").json()
     a, b = d["groups"]                                       # biggest reclaim first
     assert a["keep"] == "2" and a["best_grade"] == "legendaire"
     assert a["reclaim"] == 5_500_000_000
     assert b["keep"] == "5" and b["best_grade"] is None     # same quality → bigger file
+    assert {g["kind"] for g in d["groups"]} == {"same"} and "of the footage matches" in a["why"]
     assert j["status"] == "done"
 
 
@@ -493,3 +511,119 @@ def test_a_delete_that_got_no_answer_is_looked_up(svc, stash):
     stash.s["2"].update(rating100=20)
     r = svc.delete_scenes(None, ["2", "3"], confirm=True)
     assert r["ids"] == ["2"] and [f["scene_id"] for f in r["failed"]] == ["3"]
+
+
+# --- told from the footage ------------------------------------------------------------------
+
+def _found(svc):
+    svc.find_duplicates(None)
+    return {frozenset(r["scene_id"] for r in g["scenes"]): g for g in svc.cached_duplicates()["groups"]}
+
+
+def test_copies_stash_never_mentioned_are_found(svc, stash):
+    stash.dupes = []
+    got = _found(svc)
+    assert {k: g["kind"] for k, g in got.items()} == {frozenset("123"): "same", frozenset("45"): "same"}
+
+
+def test_a_clip_is_a_different_length_and_nothing_is_suggested(svc, stash):
+    stash.dupes = []
+    scan(svc, "6", "b", 200, 420)                                       # out of 4 and 5
+    got = _found(svc)
+    part = [g for g in got.values() if g["kind"] == "part"]
+    assert len(part) == 1 and got[frozenset("45")]["kind"] == "same"    # one of the copies is enough
+    g = part[0]
+    assert g["keep"] is None and g["action"] == "choose" and g["reclaim"] == 0
+    assert g["shared"]["6"] >= 95 and "in the longer one, from 3:" in g["why"]
+    big = next(r["scene_id"] for r in g["scenes"] if r["scene_id"] != "6")
+    k, c = g["line"][big]
+    k6, c6 = g["line"]["6"]
+    assert abs(((0 - c6) / k6) * k + c - 200) < 5                       # the clip's start, in the long one
+    svc.refresh_duplicate_picks()                                       # the page: still so
+    assert [g["keep"] for g in svc.cached_duplicates()["groups"] if g["kind"] == "part"] == [None]
+    r = svc.dupe_queue_add_recommended()
+    assert r["added"] == 2 and not any("6" in x["delete"] or x["keep"] == "6" for x in r["queued"])
+    assert svc.duplicate_count() == 0
+
+
+def test_turning_down_a_clip_says_nothing_about_the_whole(svc, stash, monkeypatch):
+    import peaks.web.dupequeue as dq
+
+    monkeypatch.setattr(dq, "UNDO_SECONDS", 0.0)
+    stash.dupes = []
+    scan(svc, "6", "b", 200, 420)
+    stash.s["6"].update(rating100=20)
+    svc.find_duplicates(None)
+    g = next(g for g in svc.cached_duplicates()["groups"] if g["kind"] == "part")
+    big = next(r["scene_id"] for r in g["scenes"] if r["scene_id"] != "6")
+    svc.dupe_queue_add(big, ["6"])
+    assert svc.drain_dupe_queue(None, sleep=lambda s: None)["resolved"] == 1
+    assert "6" not in stash.s and stash.s[big]["rating100"] is None
+    assert any(g["kind"] == "same" for g in svc.cached_duplicates()["groups"])       # its own copies are still listed
+
+
+def test_stash_is_sure_but_not_scanned_shows_as_not_checked(svc, stash):
+    stash.s["8"] = dict(stash.s["6"], fingerprint="fp8", rating100=None)
+    stash.dupes = [["6", "8"]]
+    g = _found(svc)[frozenset("68")]
+    assert g["kind"] == "unchecked" and "hasn't scanned one of them" in g["why"]
+    scan(svc, "8", "z")                                                  # scanned, and it's another film
+    s2 = type(svc)(svc.cfg)
+    g = _found(s2)[frozenset("68")]
+    assert g["kind"] == "unchecked" and "doesn't line up" in g["why"]
+    assert not any("6" in x["delete"] + [x["keep"]] for x in s2.dupe_queue_add_recommended()["queued"])
+
+
+def test_what_was_found_survives_a_restart(svc, stash):
+    svc.find_duplicates(None)
+    n = len(stash.calls)
+    s2 = type(svc)(svc.cfg)
+    assert s2.duplicate_count() == 2 and len(stash.calls) == n             # read from its file, Stash isn't asked
+    s2.ignore_duplicate_group(["4", "5"])
+    assert type(svc)(svc.cfg).duplicate_count() == 1
+
+
+def test_a_broken_file_is_no_groups(svc):
+    svc.find_duplicates(None)
+    svc._dupe_found_path().write_text("{nope")
+    s2 = type(svc)(svc.cfg)
+    assert s2.duplicate_count() is None and s2.cached_duplicates() is None
+
+
+def test_not_duplicates_also_holds_for_the_footage(svc, stash):
+    stash.dupes = []
+    svc.ignore_duplicate_group(["4", "5"])
+    assert set(_found(svc)) == {frozenset("123")}
+
+
+def test_vr_and_flat_are_never_matched(svc, stash, monkeypatch):
+    stash.dupes = []
+    real = type(svc)._cat_row
+
+    def row(self, sid, m, *a, **k):
+        return {**real(self, sid, m, *a, **k), "vr": sid == "5"}
+    monkeypatch.setattr(type(svc), "_cat_row", row)
+    assert set(_found(svc)) == {frozenset("123")}
+
+
+def test_stopping_keeps_what_was_found_before(svc):
+    svc.find_duplicates(None)
+
+    class Job:
+        cancelled, progress = True, {}
+        log = staticmethod(lambda *_: None)
+    assert svc.find_duplicates(Job())["stopped"] and svc.duplicate_count() == 2
+
+
+def test_titles_without_what_differs_between_copies():
+    from peaks.web.dupefind import title_key
+
+    assert title_key("Some.Long.Title.2160p.H.265-WEB") == title_key("Some Long Title (1080p) x264")
+
+
+def test_the_page_never_writes(svc, stash, monkeypatch):
+    client = _api(svc, monkeypatch)
+    svc.find_duplicates(None)
+    before = svc._dupe_found_path().stat().st_mtime_ns
+    d = client.get("/api/duplicates").json()
+    assert svc._dupe_found_path().stat().st_mtime_ns == before and "held" not in d

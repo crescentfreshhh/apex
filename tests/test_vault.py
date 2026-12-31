@@ -696,7 +696,7 @@ def test_a_vault_scene_is_not_deleted_unasked(lib, monkeypatch, tmp_path):
     assert s._cat_update_row("s1x3")["tier"] != "merveilleuse"                                     # nothing had been moved over either
     with pytest.raises(VaultHeld):
         s.dupe_queue_add("s1x3", ["s1x1"])
-    s._dupe_cache = {"groups": [{"keep": "s1x3", "reclaim": 1, "scenes": [{"scene_id": x, "size": 1} for x in ("s1x3", "s1x1")]}]}
+    s._dupe_cache = {"groups": [{"kind": "same", "keep": "s1x3", "reclaim": 1, "scenes": [{"scene_id": x, "size": 1} for x in ("s1x3", "s1x1")]}]}
     out = s.dupe_queue_add_recommended()
     assert out["vault"] == 1 and out["added"] == 0
     assert s.dupe_queue_add("s1x3", ["s1x1"], vault_ok=["s1x1"])

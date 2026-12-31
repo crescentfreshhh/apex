@@ -3862,7 +3862,7 @@ async function loadLibraryToday() {
     const d = await api("/api/catalogue?limit=1&tier=unreviewed");
     const likely = (d.views || {}).likely || 0, rej = (d.storage || {}).rejected;
     let dupes = 0;
-    try { const x = await api("/api/duplicates"); dupes = x.groups ? x.groups.length : 0; } catch {}
+    try { const x = await api("/api/duplicates"); dupes = x.groups ? x.groups.filter((g) => g.kind !== "part").length : 0; } catch {}
     const n = (v) => (+v || 0).toLocaleString();
     box.innerHTML = `<div><b>${n(d.counts.unreviewed)}</b><span>to review</span></div>
       <div><b>${n(likely)}</b><span>likely keepers</span></div>
@@ -9096,7 +9096,7 @@ async function openDeleteDialog(ids) {
     },
   });
 }
-// --- duplicates: Stash's phash groups, judged on file quality -----------------
+// --- duplicates: copies of one video, and cuts or clips of one, told from the footage ------
 const dupe = { on: false, data: null };
 // duplicates live on their own page now; kept for callers that toggle the old mode
 function setDupeMode(on) {
@@ -9123,6 +9123,7 @@ function dupeCopyHTML(r, g) {
       <div class="dim dupe-path" title="${esc(r.path)}">${esc(r.path)}</div>
       ${(r.more_files || []).map((f) => `<div class="dim dupe-path" title="${esc(f.path)}">+ ${esc(f.path)} (${fmtBytes(f.size)}), goes with it</div>`).join("")}
     </div>
+    ${g.shared ? `<div class="dupe-shared">${g.shared[r.scene_id]}% of this one is in the other</div>` : ""}
     <button class="${rec ? "primary" : "ghost"} dupe-keep">${g.action === "delete_all" ? "Keep this (stays rejected)"
       : `Keep this, delete ${g.scenes.length === 2 ? "the other" : "the others"}`}</button>
   </div>`;
@@ -9130,25 +9131,39 @@ function dupeCopyHTML(r, g) {
 function renderDupes() {
   const d = dupe.data, box = $("#dupe-list");
   if (!d || !d.groups) { box.innerHTML = ""; return; }
-  setDupeCount(d.groups.length);
-  $("#dupe-status").textContent = `${plural(d.groups.length, "group")} · ${fmtBytes(d.reclaim)} reclaimable` +
+  const same = d.groups.filter((g) => g.kind === "same").length, part = d.groups.filter((g) => g.kind === "part").length;
+  setDupeCount(d.groups.length - part);
+  $("#btn-dupe-all").hidden = !same;
+  $("#dupe-status").textContent = `${plural(d.groups.length - part, "group")} of copies · ${fmtBytes(d.reclaim)} reclaimable` +
     (d.ignored ? ` · ${d.ignored} marked not duplicates` : "") + ` · checked ${d.checked_at}` +
     (d.stale ? " · ⚠ grades may be out of date (Stash unreachable)" : "");
-  box.innerHTML = d.groups.length ? d.groups.map((g, gi) => `<div class="dupe-group" data-g="${gi}">
+  const card = (g, gi) => `<div class="dupe-group" data-g="${gi}">
       <div class="dupe-head"><b>${esc(g.scenes[0].title)}</b>
-        <span class="dim">${g.scenes.length} copies · ${fmtBytes(g.reclaim)} to reclaim${g.best_grade ? " · graded " + esc(TIER_NAMES[g.best_grade]) : ""}</span>
+        <span class="dim">${g.kind === "part" ? "2 scenes" : `${g.scenes.length} copies · ${fmtBytes(g.reclaim)} to reclaim`}${g.best_grade ? " · graded " + esc(TIER_NAMES[g.best_grade]) : ""}</span>
         <span class="grow"></span>${(g.unmeasured || []).length ? `<button class="ghost dupe-measure" title="Measure the picture of the copies that aren't yet, so the recommendation can go by it">◎ Measure ${plural(g.unmeasured.length, "copy", "copies")}</button>` : ""}
         <button class="ghost dupe-compare" title="Watch the copies side by side, at the same moment">⧉ Compare copies</button>
         <button class="ghost dupe-ignore">Not duplicates</button></div>
+      ${g.why ? `<div class="dupe-how${g.kind === "unchecked" ? " unsure" : ""}">${g.kind === "unchecked" ? "<b>Not checked.</b> " : ""}${esc(g.why)}</div>` : ""}
       ${g.action === "delete_all" ? `<div class="dupe-reject"><span>✕ You rejected scene ${esc(g.rejected[0])} — this whole group is a reject. Delete all copies?</span>
         <button class="primary dupe-delall">Delete all copies</button></div>` : ""}
-      <div class="dupe-copies">${g.scenes.map((r) => dupeCopyHTML(r, g)).join("")}</div></div>`).join("")
-    : '<p class="dim">No duplicates at this accuracy. 🎉</p>';
+      <div class="dupe-copies">${g.scenes.map((r) => dupeCopyHTML(r, g)).join("")}</div></div>`;
+  const list = (part) => d.groups.map((g, gi) => ((g.kind === "part") === part ? card(g, gi) : "")).join("");
+  box.innerHTML = dupeTrustHTML(d.trust) + (d.groups.length ? (same + part < d.groups.length || same ? `<div class="dupe-h"><h2>Same video</h2><span class="dim">Nearly all of the footage is the same.</span></div>${list(false)}` : "")
+    + (part ? `<div class="dupe-h"><h2>Different length</h2><span class="dim">A trimmed version, or a clip of a longer scene. Peaks doesn't pick one, and nothing here is queued for you.</span></div>${list(true)}` : "")
+    : '<p class="dim">No duplicates found.</p>');
+}
+// how far to believe the search, measured on this library
+function dupeTrustHTML(t) {
+  if (!t) return "";
+  const bits = [`${plural(t.scanned, "scene")} of ${t.scenes} could be checked, ${plural(t.compared, "likely pair")} compared.`];
+  if (t.sure) bits.push(`Peaks agrees with Stash on ${t.agreed} of the ${plural(t.sure, "pair")} Stash is sure of.`);
+  if (t.chance && t.chance.n) bits.push(`Of ${t.chance.n} pairs that can't match, ${t.chance.wrong || "none"} did.`);
+  return `<details class="howto dupe-trust"><summary>How far to trust this search</summary><p>${esc(bits.join(" "))}</p></details>`;
 }
 async function openDupes() {
   try { const d = await api("/api/duplicates"); if (d.groups) { dupe.data = d; renderDupes(); } } catch {}
   pollDupeQueue();
-  if (!dupe.data) $("#dupe-list").innerHTML = '<div class="empty">Pick an accuracy and <b>Find duplicates</b> — Stash compares phashes across the library.</div>';
+  if (!dupe.data) $("#dupe-list").innerHTML = '<div class="empty">Press <b>Find duplicates</b>. Peaks compares the footage of your scenes, and nothing is deleted until you say so.</div>';
 }
 $("#btn-cat-new")?.addEventListener("click", () => {
   showView("catalogue");
@@ -9234,14 +9249,20 @@ $("#btn-cat-dupes")?.addEventListener("click", () => go("dupes"));
 $("#btn-dupe-scan")?.addEventListener("click", async () => {
   const btn = $("#btn-dupe-scan"); btn.disabled = true;
   try {
-    const qs = new URLSearchParams({ accuracy: $("#dupe-acc").value, duration_diff: $("#dupe-dur").value });
-    const job = await api("/api/duplicates/scan?" + qs, { method: "POST" });
-    $("#dupe-status").textContent = "Stash is comparing phashes — this can take a while on a big library…";
-    const j = await waitJob(job.id, null, 1500);
+    const job = await api("/api/duplicates/scan", { method: "POST" });
+    const st = $("#dupe-status"), stop = $("#btn-dupe-stop");
+    stop.hidden = false; stop.disabled = false;
+    stop.onclick = () => { stop.disabled = true; api(`/api/jobs/${job.id}/cancel`, { method: "POST" }).catch((e) => toast(e.message, true)); };
+    st.textContent = "Starting…";
+    const j = await waitJob(job.id, (x) => {
+      const p = x.progress || {};
+      if (p.stage) st.textContent = p.stage[0].toUpperCase() + p.stage.slice(1) + (p.total ? `, ${Math.round(100 * p.done / p.total)}%` : "…");
+    }, 1500);
     if (j.status === "error") throw new Error(j.error);
-    dupe.data = j.result; renderDupes();
+    if (j.status === "cancelled" || j.result?.stopped) { st.textContent = ""; toast("Stopped. What was found before is still here."); }
+    const d = await api("/api/duplicates"); if (d.groups) { dupe.data = d; renderDupes(); }
   } catch (e) { $("#dupe-status").textContent = ""; toast(e.message, true); }
-  btn.disabled = false;
+  btn.disabled = false; $("#btn-dupe-stop").hidden = true;
 });
 $("#dupe-list")?.addEventListener("click", async (e) => {
   const gEl = e.target.closest(".dupe-group"); if (!gEl) return;
@@ -9318,29 +9339,37 @@ async function dupeKeep(g, keep) {                 // keep null: delete every co
       : `Queued: ${df ? "deleting" : "removing"} all ${others.length} copies — Undo in the bar for 5 s`);
   } catch (err) {
     toast(err.message, true);
-    dupe.data.groups.push(g); dupe.data.groups.sort((x, y) => y.reclaim - x.reclaim);
+    dupe.data.groups.push(g); dupe.data.groups.sort((x, y) => (x.kind === "part") - (y.kind === "part") || y.reclaim - x.reclaim);
     dupe.data.reclaim += g.reclaim; renderDupes();
   }
 }
 // --- compare a duplicate group's copies: large, together, at the same moment ---------
-// The copies are the same scene, so they play the same timestamp — a 20 s stretch on
-// a loop, kept in step — and you judge the picture with your own eyes before keeping one.
+// They play the same moment — a 20 s stretch on a loop, kept in step — and you judge the
+// picture with your own eyes before keeping one. A copy that starts later (an intro, a clip)
+// or runs a little faster has its own time for that moment: g.line, {scene: [rate, seconds]}.
 const dcmp = { g: null, t: 0, span: 20, playing: true, hear: null };
 function dcmpVideos() { return [...document.querySelectorAll("#dupe-cmp video")]; }
-function dcmpDur() {
-  const ds = dcmpVideos().map((v) => v.duration).filter((d) => d > 0);
-  const known = dcmp.g.scenes.map((r) => r.duration).filter((d) => d > 0);
-  return Math.min(...(ds.length ? ds : known.length ? known : [0]));
-}
-function dcmpSeek(t) {
-  const dur = dcmpDur();
-  dcmp.span = Math.min(20, dur * 0.9 || 20);
-  dcmp.t = Math.max(0, Math.min(t, Math.max(0, dur - dcmp.span)));
+function dcmpAt(sid, t) { const l = (dcmp.g.line || {})[sid]; return l ? t * l[0] + l[1] : t; }
+function dcmpSid(v) { return v.closest(".dcmp-side").dataset.sid; }
+function dcmpRange() {                              // the stretch every copy has, in the time of the group's line
+  let lo = 0, hi = Infinity;
   for (const v of dcmpVideos()) {
-    const go = () => { try { v.currentTime = dcmp.t; } catch {} if (dcmp.playing) v.play().catch(() => {}); };
+    const sid = dcmpSid(v), r = dcmp.g.scenes.find((x) => x.scene_id === sid), d = v.duration > 0 ? v.duration : r?.duration || 0;
+    const [k, c] = (dcmp.g.line || {})[sid] || [1, 0];
+    lo = Math.max(lo, -c / k); if (d > 0) hi = Math.min(hi, (d - c) / k);
+  }
+  return hi === Infinity || hi <= lo ? [0, 0] : [lo, hi];
+}
+function dcmpFrac(f) { const [lo, hi] = dcmpRange(); dcmpSeek(lo + (hi - lo) * f); }
+function dcmpSeek(t) {
+  const [lo, hi] = dcmpRange(), dur = hi - lo;
+  dcmp.span = Math.min(20, dur * 0.9 || 20);
+  dcmp.t = Math.max(lo, Math.min(t, Math.max(lo, hi - dcmp.span)));
+  for (const v of dcmpVideos()) {
+    const go = () => { try { v.currentTime = dcmpAt(dcmpSid(v), dcmp.t); } catch {} if (dcmp.playing) v.play().catch(() => {}); };
     if (v.readyState >= 1) go(); else v.addEventListener("loadedmetadata", go, { once: true });
   }
-  const sc = $("#dcmp-scrub"); if (sc && dur) sc.value = Math.round(1000 * dcmp.t / dur);
+  const sc = $("#dcmp-scrub"); if (sc && dur) sc.value = Math.round(1000 * (dcmp.t - lo) / dur);
 }
 function dcmpPlay(on) {
   dcmp.playing = on;
@@ -9364,7 +9393,7 @@ function dcmpKeys(e) {
   const k = e.key.toLowerCase();
   if (k === "escape") { e.preventDefault(); e.stopPropagation(); closeDupeCompare(); }
   else if (k === " ") { e.preventDefault(); e.stopPropagation(); dcmpPlay(!dcmp.playing); }
-  else if (k === "n") { e.preventDefault(); e.stopPropagation(); dcmpSeek(dcmpDur() * (0.1 + Math.random() * 0.75)); }
+  else if (k === "n") { e.preventDefault(); e.stopPropagation(); dcmpFrac(0.1 + Math.random() * 0.75); }
 }
 function openDupeCompare(g) {
   closeDupeCompare();
@@ -9386,7 +9415,7 @@ function openDupeCompare(g) {
   const box = document.createElement("div");
   box.id = "dupe-cmp"; box.className = "dcmp";
   box.innerHTML = `<div class="dcmp-bar"><b>${esc(g.scenes[0].title || "Compare copies")}</b>
-      <span class="dim small">${g.scenes.length} copies · same moment in each${g.keep_why ? " · Peaks: " + esc(g.keep_why) : ""}</span><span class="grow"></span>
+      <span class="dim small">${g.kind === "part" ? "2 scenes" : `${g.scenes.length} copies`} · same moment in each${g.keep_why ? " · Peaks: " + esc(g.keep_why) : ""}</span><span class="grow"></span>
       <button class="btn sm" id="dcmp-play">⏸ Pause all</button>
       <button class="btn sm ghost" id="dcmp-spot" title="Another spot (N)">↻ Another spot</button>
       <input type="range" id="dcmp-scrub" min="0" max="1000" value="0" title="Where in the scene" />
@@ -9397,9 +9426,14 @@ function openDupeCompare(g) {
     const r = g.scenes.find((x) => x.scene_id === el.dataset.sid), v = el.querySelector("video");
     v.src = sceneStreamUrl(r.stream); v.loop = true;
     v.addEventListener("timeupdate", () => {                 // keep every copy on the same stretch
-      if (v.currentTime > dcmp.t + dcmp.span || v.currentTime < dcmp.t - 1) { try { v.currentTime = dcmp.t; } catch {} }
+      if (!dcmp.g) return;
+      const sid = el.dataset.sid, a = dcmpAt(sid, dcmp.t);
+      if (v.currentTime > a + dcmp.span || v.currentTime < a - 1) { try { v.currentTime = a; } catch {} }
       const lead = dcmpVideos()[0];
-      if (lead && v !== lead && Math.abs(v.currentTime - lead.currentTime) > 0.4) { try { v.currentTime = lead.currentTime; } catch {} }
+      if (lead && v !== lead) {
+        const s = dcmpSid(lead), want = a + (lead.currentTime - dcmpAt(s, dcmp.t));
+        if (Math.abs(v.currentTime - want) > 0.4) { try { v.currentTime = want; } catch {} }
+      }
     });
     el.addEventListener("mouseenter", () => { if (dcmp.hear) { dcmp.hear = el.dataset.sid; dcmpSound(); } });
     el.querySelector(".dcmp-ear").onclick = () => { dcmp.hear = el.dataset.sid; dcmpSound(); };
@@ -9407,12 +9441,12 @@ function openDupeCompare(g) {
     el.querySelector(".dcmp-keep").onclick = () => { closeDupeCompare(); dupeKeep(g, el.dataset.sid); };
   });
   $("#dcmp-play").onclick = () => dcmpPlay(!dcmp.playing);
-  $("#dcmp-spot").onclick = () => dcmpSeek(dcmpDur() * (0.1 + Math.random() * 0.75));
+  $("#dcmp-spot").onclick = () => dcmpFrac(0.1 + Math.random() * 0.75);
   $("#dcmp-close").onclick = closeDupeCompare;
-  $("#dcmp-scrub").oninput = (e) => dcmpSeek(dcmpDur() * (+e.target.value / 1000));
+  $("#dcmp-scrub").oninput = (e) => dcmpFrac(+e.target.value / 1000);
   document.addEventListener("keydown", dcmpKeys, true);
   dcmpSound();
-  dcmpSeek(dcmpDur() * 0.25 || (g.scenes[0].duration || 0) * 0.25);
+  dcmpFrac(0.25);
 }
 // --- the delete queue: decisions go in, a background worker works through them ---
 function dupeDeleteFiles() {
@@ -9475,7 +9509,7 @@ $("#dupe-queue")?.addEventListener("click", async (e) => {
   } catch (err) { toast(err.message, true); }
 });
 $("#btn-dupe-all")?.addEventListener("click", async () => {
-  const gs = dupe.data?.groups || [];
+  const gs = (dupe.data?.groups || []).filter((g) => g.kind === "same");      // never a cut, a clip or an unchecked one
   if (!gs.length) return;
   const df = dupeDeleteFiles();
   const bytes = gs.reduce((a, g) => a + g.reclaim, 0);

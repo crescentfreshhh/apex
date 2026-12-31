@@ -304,7 +304,7 @@
           <button id="btn-cat-select" title="Select every scene loaded in this view">☐ Select all loaded</button>
           <button id="btn-cat-train" title="Learn your tiers from the scenes you've graded (the picture + file quality)">✦ Train on my grades</button>
           <button id="btn-cat-ingest" title="Scan → identify → auto tag in Stash, then embed + duplicate-check the new scenes">⤓ Ingest new files</button>
-          <button id="btn-cat-dupes" title="Stash's duplicate checker (phash), judged on file quality">⧉ Duplicates</button>
+          <button id="btn-cat-dupes" title="Copies of the same video, told from the footage">⧉ Duplicates</button>
         </div></div>
       <button id="btn-cat-review" class="btn pri" title="Grade this list one scene at a time (Review queue)">▶ Review</button>
     </div>
@@ -499,16 +499,12 @@
     <div id="dupe-box">
       <div class="head"><h1>Duplicates</h1><span id="dupe-status" class="sub2"></span></div>
       <div class="toolbar">
-        <label class="muted">Accuracy <select id="dupe-acc">
-          <option value="exact">Exact</option><option value="high">High</option>
-          <option value="medium">Medium</option><option value="low">Low</option></select></label>
-        <label class="muted">Duration <select id="dupe-dur">
-          <option value="-1">any</option><option value="0">equal</option>
-          <option value="1">±1 s</option><option value="5">±5 s</option><option value="10">±10 s</option></select></label>
         <button id="btn-dupe-scan" class="btn pri">Find duplicates</button>
+        <button id="btn-dupe-stop" class="btn ghost" hidden>Stop</button>
         <label class="check" title="Off: copies are only removed from Stash; the files stay on disk"><input type="checkbox" id="dupe-files" checked /> Delete the video files too</label>
-        <button id="btn-dupe-all" class="btn ghost" title="Queue every group with its ★ Recommended copy kept">Keep recommended in every group</button>
+        <button id="btn-dupe-all" class="btn ghost" hidden title="Every group under Same video, with its ★ Recommended copy kept. Different lengths and unchecked ones are left alone">Keep recommended in every group</button>
       </div>
+      <details class="howto"><summary>How duplicates are found</summary><p>Peaks gathers likely pairs: what Stash's own finder says, the same performer, studio and date or nearly the same title, and scenes that look alike. Then it compares their footage, using the frames it already stored. Two scenes only count when long stretches match in the same order.</p></details>
       <details class="howto"><summary>How the recommended copy is chosen</summary><p>Recommended = the best picture by your learned bar once every copy is measured (scores within 5 are a tie), else most pixels (8K VR beats 4K) → bitrate → size. ▶ plays a copy; ⧉ Compare copies plays them together at the same moment. "Keep this" queues at once — deletions run in the background; the kept copy takes the group's highest tier first.</p></details>
       <div id="dupe-queue" class="dupe-queue" hidden></div>
       <div id="dupe-list" class="dupe-list"></div>
@@ -731,7 +727,7 @@
             </div>
             <div class="mrow"><div><b>Tier tags</b><span>tag scenes graded directly in Stash</span></div>
               <div class="row"><button class="btn sm" data-go="dashboard" data-sec="tiers">🏷 Check tier tags…</button></div></div>
-            <div class="mrow"><div><b>Duplicates</b><span>Stash's phash groups, judged on quality</span></div>
+            <div class="mrow"><div><b>Duplicates</b><span>Copies of the same video, told from the footage</span></div>
               <div class="row"><button class="btn sm" data-go="dupes">⧉ Find duplicates…</button></div></div>
           </div>
           <pre id="sync-log" class="log" hidden></pre>

@@ -2346,24 +2346,19 @@ def create_app(cfg=None):
     # --- duplicates -----------------------------------------------------------
 
     @app.post("/api/duplicates/scan")
-    def duplicates_scan(accuracy: str = "exact", duration_diff: float = -1.0):
-        from ..stash_client import StashClient
-
-        if accuracy not in StashClient.DUPLICATE_ACCURACY:
-            raise HTTPException(400, f"unknown accuracy: {accuracy}")
+    def duplicates_scan():
         caps = service.capabilities()
         if not caps["ops"].get("findDuplicateScenes"):
             raise HTTPException(501, caps["reason"] or "this Stash version has no duplicate finder")
         try:
-            job = jobs.start("dupes", lambda j: service.find_duplicates(
-                j, accuracy=accuracy, duration_diff=duration_diff))
+            job = jobs.start("dupes", lambda j: service.find_duplicates(j))
         except RuntimeError as exc:
             raise HTTPException(409, str(exc))
         return job.as_dict()
 
     @app.get("/api/duplicates")
     def duplicates():
-        return service.refresh_duplicate_picks() or {"groups": None}
+        return {k: v for k, v in (service.refresh_duplicate_picks() or {"groups": None}).items() if k != "held"}
 
     # --- Range: the library as a mountain range, and the pipeline, live --------------
 
@@ -2547,7 +2542,7 @@ def create_app(cfg=None):
             raise HTTPException(501, caps["reason"] or "this Stash version can't delete scenes")
         try:
             item = service.dupe_queue_add(body.keep, body.delete, delete_file=body.delete_file, vault_ok=body.vault_ok)
-            if body.keep:                                           # your choice teaches picture quality
+            if body.keep and not item.get("part"):                  # your choice teaches picture quality
                 service.picture_note_keep(body.keep, body.delete)
         except ValueError as exc:
             raise HTTPException(409, str(exc))

@@ -99,7 +99,7 @@ def floor_state(service, jobs) -> dict:
     if cached:
         for r in cached[1]:
             shelves[r["tier"]] = shelves.get(r["tier"], 0) + 1
-    dupes = service.cached_duplicates() or {}
+    dupes = service.duplicate_count() or 0
     try:
         upg = service.upgrade_counts()["found"]
     except Exception:  # noqa: BLE001
@@ -132,7 +132,7 @@ def floor_state(service, jobs) -> dict:
         stations["dupes"]["queued"] = len(q["queued"]) + len(q["running"])
     except Exception:  # noqa: BLE001
         stations["dupes"]["queued"] = 0
-    stations["dupes"]["groups"] = len(dupes.get("groups") or [])
+    stations["dupes"]["groups"] = dupes
     try:
         lp = service.seedjob_status().get("last_purge") or {}
         stations["purge"]["ready"] = lp.get("delete")
@@ -153,7 +153,7 @@ def floor_state(service, jobs) -> dict:
     known = {k for kinds in STATION_JOBS.values() for k in kinds}
     other = sorted(k for k in running if k not in known and k not in _QUIET_KINDS)
     return {"now": now, "stations": stations, "lanes": lanes, "other": other, "shelves": shelves,
-            "counts": {"dupes": len(dupes.get("groups") or []), "upgrades": upg,
+            "counts": {"dupes": dupes, "upgrades": upg,
                        "unsettled": getattr(service, "_settle_last", None)},
             "series": series, "ticker": ticker[-14:]}
 

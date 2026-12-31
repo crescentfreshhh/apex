@@ -1028,10 +1028,11 @@ class LibraryMixin:
         p = self._dupe_ignore_path()
         p.parent.mkdir(parents=True, exist_ok=True)
         atomic.write_text(p, json.dumps(sorted(sorted(g) for g in groups)))
-        cached = getattr(self, "_dupe_cache", None)
+        cached = self.cached_duplicates()
         if cached:
             cached["groups"] = [g for g in cached["groups"]
                                 if frozenset(s["scene_id"] for s in g["scenes"]) != ids]
+            self._dupe_keep()
         return len(groups)
 
     DUPE_SAME_MBPS = 0.03     # bitrates this close (and…
@@ -1115,15 +1116,19 @@ class LibraryMixin:
             pass
         return keep_file, "file", file_why
 
-    def _dupe_group(self, rows: list[dict], pics: dict) -> dict:
+    def _dupe_group(self, rows: list[dict], pics: dict, how: dict | None = None) -> dict:
         """One duplicate group as the page shows it: the copies (each with a
         stream to watch it), the recommended copy and why, what deleting the
-        others frees, and each copy's picture."""
+        others frees, and each copy's picture. `how`: its `kind` and what the footage says
+        (peaks.web.dupefind); of a cut or a clip no copy is recommended, and none goes by itself."""
+        how = {k: v for k, v in (how or {}).items() if k in ("kind", "why", "shared", "at", "line")}
         size = {r["scene_id"]: self._all_bytes(r) for r in rows}
         best = self.dupe_best_grade(rows)
         rejected = [r["scene_id"] for r in rows if r.get("tier") == "rejected"]
         action = "keep"
-        if rejected and not best:
+        if how.get("kind") == "part":
+            keep, keep_by, keep_why, action = None, None, "", "choose"
+        elif rejected and not best:
             # you already rejected this scene: every copy goes (keeping one would
             # keep a scene you said no to, and the reject purge would take it later)
             keep, keep_by = None, "reject"
@@ -1133,9 +1138,9 @@ class LibraryMixin:
             keepable = [r for r in rows if r.get("tier") != "rejected"] or rows
             keep, keep_by, keep_why = self._dupe_keeper_why(keepable)   # a rejected copy is never the keeper
         scenes = [{**r, "stream": self.stream_url(r["scene_id"], start=0)} for r in rows]
-        return {"scenes": scenes, "keep": keep, "keep_by": keep_by, "keep_why": keep_why,
+        return {**how, "scenes": scenes, "keep": keep, "keep_by": keep_by, "keep_why": keep_why,
                 "best_grade": best, "rejected": rejected, "action": action,
-                "reclaim": sum(size.values()) - (size[keep] if keep else 0),
+                "reclaim": 0 if action == "choose" else sum(size.values()) - (size[keep] if keep else 0),
                 "picture": {r["scene_id"]: pics[r["scene_id"]] for r in rows if r["scene_id"] in pics},
                 "unmeasured": [r["scene_id"] for r in rows if self._pic_wanted(r)]}
 
@@ -1167,8 +1172,12 @@ class LibraryMixin:
         except Exception:  # noqa: BLE001 — Stash down: fall back, and say so
             stale = True
         known = {} if not stale else {r["scene_id"]: r for r in self._catalogue_all()}
-        groups = []
-        for g in d["groups"]:
+        groups, seen = [], set()
+        for g in [*d["groups"], *(d.get("held") or [])]:
+            k = frozenset(r["scene_id"] for r in g["scenes"])
+            if k in seen:                                      # (undone: it was put back already)
+                continue
+            seen.add(k)
             rows = []
             for r in g["scenes"]:
                 sid = r["scene_id"]
@@ -1181,9 +1190,10 @@ class LibraryMixin:
                     row = known.get(sid) or {k: v for k, v in r.items() if k != "stream"}
                 rows.append({k: v for k, v in row.items() if k != "stream"})
             if len(rows) >= 2:
-                groups.append(self._dupe_group(rows, pics))
-        groups = self.dupe_queue_hide(groups)          # decided since the scan
-        d = {**d, "groups": groups, "reclaim": sum(g["reclaim"] for g in groups), "stale": stale}
+                groups.append(self._dupe_group(rows, pics, g))
+        every, groups = groups, self.dupe_queue_hide(groups)          # one of them is waiting to be deleted: back after that
+        shown = {id(g) for g in groups}
+        d = {**d, "held": [g for g in every if id(g) not in shown], "groups": groups, "reclaim": sum(g["reclaim"] for g in groups), "stale": stale}
         self._dupe_cache = d
         return d
 
@@ -1205,59 +1215,6 @@ class LibraryMixin:
                                            for r in rows if r.get("tier") != "rejected"):
                 return t, "tag"
         return None, None
-
-    def find_duplicates(self, job=None, accuracy: str = "exact", duration_diff: float = -1.0,
-                        only_ids: set[str] | None = None) -> dict:
-        """Ask Stash for its phash duplicate groups and lay each out with the
-        facts to judge them (resolution, bitrate, size, tier, path, added) plus a
-        recommended keeper. `only_ids` keeps groups containing one of those
-        scenes (the ingest check). The result is cached for the Catalogue."""
-        import time as _t
-
-        from ..stash_client import StashClient
-
-        self.require_op("findDuplicateScenes")
-        distance = StashClient.DUPLICATE_ACCURACY.get(accuracy)
-        if distance is None:
-            raise ValueError(f"unknown accuracy: {accuracy}")
-        # the phash comparison can take minutes on a big library at low accuracy
-        client = self.fresh_client()
-        client.timeout = 900
-        if job is not None:
-            dur = "any duration" if duration_diff < 0 else f"duration ±{duration_diff:g}s"
-            job.log(f"asking Stash for duplicates ({accuracy}, {dur})…")
-        groups = client.duplicate_groups(distance, duration_diff)
-        ignored = self._dupe_ignored()
-        groups = [g for g in groups if frozenset(g) not in ignored]
-        if only_ids is not None:
-            groups = [g for g in groups if set(g) & {str(i) for i in only_ids}]
-        ids = [s for g in groups for s in g]
-        known = {r["scene_id"]: r for r in self._catalogue_all()}
-        missing = [s for s in ids if s not in known]
-        if missing:                       # e.g. copies outside the library folder
-            for sid, m in client.scene_details(missing).items():
-                known[sid] = self._cat_row(sid, m)
-        out = []
-        try:
-            pics = self.picture_scores()
-        except Exception:  # noqa: BLE001 — picture quality is extra
-            pics = {}
-        for g in groups:
-            rows = [known[s] for s in g if s in known]
-            if len(rows) < 2:
-                continue
-            out.append(self._dupe_group(rows, pics))
-        out.sort(key=lambda g: -g["reclaim"])
-        out = self.dupe_queue_hide(out)            # already waiting in the delete queue
-        result = {"groups": out, "accuracy": accuracy, "duration_diff": duration_diff,
-                  "checked_at": _t.strftime("%Y-%m-%d %H:%M"), "ignored": len(ignored),
-                  "reclaim": sum(g["reclaim"] for g in out)}
-        if only_ids is None:
-            self._dupe_cache = result
-        return result
-
-    def cached_duplicates(self) -> dict | None:
-        return getattr(self, "_dupe_cache", None)
 
     def _in_catalogue(self, sid: str) -> bool:
         cached = getattr(self, "_cat_cache", None)
@@ -1281,11 +1238,12 @@ class LibraryMixin:
             raise VaultHeld([{"scene_id": r["scene_id"], "title": r["title"]} for r in hit])
 
     def resolve_duplicate(self, job, keep_id: str, delete_ids: list[str], confirm: bool = False,
-                          delete_file: bool = True, vault_ok=()) -> dict:
+                          delete_file: bool = True, vault_ok=(), part: bool = False) -> dict:
         """Keep one copy, delete the others (files included). If any copy
         carries a better keeper grade than the kept one, that grade moves to the
         kept copy FIRST (normal grade path → tier tag + organized), so a grade
-        is never lost with a deleted copy. Deleted copies aren't rejects."""
+        is never lost with a deleted copy. Deleted copies aren't rejects.
+        `part`: a cut or a clip of the kept one: turning that down says nothing about the whole."""
         from ..tiers import tier_of
 
         if not confirm:
@@ -1315,7 +1273,7 @@ class LibraryMixin:
                      or kept_tags != [best]):
             self.grade_scene(keep_id, best, source="duplicate")
             carried = best
-        elif not best and kept_tier != "rejected" and any(
+        elif not part and not best and kept_tier != "rejected" and any(
                 tier_of(m.get("rating100"), m.get("o_counter")) == "rejected" for s, m in fresh.items() if s != keep_id):
             # you rejected a copy and no copy is a keeper: the kept one inherits the
             # reject — never left unreviewed, so it can't slip back in
@@ -1329,10 +1287,11 @@ class LibraryMixin:
             f"kept this copy, deleted {res['deleted']}"
             + (", it inherited the reject" if carried == "reject"
                else f", made it {best} (highest {best_from} in the group)" if carried else "")))
-        cached = getattr(self, "_dupe_cache", None)
+        cached = self.cached_duplicates()
         if cached:
-            cached["groups"] = [g for g in cached["groups"]
-                                if keep_id not in {s["scene_id"] for s in g["scenes"]}]
+            gone = set(delete_ids)                     # (the kept one may also be in a group with a clip of it)
+            cached["groups"] = [g for g in cached["groups"] if not gone & {s["scene_id"] for s in g["scenes"]}]
+            self._dupe_keep()
         return {**res, "kept": keep_id, "carried_grade": carried}
 
     def delete_duplicate_group(self, job, scene_ids: list[str], confirm: bool = False,
@@ -1357,9 +1316,10 @@ class LibraryMixin:
         for s in fresh:
             self._log_scene("duplicate", {"scene_id": s, **(next((r for r in rows if r["scene_id"] == s), {}))},
                             detail="deleted with its group — you had rejected this scene")
-        cached = getattr(self, "_dupe_cache", None)
+        cached = self.cached_duplicates()
         if cached:
             cached["groups"] = [g for g in cached["groups"] if not set(ids) & {x["scene_id"] for x in g["scenes"]}]
+            self._dupe_keep()
         return {**res, "kept": None, "carried_grade": None}
 
     # --- ingest: new files end to end (the user's Stash routine, then Peaks) ----
@@ -1743,15 +1703,16 @@ class LibraryMixin:
         """Show groups found by an ingest in the Duplicates view straight away."""
         if not found.get("groups"):
             return
-        cached = getattr(self, "_dupe_cache", None)
+        cached = self.cached_duplicates()
         if cached is None:
             self._dupe_cache = dict(found)
-            return
-        have = {frozenset(r["scene_id"] for r in g["scenes"]) for g in cached["groups"]}
-        extra = [g for g in found["groups"]
-                 if frozenset(r["scene_id"] for r in g["scenes"]) not in have]
-        cached["groups"] = extra + cached["groups"]
-        cached["reclaim"] = sum(g["reclaim"] for g in cached["groups"])
+        else:
+            def ids(g):
+                return frozenset(r["scene_id"] for r in g["scenes"])
+            new = {ids(g) for g in found["groups"]}
+            cached["groups"] = found["groups"] + [g for g in cached["groups"] if ids(g) not in new]
+            cached["reclaim"] = sum(g["reclaim"] for g in cached["groups"])
+        self._dupe_keep()
 
     # --- browsing: facets, saved views, storage -----------------------------------
 

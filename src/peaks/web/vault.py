@@ -291,7 +291,7 @@ class VaultMixin:
             return
         L = self._vault_lists()
         twins = {}                                                        # copies of one you've judged aren't new
-        for g in (self.cached_duplicates() or {}).get("groups") or []:
+        for g in self.same_video_groups():
             ids = [r["scene_id"] for r in g["scenes"]]
             if any((say.get(s) or {}).get("say") for s in ids):
                 twins.update(dict.fromkeys(ids))

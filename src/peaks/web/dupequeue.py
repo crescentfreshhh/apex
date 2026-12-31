@@ -63,11 +63,11 @@ class DupeQueueMixin:
     def _dq_take_group(self, keep: str, delete: list[str]) -> dict | None:
         """Remove the group these scenes belong to from the cached view (it
         comes back on undo / clear)."""
-        cached = getattr(self, "_dupe_cache", None)
+        cached = self.cached_duplicates()
         if not cached:
             return None
-        ids = {keep, *delete}
-        for g in cached["groups"]:
+        ids = {keep, *delete} - {None}
+        for g in sorted(cached["groups"], key=lambda g: {r["scene_id"] for r in g["scenes"]} != ids):      # that very group, before one it overlaps
             if ids & {r["scene_id"] for r in g["scenes"]}:
                 cached["groups"].remove(g)
                 cached["reclaim"] = sum(x["reclaim"] for x in cached["groups"])
@@ -75,14 +75,14 @@ class DupeQueueMixin:
         return None
 
     def _dq_put_group(self, g: dict | None) -> None:
-        cached = getattr(self, "_dupe_cache", None)
+        cached = self.cached_duplicates()
         if not cached or not g:
             return
         if any({r["scene_id"] for r in x["scenes"]} == {r["scene_id"] for r in g["scenes"]}
                for x in cached["groups"]):
             return
         cached["groups"].append(g)
-        cached["groups"].sort(key=lambda x: -x["reclaim"])
+        cached["groups"].sort(key=lambda x: (x.get("kind") == "part", -x["reclaim"]))
         cached["reclaim"] = sum(x["reclaim"] for x in cached["groups"])
 
     def dupe_queue_hide(self, groups: list[dict]) -> list[dict]:
@@ -111,7 +111,7 @@ class DupeQueueMixin:
                   "not_before": (time.time() if now is None else now) + UNDO_SECONDS,
                   "title": (rows.get(keep or delete[0]) or {}).get("title") or f"Scene {keep or delete[0]}",
                   "bytes": sum(self._all_bytes(rows.get(s, {})) for s in delete),
-                  "group": g}
+                  "group": g, "part": (g or {}).get("kind") == "part"}
             self._dq()["items"].append(it)
             self._dq_save()
         return self._dq_public(it)
@@ -119,13 +119,16 @@ class DupeQueueMixin:
     def dupe_queue_add_recommended(self, delete_file: bool = True, only: set[str] | None = None) -> dict:
         """Queue the recommended keep for every group — or, with `only`, just the
         groups you were looking at (keys: their scene ids, sorted, comma-joined).
-        A copy with several files attached is left for you to decide on its own."""
-        cached = getattr(self, "_dupe_cache", None) or {}
+        A copy with several files attached is left for you to decide on its own, and so are
+        cuts, clips and groups whose footage isn't checked."""
+        cached = self.cached_duplicates() or {}
         from .library import VaultHeld
 
         added, skipped, several, vault = 0, 0, 0, 0
         for g in list(cached.get("groups") or []):
             if only is not None and ",".join(sorted(str(r["scene_id"]) for r in g["scenes"])) not in only:
+                continue
+            if g.get("kind") != "same":
                 continue
             keep = g["keep"]                                   # None: you rejected it, every copy goes
             others = [r["scene_id"] for r in g["scenes"] if r["scene_id"] != keep]
@@ -227,7 +230,7 @@ class DupeQueueMixin:
             try:
                 if it["keep"]:
                     res = self.resolve_duplicate(job, it["keep"], it["delete"], confirm=True,
-                                                 delete_file=it["delete_file"], vault_ok=it.get("vault_ok") or ())
+                                                 delete_file=it["delete_file"], vault_ok=it.get("vault_ok") or (), part=bool(it.get("part")))
                 else:
                     res = self.delete_duplicate_group(job, it["delete"], confirm=True, delete_file=it["delete_file"])
                 upd = {"status": "done", "result": {k: res.get(k) for k in (

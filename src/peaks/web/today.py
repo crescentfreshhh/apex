@@ -254,14 +254,13 @@ class TodayMixin:
         rows, preds, sig, floor = ctx["rows"], ctx["preds"], ctx["sig"], ctx["floor"]
         counts = {j: len(self._job_queue(j, ctx)) for j in JOBS}
         rejected = [r for r in rows if r["tier"] == "rejected"]
-        dupes = self.cached_duplicates()
         return {
             "jobs": counts,
             "likely": len(self._triage("likely", rows, preds, floor, sig)),
             "conflicts": sum(1 for r in rows if r["tag_state"]["conflict"]),
             "orphans": len(self.orphan_rows(rows)),
             "quality": sum(1 for r in rows if r["tier"] == "unreviewed" and quality_flag(r["quality"], floor)),
-            "dupes": len(dupes["groups"]) if dupes else None,
+            "dupes": self.duplicate_count(),
             "rejected": {"count": len(rejected), "bytes": sum(int(r.get("size") or 0) for r in rejected)},
             "upgrades": self._today_upgrades(),
             "settle": self.settle_count(rows, preds) if self._tier_model_state()["model"] is not None else None,

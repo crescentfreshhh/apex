@@ -370,7 +370,7 @@ class UpgradesMixin:
     def _upg_follow(self, d: dict) -> bool:
         """Grabbed → arrived when the scene shows up in a duplicate group next to
         a bigger copy; → stalled after STALL_DAYS. Returns whether anything changed."""
-        groups = (self.cached_duplicates() or {}).get("groups") or []
+        groups = self.same_video_groups()
         changed = False
         now = time.time()
         for sid, e in d["scenes"].items():
