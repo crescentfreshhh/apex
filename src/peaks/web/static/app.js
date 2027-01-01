@@ -287,7 +287,7 @@ function showView(name) {
   if (name !== "taste" && typeof stopPicVideos === "function") stopPicVideos();   // the comparison's two streams
   document.querySelectorAll(".nav[data-view]").forEach((x) => x.classList.toggle("active", x.dataset.view === name));
   document.querySelectorAll(".tab-b[data-tab-view]").forEach((x) => x.classList.toggle("on", x.dataset.tabView === name));
-  $("#tab-more")?.classList.toggle("on", !["foryou", "review", "catalogue"].includes(name));
+  $("#tab-more")?.classList.toggle("on", !["foryou", "review", "vault", "catalogue"].includes(name));
   const sec = { highlights: "review", discover: "concepts" }[name] || name;          // Highlights plays in the Review player
   $("#concepts")?.classList.toggle("disc", name === "discover");
   if (name !== "vault" && typeof vtLeave === "function") vtLeave();
@@ -9869,6 +9869,7 @@ const CMDS = [
   ["For You", "page", () => go("foryou")], ["Megaboard", "page", () => go("board")],
   ["Find moments", "page", () => go("explore")], ["My concepts", "page", () => go("concepts")], ["Discover patterns", "page", () => go("discover")], ["Performers", "page", () => go("performers")],
   ["Catalogue", "page", () => go("catalogue")], ["Review queue", "page", () => { rv.fromNav = true; go("review"); }],
+  ["Vault", "page", () => go("vault")], ["Performer review", "page", () => go("perfreview")], ["Upgrades", "page", () => go("upgrades")],
   ["Duplicates", "page", () => go("dupes")], ["Insights", "page", () => go("statistics")], ["Lab", "page", () => go("lab")],
   ["Taste — teach", "page", () => go("taste")], ["Activity", "page", () => go("activity")],
   ["Settings", "page", () => go("dashboard")],
@@ -10308,11 +10309,12 @@ function rvListMenu(e) {
   const btn = e?.currentTarget || $("#rv-list"), at = btn.getBoundingClientRect(), el = document.createElement("div"), views = side.views || cat.views || {}, trained = !!(side.model || cat.model || {}).trained;
   const un = parseInt(($("#nav-ct-review")?.textContent || "0").replace(/\D/g, ""), 10) || (cat.counts || {}).unreviewed || 0;
   el.id = "rv-lists"; el.className = "vmenu"; el.setAttribute("role", "menu");
-  el.innerHTML = [["tier:unreviewed", TIER_NAMES.unreviewed, "Everything you haven't graded", un, true], ...CAT_VIEWS.map(([k, l, tip]) => ["view:" + k, l, tip, views[k] || 0, trained || MODEL_FREE_VIEWS.has(k) || k === "drain"])]
+  const go2 = !rvPocket() ? "" : `<div class="rvl-go">${AREAS.curate.filter((v) => v !== "review").map((v) => `<button role="menuitem" data-rvl-go="${v}">${esc([...$(`.nav[data-view="${v}"]`).childNodes].filter((x) => x.nodeType === 3).map((x) => x.textContent).join("").trim())}</button>`).join("")}</div>`;
+  el.innerHTML = go2 + [["tier:unreviewed", TIER_NAMES.unreviewed, "Everything you haven't graded", un, true], ...CAT_VIEWS.map(([k, l, tip]) => ["view:" + k, l, tip, views[k] || 0, trained || MODEL_FREE_VIEWS.has(k) || k === "drain"])]
     .filter((x) => x[0] !== "view:drain" || x[3]).map(([k, l, tip, n, ok]) => `<button role="menuitem" data-l="${k}" title="${esc(tip)}${ok ? "" : " (train the model first)"}" ${n && ok ? "" : "disabled"}><span>${esc(l)}</span><b>${n.toLocaleString()}</b></button>`).join("");
   document.body.append(el);
   el.style.left = Math.max(8, Math.min(at.left, innerWidth - el.offsetWidth - 8)) + "px"; el.style.top = at.bottom + 6 + "px"; el.style.maxHeight = innerHeight - at.bottom - 20 + "px";
-  el.querySelector("button:not(:disabled)")?.focus({ preventScroll: true });
+  el.querySelector("[data-l]:not(:disabled)")?.focus({ preventScroll: true });
   const close = (back) => { el.remove(); document.removeEventListener("pointerdown", out, true); document.removeEventListener("keydown", key, true); if (back) btn.focus(); };
   const out = (e) => { if (!el.contains(e.target) && !btn.contains(e.target)) close(); };
   const key = (e) => {
@@ -10324,6 +10326,7 @@ function rvListMenu(e) {
   };
   document.addEventListener("pointerdown", out, true); document.addEventListener("keydown", key, true);
   el.addEventListener("click", (e) => {
+    const g = e.target.closest("[data-rvl-go]"); if (g) { close(); return go(g.dataset.rvlGo); }
     const b = e.target.closest("[data-l]"); if (!b) return; close();
     const [kind, val] = b.dataset.l.split(":"); rvOpenCatList(kind === "view" ? { view: val } : { tier: val });
   });
@@ -11965,7 +11968,7 @@ const vt = { d: null, who: null, i: 0, seq: 0, undo: [], show: lsGet("peaks.vtSh
 const vtPost = (what, body, opts = {}) => api(`/api/vault/${what}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), ...opts });
 const vtOn = () => curView === "vault" && !!vt.who, vtNow = () => (vt.who ? vt.who.items[vt.i] : null);
 const vtClock = (t) => { t = Math.max(0, Math.floor(t || 0)); const m = Math.floor(t / 60) % 60, h = Math.floor(t / 3600); return `${h ? h + ":" + String(m).padStart(2, "0") : m}:${String(t % 60).padStart(2, "0")}`; };
-function vtBadge(n) { const el = $("#nav-ct-vault"); if (el) { el.hidden = !n; el.textContent = n || ""; } }
+function vtBadge(n) { const el = $("#nav-ct-vault"); if (el) { el.hidden = !n; el.textContent = n || ""; } const t = $("#tab-ct-vault"); if (t) t.textContent = n || ""; }
 const VT_FRONT = 120;                                        // this many in front; the next ones come up as you finish them
 if (vt.show === "all") vt.show = "todo";
 async function vtOpen() {
