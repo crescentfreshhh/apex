@@ -407,6 +407,14 @@
   <section id="review" class="view">
     <div id="rv-empty" class="empty" hidden></div>
     <div id="rv" class="rv">
+      <!-- a phone: the Vault's player, with the rest behind More (rvPocketDraw) -->
+      <header class="rvp rvp-h"><button class="btn" id="rvp-back" aria-label="Leave Review">←</button>
+        <button id="rvp-list" type="button" aria-haspopup="menu" aria-label="Review another list"><b></b></button><span id="rvp-n"></span><span class="grow"></span>
+        <button class="btn" id="rvp-undo" hidden>Undo</button><button class="btn" id="rvp-open" aria-haspopup="dialog">More</button></header>
+      <div class="rvp rvp-file"></div>
+      <div class="rvp rvp-bar"><span id="rvp-t">0:00</span><div id="rvp-scrub"></div><span id="rvp-d"></span></div>
+      <div class="rvp rvp-say"><div id="rvp-settle"></div><b id="rvp-title"></b><span id="rvp-sub"></span></div>
+      <div class="rvp rvp-acts" id="rvp-acts"></div>
       <div class="rv-main">
         <div class="head tight"><div class="rv-ht"><h1 id="rv-title">…</h1><div class="rv-hs"><span id="rv-file" title="Resolution, bit rate and file size"></span><span id="rv-sub" class="sub2"></span></div></div><span class="grow"></span>
           <button id="rv-ingest" class="chip-live" data-go="activity" hidden></button><span id="rv-pos" class="muted"></span>
@@ -436,6 +444,8 @@
             <button class="rv-nav-b" id="rv-prev" title="Previous scene (K)"><span class="ar">‹</span><span class="tx"><b>Previous scene</b><small id="rv-prev-t"></small></span><kbd class="nk">K</kbd></button>
             <button class="rv-nav-b nx" id="rv-next" title="Next scene (J)"><kbd class="nk">J</kbd><span class="tx"><b>Next scene</b><small id="rv-next-t"></small></span><span class="ar">›</span></button>
           </div>
+          <button class="rvp rvp-pp" id="rvp-pp" aria-label="Play">▶</button><div class="rvp rvp-file over"></div>
+          <div class="rvp vt-tools"><span class="vt-vol"><button id="rvp-mute" aria-label="Sound"></button><input type="range" id="rvp-vol" min="0" max="1" step="0.01" aria-label="Volume"></span><button id="rvp-full" aria-label="Full screen">⛶</button></div>
           <div class="rv-scrub" id="rv-scrub"><div class="rv-track"><i id="rv-prog"></i></div></div>
           <div class="rv-nopeaks" id="rv-nopeaks" hidden>Not embedded yet — no peaks · <kbd>←</kbd>/<kbd>→</kbd> skip 30 s</div></div>
           <div class="cxl" id="rv-cxl"></div>
@@ -459,6 +469,9 @@
         <div class="card pad rv-next"><h3>Up next</h3><div id="rv-queue" class="queue"></div></div>
       </div>
       <div class="rv-tools" id="rv-tools"></div>
+      <dialog id="rvp-more" aria-label="More about this scene"><div class="rvp-mh"><b>More</b><button class="btn" id="rvp-close">Close</button></div>
+        <div class="rvp-mb"><button class="btn" id="rvp-prev">Previous scene</button><button class="btn cxm-open" type="button">+ Concept</button><button class="btn rvp-nl" id="rvp-nl">Reject, don't learn</button><button class="btn pick-toggle" type="button">◆ Picks</button></div>
+        <div id="rvp-pick"></div><div id="rvp-side"></div></dialog>
     </div>
   </section>
 

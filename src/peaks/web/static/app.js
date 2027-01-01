@@ -277,6 +277,7 @@ let curView = "foryou";                                  // the page you're on (
 function showView(name) {
   if (!VIEWS.includes(name)) name = "foryou";
   curView = name;
+  if (name !== "review" && $("#rvp-more")?.open) $("#rvp-more").close();
   const area = areaOf(name);
   showArea(area);
   if (areaLast[area] !== name) {
@@ -1536,7 +1537,7 @@ async function applyGrade(sid, grade, undoKey = "Z", { settle = false } = {}) {
   const entry = { sid: String(sid), prev: r.previous, grade, settled: !!r.settled, rulingPrev: r.ruling_prev || null };
   gradeUndo.push(entry); if (gradeUndo.length > 200) gradeUndo.shift();
   if (grade === "merveilleuse") tipShow(String(sid), r.scene?.title, undoKey);       // (says it's saved, too)
-  else { tipHide(sid); toast(`${gradeName(grade)} — ${undoKey} to undo`); }
+  else { tipHide(sid); toast(gradeName(grade) + (undoKey ? ` — ${undoKey} to undo` : "")); }
   if (r.in_ingest) {                       // still in the running ingest: once the reject sticks, it's dropped
     setTimeout(() => { if (gradeUndo.includes(entry)) toast(`${gradeName(grade)} — dropped from the running ingest (not embedded)`); }, 5500);
   }
@@ -4113,7 +4114,7 @@ function tipHide(sid) { const t = $("#tip-row"); if (t && (sid === undefined || 
 function tipShow(sid, title, undoKey = "Z") {
   tipHide(); $("#toast").hidden = true;
   const t = document.createElement("div"); t.id = "tip-row"; t.dataset.sid = sid; t.setAttribute("role", "group"); t.setAttribute("aria-label", "What tipped it?");
-  t.innerHTML = `<p><b>What tipped it?</b> <span>${esc(title || "")}</span><small>${esc(gradeName("merveilleuse"))} — ${esc(undoKey)} to undo</small><button class="tip-x" aria-label="Close">✕</button></p><div class="ts-taps">${Object.entries(TIP).map(([g, w]) => `<button class="ts-tap" data-ts-tap="${g}" data-sid="${esc(sid)}" aria-pressed="false">${w}</button>`).join("")}</div>`;
+  t.innerHTML = `<p><b>What tipped it?</b> <span>${esc(title || "")}</span><small>${esc(gradeName("merveilleuse"))} ${undoKey ? ` — ${esc(undoKey)} to undo` : ""}</small><button class="tip-x" aria-label="Close">✕</button></p><div class="ts-taps">${Object.entries(TIP).map(([g, w]) => `<button class="ts-tap" data-ts-tap="${g}" data-sid="${esc(sid)}" aria-pressed="false">${w}</button>`).join("")}</div>`;
   (document.fullscreenElement || document.body).appendChild(t);
   const wait = (ms) => { clearTimeout(tipShow._t); tipShow._t = setTimeout(() => tipHide(sid), ms); };
   t.addEventListener("click", (e) => { if (e.target.closest(".tip-x")) tipHide(sid); else wait(5000); });
@@ -10191,7 +10192,7 @@ function renderReview() {
     if (!fresh || pinned || rv.touched) return;          // you've moved the player: stay where you are
     const best = rvBestStart(ps);
     if (Math.abs(best - rv.start) < 0.5) return;
-    rv.start = best;                                     // not loaded yet: it simply starts there
+    rv.start = best; rv.m = (rv.best || []).indexOf(best); rvMomentLabel();       // not loaded yet: it simply starts there
     if (v.readyState >= 1 && Math.abs(v.currentTime - best) > 2) { v.currentTime = best; v.play().catch(() => {}); }
   }).catch(() => {});
   const nx = rv.items[rv.i + 1]; if (nx) { rvPicksGet(nx.scene_id).catch(() => {}); critPrefetch(nx.scene_id); }   // the next one, ready
@@ -10243,34 +10244,41 @@ function renderReview() {
       <div class="pic"><img data-lsrc="/api/scene/${encodeURIComponent(x.scene_id)}/cover" onerror="this.style.opacity=.1" /></div>
       <div><b>${esc(x.title || "…")}</b><span class="muted">${esc((x.performers || []).slice(0, 2).join(", "))}${x.pred ? " · " + esc(W.confidence(x.pred.conf).toLowerCase()) + " " + esc(className(x.pred.tier)) : ""}</span></div></div>`).join("")
     || '<span class="faint">Last one in this list.</span>';
+  rvPocketDraw();
   rvFit();
 }
 // --- Review on a wide screen: the video as large as it can be, one bar under it, the rest beside it ---------
 // The parts are the ones Highlights and phones use; they move into the bar and the panel, and back home.
 const rvWide = () => innerWidth > 1100 && !$("#review").classList.contains("hl");
-const rvCard = () => rvWide() || (innerWidth <= 640 && !$("#review").classList.contains("hl"));      // the concepts have their own card
+const rvPocket = () => isPhone() && !rvWide() && !$("#review").classList.contains("hl");      // a phone: one screen, like the Vault
+const rvCard = () => rvWide() || rvPocket() || (innerWidth <= 640 && !$("#review").classList.contains("hl"));      // the concepts have their own card
 const rvHomes = new Map();
 function rvPut(slot, els, on) {
-  if (!rvHomes.size) for (const s of ["#rv .head", "#rv .rv-ht", "#rv-file", "#rv-pos", "#rv-settle", "#rv-cxl", "#rv-crit", "#rv-grades", "#rv-prev", "#rv-next"]) { const el = $(s), m = document.createComment(s); el.before(m); rvHomes.set(el, m); }
+  if (!rvHomes.size) for (const s of ["#rv .head", "#rv .rv-ht", "#rv-file", "#rv-pos", "#rv-settle", "#rv-cxl", "#rv-crit", "#rv-grades", "#rv-prev", "#rv-next", "#rv-scrub", "#rv .rv-side"]) { const el = $(s), m = document.createComment(s); el.before(m); rvHomes.set(el, m); }
   const box = $(slot);
   if (on) { const have = [...box.children].filter((x) => els.includes(x)); if (els.some((x, i) => have[i] !== x)) box.append(...els); }
   else for (const el of els) if (el.parentElement === box) rvHomes.get(el).after(el);
 }
 function rvPlace() {
-  const on = rvWide(), full = !!document.fullscreenElement, q = (s) => $(s), box = $("#rv");
-  box.classList.toggle("wide", on); box.classList.toggle("stack", !on);
+  const on = rvWide(), pocket = rvPocket(), full = !!document.fullscreenElement, q = (s) => $(s), box = $("#rv");
+  box.classList.toggle("wide", on); box.classList.toggle("stack", !on && !pocket); box.classList.toggle("pocket", pocket);
+  if (!pocket) rvMoreClose();
+  rvPut("#rvp-scrub", [q("#rv-scrub")], pocket); rvPut("#rvp-side", [q("#rv .rv-side")], pocket);
+  if (pocket) rvPut("#rvp-settle", [q("#rv-settle")], true); else rvPut("#rvp-settle", [q("#rv-settle")], false);
   rvPut("#rv-tools", [q("#rv .head")], on);
   rvPut("#rv-list", [q("#rv-pos")], on);
   rvPut("#rv-id", [q("#rv .rv-ht")], on);
-  rvPut("#rv-s-settle", [q("#rv-settle")], on);
+  if (!pocket) rvPut("#rv-s-settle", [q("#rv-settle")], on);
   const card = rvCard(); box.classList.toggle("cxc", card);
   if (!full) rvPut("#rv-s-cx", [q("#rv-cxl")], card);
-  rvPut("#rv-s-crit", [q("#rv-crit")], on);
+  rvPut("#rv-s-crit", [q("#rv-crit")], on || pocket);
   const bar = [q("#rv-prev"), q("#rv-grades"), q("#rv-next"), q("#rv-file")];
   if (on && full) rvPut("#rv-bar", bar.filter((x) => x.classList.contains("rv-nav-b")), false);      // full screen shows only the player: its arrows ride along
   else rvPut("#rv-bar", bar, on);
-  if ($("#review").classList.contains("active") && !hlShowing()) $("#side-smart").hidden = on && !box.hidden;      // its lists open from the panel
-  rvPlace.was = on;
+  if ($("#review").classList.contains("active") && !hlShowing()) $("#side-smart").hidden = (on || pocket) && !box.hidden;      // its lists open from the panel
+  const turned = rvPlace.pocket !== undefined && rvPlace.pocket !== pocket;
+  rvPlace.was = on; rvPlace.pocket = pocket;
+  if (turned) { const r = rv.items[rv.i], v = $("#rv-v"); if (r && !r.stub && v.dataset.sid === String(r.scene_id)) rvPicksApply(v, r, rvPickCache.get(r.scene_id)?.list || r.moments || []); rvPocketDraw(); }
   if (rvPlace.card !== card) { rvPlace.card = card; const v = $("#rv-v"); cxlResume(v); cxlDraw(v); }
   rvFit();
 }
@@ -10278,7 +10286,7 @@ function rvPlace() {
 function rvFit() {
   const box = $("#rv"), pl = $("#rv .rv-player"), gr = $("#rv-grades"); if (!box || !pl || document.fullscreenElement) return;
   const set = (k, v) => { if (v == null) box.style.removeProperty(k); else if (box.style.getPropertyValue(k) !== v) box.style.setProperty(k, v); };
-  if ($("#review").classList.contains("hl") || innerWidth <= 640) return set("--rvh");
+  if ($("#review").classList.contains("hl") || rvPocket() || innerWidth <= 640) return set("--rvh");
   if (!gr.offsetHeight) return;                          // not on screen: it's measured when it is
   const sc = $("#content"), v = sc.getBoundingClientRect(), p = pl.getBoundingClientRect();
   const top = p.top - v.top + sc.scrollTop, below = gr.getBoundingClientRect().bottom - p.bottom;
@@ -10288,16 +10296,16 @@ function rvFit() {
   set("--rvw", Math.floor(Math.min(room * 16 / 9, box.clientWidth - (innerWidth >= 3000 ? 420 : 320) - 14)) + "px");
   set("--rvp", Math.floor(sc.clientHeight - top - 10) + "px");
 }
-if (window.ResizeObserver) { const ro = new ResizeObserver(() => requestAnimationFrame(() => (rvPlace.was === rvWide() && rvPlace.card === rvCard() ? rvFit() : rvPlace()))); for (const s of ["#content", "#warm-banner", "#rv", "#rv .head", "#rv-cxl", "#rv-settle", "#rv-grades"]) { const el = $(s); if (el) ro.observe(el); } }
+if (window.ResizeObserver) { const ro = new ResizeObserver(() => requestAnimationFrame(() => (rvPlace.was === rvWide() && rvPlace.pocket === rvPocket() && rvPlace.card === rvCard() ? rvFit() : rvPlace()))); for (const s of ["#content", "#warm-banner", "#rv", "#rv .head", "#rv-cxl", "#rv-settle", "#rv-grades"]) { const el = $(s); if (el) ro.observe(el); } }
 document.addEventListener("fullscreenchange", () => requestAnimationFrame(rvPlace));
 $("#rv-sub")?.addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.rvP) openPerformerDetail(b.dataset.rvP); else openStudioDetail(b.dataset.rvSt);
 });
 // the list's name opens the others: what the Smart views row has elsewhere
-function rvListMenu() {
+function rvListMenu(e) {
   const was = $("#rv-lists"); if (was) return was.remove();
-  const btn = $("#rv-list"), at = btn.getBoundingClientRect(), el = document.createElement("div"), views = side.views || cat.views || {}, trained = !!(side.model || cat.model || {}).trained;
+  const btn = e?.currentTarget || $("#rv-list"), at = btn.getBoundingClientRect(), el = document.createElement("div"), views = side.views || cat.views || {}, trained = !!(side.model || cat.model || {}).trained;
   const un = parseInt(($("#nav-ct-review")?.textContent || "0").replace(/\D/g, ""), 10) || (cat.counts || {}).unreviewed || 0;
   el.id = "rv-lists"; el.className = "vmenu"; el.setAttribute("role", "menu");
   el.innerHTML = [["tier:unreviewed", TIER_NAMES.unreviewed, "Everything you haven't graded", un, true], ...CAT_VIEWS.map(([k, l, tip]) => ["view:" + k, l, tip, views[k] || 0, trained || MODEL_FREE_VIEWS.has(k) || k === "drain"])]
@@ -10358,14 +10366,15 @@ async function rvGrade(grade) {
   else rvMove(1);
   try {
     // answering a Settle question by grading: your grade is the ruling, not asked again
-    const fresh = await queueGrade(r.scene_id, grade, "Z", { settle: !!(r.settle && r.settle.kind === "disagree") });
+    rv.saving = (rv.saving || 0) + 1; rvUndoShow();
+    const fresh = await queueGrade(r.scene_id, grade, rvPocket() ? "" : "Z", { settle: !!(r.settle && r.settle.kind === "disagree") });
     prNote(r, fresh, grade);
     put(fresh);
   } catch (e) {
     toast(`Not saved — ${r.title || "scene " + r.scene_id}: ${e.message}`, true);
     rv.graded.delete(r.scene_id);
     put(r);
-  }
+  } finally { rv.saving = Math.max(0, (rv.saving || 1) - 1); rvUndoShow(); }
 }
 function rvMove(d) {
   const n = rv.i + d;
@@ -11109,12 +11118,16 @@ function rvPicksApply(v, r, picks) {
   const dur = r.duration || 1;
   if (r.hl_at && rv.source === "highlights") picks = r.hl_at.map((t) => ({ t }));      // a recipe: the moments that match it
   const list = picks.map((p) => ({ ...p, at: p.start != null ? +p.start : +p.t }));   // where ←/→ and a click land
+  const was = rv.best?.[rv.m]; rv.best = [...list].sort((a, b) => !!a.answered - !!b.answered || (+b.score || 0) - (+a.score || 0)).map((p) => p.at).filter((t, i, L) => L.indexOf(t) === i);
+  const here = rv.touched ? was ?? v.currentTime : rv.start ?? 0; rv.m = rv.best.findIndex((t) => Math.abs(t - here) < 2);
   rv.peaks = [...new Set(list.map((p) => p.at))].sort((a, b) => a - b);
   $("#rv-nopeaks").hidden = rv.peaks.length > 0;
   $("#rv-scrub").innerHTML = `<div class="rv-track"><i id="rv-prog"></i></div>` +
     list.map((p, i) => `<span class="pk${p.answered ? " done" : ""}" style="left:calc(16px + (100% - 32px) * ${(p.t / dur).toFixed(4)})" data-pi="${i}" data-t="${p.t}" data-at="${p.at}" title="${fmt(p.t)}"></span>`).join("");
-  if (list.some((p) => p.score != null)) pickSetup(v, r.scene_id, list, $("#rv-v").parentElement, $("#rv-scrub"));
-  else { pickW.delete(v); $("#rv-v").parentElement.querySelector(".pick-chip")?.remove(); }
+  for (const x of document.querySelectorAll(".rv-player .pick-chip, #rvp-pick .pick-chip")) x.remove();
+  if (list.some((p) => p.score != null)) pickSetup(v, r.scene_id, list, rvPocket() ? $("#rvp-pick") : $("#rv-v").parentElement, $("#rv-scrub"));
+  else pickW.delete(v);
+  rvMomentLabel();
 }
 // where a scene starts: its best pick you haven't answered (else its best), at the
 // start of the span when it's one — so the first thing you see is a tick, with its question
@@ -11225,7 +11238,14 @@ function rvApplyAudio(save = true) {
   v.volume = rvAudio.vol; v.muted = rvAudio.muted || rvAudio.vol === 0;
   const b = $("#rv-mute"); if (b) b.textContent = v.muted ? "🔇" : rvAudio.vol < 0.5 ? "🔉" : "🔊";
   const r = $("#rv-volume"); if (r) r.value = v.muted ? 0 : rvAudio.vol;
+  const pm = $("#rvp-mute"), pv = $("#rvp-vol"), x = v.muted ? 0 : rvAudio.vol;
+  if (pm) { pm.textContent = v.muted ? "🔇" : x < 0.5 ? "🔉" : "🔊"; pm.setAttribute("aria-pressed", v.muted); pv.value = x; pv.style.setProperty("--at", `${100 * x}%`); }
   if (save) { try { localStorage.setItem("peaks_rv_audio", JSON.stringify(rvAudio)); } catch { /* ignore */ } }
+}
+// down to nothing is a mute: the button brings back what it was before the drag (`o.vol`)
+function audioTo(o, x) {
+  x = Math.round(100 * Math.min(1, Math.max(0, x))) / 100;
+  o.vol ??= rvAudio.vol; rvAudio.muted = !x; rvAudio.vol = x || o.vol || 0.8; rvApplyAudio();
 }
 function rvToggleMute() {
   if (rvAudio.muted && rvAudio.vol === 0) rvAudio.vol = 0.8;
@@ -11241,8 +11261,82 @@ function rvFullscreen() {
   if (hlFullscreen()) return;
   const box = $(".rv-player");
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  else box?.requestFullscreen?.().catch(() => {});
+  else if (box?.requestFullscreen) box.requestFullscreen().catch(() => {}); else $("#rv-v").webkitEnterFullscreen?.();      // (an iPhone only does the video itself)
 }
+async function rvUndo() {
+  await gradesSaved();
+  const sid = gradeUndo.length ? gradeUndo[gradeUndo.length - 1].sid : null, fresh = await undoGrade();
+  if (!fresh || fresh.bulk) return;
+  rv.graded.delete(sid);
+  const i = rv.items.findIndex((x) => x.scene_id === sid);
+  if (i >= 0) { rv.items[i] = { ...rv.items[i], ...fresh }; rv.i = i; }
+  renderReview();
+}
+// --- Review on a phone: the Vault's player. One screen, the grades under your thumb, the rest behind More ------
+function rvMomentLabel() {
+  const b = $("#rvp-acts [data-rvp-moment]"); if (!b) return;
+  const n = (rv.best || []).length;
+  b.innerHTML = n ? `Next moment <small>${rv.m >= 0 ? `${rv.m + 1} of ${n}` : n}</small>` : "On 30 s"; b.disabled = n === 1 && rv.m === 0;
+}
+function rvMoment() {                                        // best first, then the next best
+  const v = $("#rv-v"), L = rv.best || []; if (!L.length) return rvJump(1);
+  rv.touched = true; rv.m = (rv.m + 1) % L.length;
+  v.currentTime = L[rv.m]; rvLanded(L[rv.m]); v.play().catch(() => {}); rvMomentLabel();
+}
+function rvUndoShow() { const b = $("#rvp-undo"), u = gradeUndo[gradeUndo.length - 1]; if (b) b.hidden = !(rv.saving || (u?.sid && rv.graded.has(u.sid))); }
+function rvPocketDraw() {
+  const r = rv.items[rv.i]; if (!r || r.stub || !rvPocket()) return;
+  const q = r.quality || {}, pic = r.picture?.score, name = r.title || "Scene " + r.scene_id;
+  if (rvPocketDraw.sid !== r.scene_id) { rvPocketDraw.sid = r.scene_id; rv.came = performance.now(); $("#rvp-title").classList.remove("full"); rvMoreClose(); }
+  $("#rvp-list b").textContent = rv.label;
+  $("#rvp-n").textContent = `${rv.i + 1} of ${(rv.source === "catalogue" ? rv.items.length + Math.max(0, (cat.total || 0) - catNextOffset()) : rv.items.length).toLocaleString()}`;
+  const file = [q.res || (q.w ? `${q.w}×${q.h}` : ""), r.size ? fmtBytes(+r.size) : "", r.vr ? "VR, left eye" : `Picture ${pic != null ? Math.round(pic) : "–"}`].filter(Boolean).map((x) => `<b>${esc(x)}</b>`).join("<i>·</i>");
+  document.querySelectorAll("#rv .rvp-file").forEach((el) => { el.innerHTML = file; });
+  $("#rvp-title").textContent = name;
+  $("#rvp-sub").textContent = [r.performers.slice(0, 3).join(", "), r.studio, r.date].filter(Boolean).join(" · ");
+  const cur = r.tier === "rejected" ? "reject" : r.tier, sug = r.suggest ? r.suggest.grade : r.pred ? r.pred.tier : null;
+  $("#rvp-acts").innerHTML = `<button class="btn wide" data-rvp-moment></button>`
+    + RV_GRADES.filter(([g]) => !r.vr || VR_GRADE_OK.has(g)).map(([g]) => `<button class="btn g-${g} ${g === cur ? "cur" : ""} ${g === sug ? "sug" : ""}" data-rvp-g="${g}" ${g === sug ? 'aria-description="Peaks suggests this"' : ""}>${g === "reject" ? "Reject" : esc(gradeName(g))}</button>`).join("")
+    + `<button class="btn" data-rvp-skip>Skip</button>` + (rvKeepable(r) ? `<button class="btn" data-rvp-keep>Keep as ${esc(gradeName(cur))}</button>` : "");
+  $("#rvp-acts").dataset.n = $("#rvp-acts").children.length - 1;
+  $("#rvp-prev").disabled = !rv.i; $("#rvp-nl").classList.toggle("cur", !!r.no_learn);
+  $("#rvp-d").textContent = r.duration ? fmt(r.duration) : "";
+  rvMomentLabel(); rvUndoShow(); rvPocketPP();
+  document.body.style.setProperty("--rvp-top", `${Math.round($("#rv .rv-player").getBoundingClientRect().top + 8)}px`);      // messages go over the video, under the file's line
+}
+function rvPocketPP() { const v = $("#rv-v"); $("#rvp-pp").hidden = !v.paused; }
+for (const ev of ["play", "pause", "loadstart"]) $("#rv-v")?.addEventListener(ev, rvPocketPP);
+$("#rv-v")?.addEventListener("timeupdate", () => { if (rvPlace.pocket) $("#rvp-t").textContent = fmt($("#rv-v").currentTime); });
+$("#rvp-acts")?.addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.matches("[data-rvp-moment]")) return rvMoment();
+  if (performance.now() - (rv.came || 0) < 400) return;      // a second tap meant for the scene before
+  if (b.dataset.rvpG) rvGrade(b.dataset.rvpG); else if (b.matches("[data-rvp-skip]")) rvMove(1); else rvKeep();
+});
+$("#rvp-back")?.addEventListener("click", rvExit);
+$("#rvp-list")?.addEventListener("click", rvListMenu);
+$("#rvp-undo")?.addEventListener("click", async () => { const b = $("#rvp-undo"); if (b.disabled) return; b.disabled = true; try { await rvUndo(); } finally { b.disabled = false; rvUndoShow(); } });
+$("#rvp-title")?.addEventListener("click", () => $("#rvp-title").classList.toggle("full"));
+$("#rvp-full")?.addEventListener("click", rvFullscreen);
+$("#rvp-mute")?.addEventListener("click", rvToggleMute);
+$("#rvp-vol")?.addEventListener("input", (e) => audioTo(rv, +e.target.value));
+$("#rvp-vol")?.addEventListener("change", () => { delete rv.vol; });
+// More: a sheet over the page; the video plays on behind it. The phone's back button closes it
+function rvMoreOpen() {
+  const d = $("#rvp-more"); if (d.open) return;
+  d.showModal(); d.scrollTop = 0; d.querySelector("#rvp-close").focus({ preventScroll: true });
+  if (!("CloseWatcher" in window)) history.pushState({ rvMore: 1 }, "", location.hash);      // (elsewhere the browser closes it itself)
+}
+function rvMoreClose(left = false) { const d = $("#rvp-more"); if (!d?.open) return; d.close(); if (!left && history.state?.rvMore) history.back(); }
+$("#rvp-open")?.addEventListener("click", rvMoreOpen);
+$("#rvp-close")?.addEventListener("click", () => rvMoreClose());
+$("#rvp-prev")?.addEventListener("click", () => { rvMoreClose(); rvMove(-1); });
+$("#rvp-nl")?.addEventListener("click", () => { rvMoreClose(); rvGrade(NO_LEARN); });
+$("#rvp-more")?.addEventListener("cancel", (e) => { if (history.state?.rvMore) { e.preventDefault(); rvMoreClose(); } });
+$("#rvp-more")?.addEventListener("click", (e) => {            // outside it, or onto something that opens over the player
+  if (e.target === e.currentTarget || e.target.closest(".cxm-open, .cxl-b, .cxl-hid [data-h], .cxl-r, .pick-chip a, .pick-chip img")) rvMoreClose();
+}, true);
+window.addEventListener("popstate", (e) => { if (!$("#rvp-more")?.open) return; e.stopImmediatePropagation(); $("#rvp-more").close(); });
 $("#rv-full")?.addEventListener("click", rvFullscreen);
 rvPlace();
 document.addEventListener("keydown", (e) => {
@@ -11260,14 +11354,7 @@ document.addEventListener("keydown", (e) => {
   else if (k === "m") { e.preventDefault(); rvToggleMute(); toast(v.muted ? "🔇 muted" : "🔊 sound on"); }
   else if (k === "z") {
     e.preventDefault();
-    gradesSaved().then(() => {
-      const sid = gradeUndo.length ? gradeUndo[gradeUndo.length - 1].sid : null;
-      return undoGrade().then((fresh) => {
-        if (!fresh || fresh.bulk) return;
-        const i = rv.items.findIndex((x) => x.scene_id === sid);
-        if (i >= 0) { rv.items[i] = { ...rv.items[i], ...fresh }; rv.i = i; renderReview(); }
-      });
-    });
+    rvUndo();
   }
   else if (k === "a" && rv.source === "highlights") { e.preventDefault(); hlAutoSet(!hlAuto.on); toast(hlAuto.on ? "▶ Auto on — each scene's best moment, then the next" : "Auto off"); }
   else if (k === "f") { e.preventDefault(); rvFullscreen(); }
@@ -12081,11 +12168,9 @@ function vtMuted() {                                        // the button and th
   b.textContent = v.muted ? "🔇" : x < 0.5 ? "🔉" : "🔊"; b.setAttribute("aria-pressed", v.muted); b.title = v.muted ? "Sound on (M)" : "Mute (M)";
   r.value = x; r.style.setProperty("--at", `${100 * x}%`); r.setAttribute("aria-valuetext", v.muted ? "Muted" : `${Math.round(100 * x)}%`);
 }
-// the same volume as in Review. Down to nothing is a mute: the button brings back what it was before the drag
+// the same volume as in Review
 function vtVolume(x) {
-  const v = $("#vt-v"); x = Math.round(100 * Math.min(1, Math.max(0, x))) / 100;
-  vt.vol ??= rvAudio.vol; rvAudio.muted = !x; rvAudio.vol = x || vt.vol || 0.8;
-  rvApplyAudio(); v.volume = rvAudio.vol; v.muted = rvAudio.muted; vtMuted();
+  const v = $("#vt-v"); audioTo(vt, x); v.volume = rvAudio.vol; v.muted = rvAudio.muted; vtMuted();
 }
 function vtMute() {
   const v = $("#vt-v"); rvAudio.muted = !v.muted; if (!rvAudio.muted && !rvAudio.vol) rvAudio.vol = 0.8;
@@ -12095,7 +12180,7 @@ $("#vt-vol")?.addEventListener("input", (e) => vtVolume(+e.target.value));
 $("#vt-vol")?.addEventListener("change", () => { delete vt.vol; });
 {                                                            // an iPhone or iPad: only its own buttons change the volume
   const v = document.createElement("video"), ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  v.volume = 0.5; if ((ios || v.volume !== 0.5) && $("#vt-vol")) $("#vt-vol").hidden = true;
+  v.volume = 0.5; if (ios || v.volume !== 0.5) for (const x of ["#vt-vol", "#rvp-vol"]) if ($(x)) $(x).hidden = true;
 }
 function vtSeek(t) { const v = $("#vt-v"); v.currentTime = Math.max(0, Math.min(t, vtLen() - 0.5)); vtTime(v.currentTime); }
 function vtMoment() {                                      // best first, then the next best
