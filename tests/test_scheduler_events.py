@@ -193,7 +193,7 @@ def test_the_folder_watch_skips_unchanged_folders_and_writes_only_on_change(tmp_
     saves, scans = [], []
     real_save, real_scan = type(svc)._watch_save, os.scandir
     monkeypatch.setattr(type(svc), "_watch_save", lambda self: saves.append(1) or real_save(self))
-    monkeypatch.setattr(os, "scandir", lambda p: scans.append(str(p)) or real_scan(p))
+    monkeypatch.setattr(os, "scandir", lambda p: (str(p).startswith(str(d)) and scans.append(str(p))) or real_scan(p))   # (another test's backup thread may be reading its own)
     assert svc.watch_tick(now=60) is None
     assert saves == [] and scans == []                         # nothing changed: no folder listed, no write
     (d / "deep" / "new.mkv").write_bytes(b"n")
